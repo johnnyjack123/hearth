@@ -95,6 +95,27 @@ export function sourcesSignature(sources: ReadonlyMap<string, KnownSource>): str
 /** Markdown links and bare addresses; trailing punctuation is no part of them. */
 const LINK = /\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()[\]"'`]+)/g;
 
+/** Named references that can spell out an address; Markdown knows all of HTML's. */
+const NAMED: Record<string, string> = { colon: ':', sol: '/', period: '.', amp: '&', quest: '?', equals: '=', num: '#', percnt: '%', lowbar: '_', hyphen: '-', dash: '-' };
+
+/**
+ * Text as Markdown reads it in a link: character references decoded and
+ * backslash escapes removed. Otherwise `https&#58;//…` makes a working link
+ * the check below would not see (security review 1.12., finding 54).
+ *
+ * @param text - Markdown.
+ * @returns The text with those resolved.
+ */
+function asMarkdownReads(text: string): string {
+  return text
+    .replace(/&#(?:[xX]([0-9a-fA-F]{1,6})|(\d{1,7}));?/g, (match, hex: string | undefined, decimal: string | undefined) => {
+      const code = hex ? Number.parseInt(hex, 16) : Number(decimal);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
+    })
+    .replace(/&([a-zA-Z]{2,8});/g, (match, name: string) => NAMED[name.toLowerCase()] ?? match)
+    .replace(/\\([!-/:-@[-`{-~])/g, '$1');
+}
+
 /**
  * Links in a reply that point to no page the chat read or found. The model
  * may have added them from memory, and such addresses are sometimes made up.
@@ -113,7 +134,7 @@ export function unsourcedLinks(message: ChatMessage, known: ReadonlyMap<string, 
     if (part.type !== 'text') {
       continue;
     }
-    for (const match of part.text.matchAll(LINK)) {
+    for (const match of asMarkdownReads(part.text).matchAll(LINK)) {
       const url = (match[1] ?? match[2] ?? '').replace(/[.,;:!?]+$/, '');
       const key = pageKey(url);
       if (key && !known.has(key) && !links.includes(url)) {
