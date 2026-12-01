@@ -407,6 +407,7 @@ export const de = {
       running: 'läuft',
       failed: 'Fehler',
       exitCode: 'Exit {code}',
+      moreLines: '+{count} Zeilen',
       exitCodeHint: 'Der Befehl lief und endete mit Code {code}, etwa weil grep nichts fand. Der Agent liest das Ergebnis selbst.',
       duration: 'Lief {duration}, vom Start bis zum Ergebnis (bei Webseiten mit der Wartezeit auf deine Freigabe).',
       done: 'fertig',
@@ -725,6 +726,8 @@ export const de = {
       chatCommand: 'Diesen Befehl im Chat erlauben',
       chatFolder: 'Im Chat erlauben',
       deny: 'Ablehnen',
+      lines: 'Befehl mit {count} Zeilen. Lies alle, bevor du erlaubst.',
+      hidden: 'Enthält unsichtbare oder Steuerzeichen (rot markiert). Erlauben geht deshalb nur am Rechner.',
       onComputer: 'Wartet auf deine Freigabe am Rechner',
       answers: {
         once: 'Erlaubt ({by})',

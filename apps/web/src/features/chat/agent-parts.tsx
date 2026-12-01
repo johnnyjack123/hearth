@@ -13,7 +13,8 @@ import type { MessageKey } from '@/i18n/index.ts';
 import { useT } from '@/lib/preferences.tsx';
 import { cn } from '@/lib/utils.ts';
 import { CommandRisk, isCommandAssessment } from './host-parts.tsx';
-import { InjectionWarning, isAssessment, isFinding } from './injection-findings.tsx';
+import { commandLines } from './hidden-text.ts';
+import { InjectionWarning, isAssessment, isFinding, RevealedText } from './injection-findings.tsx';
 import { ToolDuration } from './tool-duration.tsx';
 
 function stringField(input: unknown, key: string): string | undefined {
@@ -29,13 +30,15 @@ function stringField(input: unknown, key: string): string | undefined {
  * of a file the agent edits.
  *
  * @param part - The tool part.
- * @returns The summary and an icon for it.
+ * @returns The summary, an icon for it and, for a command of several
+ *   lines, how many more there are: the first line alone can look harmless.
  */
-export function describeTool(part: DynamicToolUIPart): { icon: typeof Wrench; summary: string } {
+export function describeTool(part: DynamicToolUIPart): { icon: typeof Wrench; summary: string; moreLines?: number } {
   const command = stringField(part.input, 'command');
   const path = stringField(part.input, 'path') ?? stringField(part.input, 'file_path');
   if ((part.toolName === 'bash' || part.toolName === 'shell') && command) {
-    return { icon: SquareTerminal, summary: `$ ${command.split('\n')[0]}` };
+    const lines = commandLines(command);
+    return { icon: SquareTerminal, summary: `$ ${command.split('\n')[0]}`, ...(lines > 1 ? { moreLines: lines - 1 } : {}) };
   }
   const pattern = stringField(part.input, 'pattern');
   if (pattern && (part.toolName === 'find' || part.toolName === 'grep')) {
@@ -117,7 +120,7 @@ export function ToolCall({
       (part.state === 'output-available' && part.preliminary === true));
   const [open, setOpen] = useState<boolean | null>(null);
   const expanded = open ?? failed;
-  const { icon: Icon, summary } = describeTool(part);
+  const { icon: Icon, summary, moreLines } = describeTool(part);
   const output = outputText(part);
   // The server's own check of the output, with Jev's opinion if asked.
   const stored =
@@ -142,7 +145,14 @@ export function ToolCall({
         className="flex min-w-0 items-center gap-2 rounded-lg px-3 py-2 text-start transition-colors duration-(--duration-instant) ease-standard hover:bg-accent focus-visible:outline-none focus-visible:ring-(length:--focus-ring-width) focus-visible:ring-ring"
       >
         <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">{summary}</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+          <RevealedText text={summary} />
+        </span>
+        {moreLines ? (
+          <Badge variant="warning" className="shrink-0" data-more-lines={moreLines}>
+            {t('agent.tool.moreLines', { count: moreLines })}
+          </Badge>
+        ) : null}
         {risk ? <CommandRisk assessment={risk} compact /> : null}
         <ToolDuration ms={ms} running={running} />
         {running ? (

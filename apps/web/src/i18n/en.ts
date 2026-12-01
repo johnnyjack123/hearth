@@ -409,6 +409,7 @@ export const en: Messages = {
       running: 'running',
       failed: 'failed',
       exitCode: 'exit {code}',
+      moreLines: '+{count} lines',
       exitCodeHint: 'The command ran and ended with code {code}, e.g. because grep found nothing. The agent reads the result itself.',
       duration: 'Ran for {duration}, from start to result (for web pages including the wait for your approval).',
       done: 'done',
@@ -725,6 +726,8 @@ export const en: Messages = {
       chatCommand: 'Allow this command in the chat',
       chatFolder: 'Allow in the chat',
       deny: 'Deny',
+      lines: 'Command with {count} lines. Read all of them before you allow it.',
+      hidden: 'Has invisible or control characters (marked in red), so it can only be allowed on the computer.',
       onComputer: 'Waiting for your approval on the computer',
       answers: {
         once: 'Allowed ({by})',

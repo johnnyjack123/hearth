@@ -18,6 +18,7 @@ import { errorMessage } from '@/lib/api.ts';
 import { transitions } from '@/lib/motion.ts';
 import { useT } from '@/lib/preferences.tsx';
 import { cn } from '@/lib/utils.ts';
+import { revealHidden } from './hidden-text.ts';
 
 /**
  * Checks a warning kind read from the stored history.
@@ -47,56 +48,16 @@ export function isFinding(value: unknown): value is InjectionFinding {
   );
 }
 
-/** A piece of found text: plain, an invisible character, or text hidden in tag characters. */
-export type RevealedPart = { type: 'text'; text: string } | { type: 'char'; code: string } | { type: 'tags'; text: string };
-
-// Control, zero-width, direction and tag characters. Shown as they are,
-// they would hide text or reorder what the user reads.
-const HIDDEN =
-  /([\u{E0000}-\u{E007F}]+)|([\u{0}-\u{1F}\u{7F}-\u{9F}\u{AD}\u{200B}-\u{200F}\u{202A}-\u{202E}\u{2060}-\u{2064}\u{2066}-\u{2069}\u{FEFF}])/gu;
-
 /**
- * Splits text so invisible characters can be shown: each one as its code
- * point, a run of tag characters as the ASCII text it spells.
+ * Text from the web, the model or an agent with invisible characters made
+ * visible, see {@link revealHidden}.
  *
- * @param text - Text from a finding.
- * @returns The parts in order.
- */
-export function revealHidden(text: string): RevealedPart[] {
-  const parts: RevealedPart[] = [];
-  let last = 0;
-  for (const match of text.matchAll(HIDDEN)) {
-    if (match.index > last) {
-      parts.push({ type: 'text', text: text.slice(last, match.index) });
-    }
-    if (match[1]) {
-      const hidden = Array.from(match[1], (char) => (char.codePointAt(0) ?? 0) - 0xe0000)
-        .filter((code) => code >= 0x20 && code < 0x7f)
-        .map((code) => String.fromCharCode(code))
-        .join('');
-      parts.push({ type: 'tags', text: hidden });
-    } else {
-      const code = (match[2] ?? '').charCodeAt(0);
-      parts.push({ type: 'char', code: `U+${code.toString(16).toUpperCase().padStart(4, '0')}` });
-    }
-    last = match.index + match[0].length;
-  }
-  if (last < text.length) {
-    parts.push({ type: 'text', text: text.slice(last) });
-  }
-  return parts;
-}
-
-/**
- * Text from the web with invisible characters made visible, see
- * {@link revealHidden}.
- *
- * @param props - The text.
+ * @param props - The text, and characters to leave as they are (`keep`).
  * @returns The text with marked hidden characters.
  */
-export function RevealedText({ text }: { text: string }) {
+export function RevealedText({ text, keep }: { text: string; keep?: string }) {
   const t = useT();
-  return revealHidden(text).map((part, index): ReactNode => {
+  return revealHidden(text, keep === undefined ? {} : { keep }).map((part, index): ReactNode => {
     if (part.type === 'text') {
       return part.text;
     }
