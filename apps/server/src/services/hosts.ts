@@ -7,7 +7,9 @@ import type { DB } from '../db/schema.ts';
  *
  * @param db - Open database.
  * @param userId - The user.
- * @param modelId - OpenRouter's model id.
+ * @param modelId - OpenRouter's model id; a variant (`…:nitro`, `…:floor`)
+ *   counts as its model, so it cannot route past the pin (security review
+ *   1.12., finding 41).
  * @returns The provider's slug, or null to route to the cheapest.
  */
 export async function pinnedHost(db: Kysely<DB>, userId: string, modelId: string): Promise<string | null> {
@@ -15,7 +17,8 @@ export async function pinnedHost(db: Kysely<DB>, userId: string, modelId: string
     .selectFrom('openRouterPin')
     .select('host')
     .where('userId', '=', userId)
-    .where('modelId', '=', modelId)
+    .where('modelId', 'in', [...new Set([modelId, modelId.replace(/:[^/:]*$/, '')])])
+    .orderBy('modelId', 'desc')
     .executeTakeFirst();
   return row?.host ?? null;
 }

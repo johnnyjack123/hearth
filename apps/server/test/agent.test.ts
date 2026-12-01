@@ -859,6 +859,13 @@ data: [DONE]
       });
       expect(await pinned.text()).toContain('[DONE]');
       expect(bodies[3]?.provider).toEqual({ order: ['no-cache'], allow_fallbacks: false });
+      // Also as a variant of the model (security review 1.12., finding 41).
+      const variant = await server.request('POST', `/api/llm/proxy/${credential.id}/chat/completions`, {
+        body: { model: 'deepseek/deepseek-v4.1-flash-1017:nitro', stream: true, messages: [{ role: 'user', content: 'Los' }] },
+        headers: { ...CLI, authorization: `Bearer ${token}` },
+      });
+      expect(await variant.text()).toContain('[DONE]');
+      expect(bodies[4]?.provider).toEqual({ order: ['no-cache'], allow_fallbacks: false });
       await eventually(async () => (await load(conversation.id)).messages.length === 2);
       const usage = (await load(conversation.id)).messages[1]?.metadata?.usage;
       expect(usage).toMatchObject({ cost: 0.0004, billed: true, calls: [{ billed: true, cost: { total: 0.0004 } }] });
