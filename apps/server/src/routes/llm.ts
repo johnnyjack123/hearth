@@ -18,7 +18,7 @@ import { DEFAULT_WEB_FETCH_CONFIG, pageRequestSchema } from '../webfetch/tool.ts
 import { DEFAULT_SEARCH_ENDPOINTS, WebSearchError } from '../websearch/providers.ts';
 import { runSearch, searchModelText } from '../websearch/tool.ts';
 import { memoryText } from '../memory/tool.ts';
-import { clientBetas, providerSideTool } from '../llm-tools.ts';
+import { clientBetas, parseRequestBody, providerSideTool, RequestBodyError } from '../llm-tools.ts';
 import { cacheKey, cheapestProvider, meterBill, pinnedProvider } from '../openrouter.ts';
 import { blockedHosts } from '../services/host-access.ts';
 import { pinnedHost } from '../services/hosts.ts';
@@ -332,10 +332,23 @@ export function llmRoutes(deps: AppDeps) {
       const target = `${proxyRoot(row.kind, row.baseUrl)}/${path}${new URL(c.req.url).search}`;
       const device = c.get('device').id;
       // Every call is read before it goes out: tools the provider runs itself
-      // would reach the network around the project's rules (see `llm-tools.ts`).
-      const text = hasBody ? await c.req.text() : null;
-      const request = text === null ? null : parseJson(text);
-      const serverTool = providerSideTool(protocol, request);
+      // and content it loads from an address would reach the network around
+      // the project's rules (see `llm-tools.ts`). What goes out is the
+      // checked object written anew, so no parser at the provider can read
+      // the body differently (duplicate keys, `NaN`).
+      let request: Record<string, unknown> | null = null;
+      if (hasBody) {
+        try {
+          request = parseRequestBody(await c.req.text());
+        } catch (error) {
+          if (error instanceof RequestBodyError) {
+            return c.json({ error: { type: 'invalid_request', message: error.message } }, 400);
+          }
+          throw error;
+        }
+      }
+      const text = request === null ? null : JSON.stringify(request);
+      const serverTool = request === null ? null : providerSideTool(protocol, request);
       if (serverTool) {
         return c.json(
           {
@@ -348,7 +361,10 @@ export function llmRoutes(deps: AppDeps) {
         );
       }
       // Chat requests to OpenRouter go to the pinned host or the cheapest first.
-      const routed = text !== null && row.kind === 'openrouter' && path === 'chat/completions' ? await route(text, request, device, owner.id, row.id) : null;
+      const routed =
+        text !== null && request !== null && row.kind === 'openrouter' && path === 'chat/completions'
+          ? await route(text, request, device, owner.id, row.id)
+          : null;
       const body = routed?.body ?? text;
 
       let upstream: Response;
@@ -400,15 +416,11 @@ export function llmRoutes(deps: AppDeps) {
    */
   async function route(
     text: string,
-    request: unknown,
+    fields: Record<string, unknown>,
     device: string,
     owner: string,
     credentialId: string,
   ): Promise<{ body: string; conversation?: { model: string; key: string } }> {
-    if (!request || typeof request !== 'object' || Array.isArray(request)) {
-      return { body: text };
-    }
-    const fields = request as Record<string, unknown>;
     if (typeof fields.model !== 'string') {
       return { body: text };
     }
@@ -427,15 +439,6 @@ export function llmRoutes(deps: AppDeps) {
     const order = (await deps.openRouter?.order(fields.model, { noFourBit: features.openRouterNoFourBit, exclude }, key)) ?? null;
     const provider = cheapestProvider(fields.provider, order);
     return { body: JSON.stringify({ ...fields, ...changes, ...(provider ? { provider } : {}) }), conversation };
-  }
-}
-
-/** The body as JSON, or null if it is none (the provider answers that). */
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
   }
 }
 

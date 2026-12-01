@@ -119,15 +119,16 @@ export interface TestServer {
    *
    * @param method - HTTP method.
    * @param url - Path, e.g. `/api/conversations`.
-   * @param options - JSON body, session cookie, extra headers (an empty
-   *   value removes a default header) and the address of the connection
-   *   (none by default, as `app.request` has no socket).
+   * @param options - JSON body (or a raw one, sent as JSON), session
+   *   cookie, extra headers (an empty value removes a default header) and
+   *   the address of the connection (none by default, as `app.request` has
+   *   no socket).
    * @returns The response.
    */
   request(
     method: string,
     url: string,
-    options?: { body?: unknown; cookie?: string; headers?: Record<string, string>; peer?: string },
+    options?: { body?: unknown; raw?: string; cookie?: string; headers?: Record<string, string>; peer?: string },
   ): Promise<Response>;
   /**
    * Registers an account and returns its session cookie.
@@ -231,7 +232,7 @@ export async function createTestServer(
     if (options.cookie) {
       headers.cookie = options.cookie;
     }
-    if (options.body !== undefined) {
+    if (options.body !== undefined || options.raw !== undefined) {
       headers['content-type'] = 'application/json';
     }
     // An empty value removes a default header, e.g. `origin` for CLI clients.
@@ -251,7 +252,7 @@ export async function createTestServer(
         {
           method,
           headers,
-          ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+          ...(options.raw !== undefined ? { body: options.raw } : options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
         },
         env,
       ),
