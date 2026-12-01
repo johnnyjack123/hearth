@@ -352,6 +352,21 @@ impl PodmanProvider {
         Ok(self.network(name)?.map(|network| network.internal))
     }
 
+    /// Connects `container` to `network` as well. Only for tests: a test
+    /// server in a project's network that the gateway must find by name,
+    /// now that internal networks have no DNS. Hearth itself never puts a
+    /// container of its own into a second network this way.
+    #[doc(hidden)]
+    pub fn connect_network_for_tests(&self, container: &str, network: &str) -> Result<()> {
+        validate_resource_name(tr("Containername", "container name"), container)?;
+        validate_resource_name(tr("Netz", "network"), network)?;
+        self.run(
+            "network connect",
+            &["network", "connect", network, container],
+        )?;
+        Ok(())
+    }
+
     /// Removes every container attached to the network `name`.
     fn remove_containers_in(&self, name: &str) -> Result<()> {
         validate_resource_name(tr("Netz", "network"), name)?;

@@ -340,9 +340,6 @@ impl ContainerStatus {
 pub struct ExecSpec {
     /// Container to run in.
     pub container: String,
-    /// Numeric user (`uid` or `uid:gid`) instead of the container's own;
-    /// only tests set it.
-    pub user: Option<String>,
     /// Program and arguments; passed as argv, never through a shell.
     pub command: Vec<String>,
     /// Working directory, absolute path inside the container.
