@@ -1,0 +1,9 @@
+# Sicherheitsprüfungen
+
+Jede Prüfung durch einen frischen Agenten steht hier. Die letzte Zeile ist die **Basis** der nächsten Diff-Prüfung. Ablauf: `CLAUDE.md`, „Sicherheitsprüfungen bei Versionssprüngen“. Auftrag: [`audit-brief.md`](audit-brief.md).
+
+| Datum | Stand | Art | Bericht | Ergebnis | Behoben in |
+|---|---|---|---|---|---|
+| 3.11.2026 | `d0db4f2` (vor v0.1.16) | vollständig, nur lesend | [`review-2026-11-03.md`](review-2026-11-03.md) | 3 hoch, 8 mittel, ~20 niedrig | v0.1.17 (hoch und mittel) |
+| 10.11.2026 | `b406ad3` (v0.1.21) | Client gegen einen feindlichen Server, nur lesend | [`review-2026-11-10-client.md`](review-2026-11-10-client.md) | 1 hoch, 3 mittel, 6 niedrig | v0.2.2, v0.3.0 (zwei niedrige teilweise) |
+| 1.12.2026 | `b8ef9c5` (v0.4.0 und Unveröffentlichtes) | vollständig, mit Nachweisen | läuft, bis zur Behebung nur in `.security/` | offen | offen |

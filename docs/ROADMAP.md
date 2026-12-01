@@ -17,12 +17,27 @@
 | 5 | Ausbau (Host-Modus, Sync-Modus, weitere Harnesse und Provider …) | offen |
 | **6** | **Direktmodus, Desktop-App (egui), macOS und Linux** (Plan vom 21.11., [`security/concept.md`](security/concept.md)) | **🔨 begonnen** |
 
+## Versionsplan (Stand 1.12.2026)
+
+Vorschlag vom 1.12.; Reihenfolge und Inhalt legt der Nutzer fest. Vor jedem Minor- und Major-Sprung prüft ein frischer Agent (`CLAUDE.md`, „Sicherheitsprüfungen bei Versionssprüngen“, Protokoll in [`security/AUDITS.md`](security/AUDITS.md)).
+
+| Version | Inhalt | Prüfung |
+|---|---|---|
+| **0.4.1** (1.12.) | Rechte des Direktmodus (Tunnel-Protokoll 12), Recherche-Antworten enden immer mit Text, Offline lesen und Entwürfe (kommen mit dem Server-Image), „Container“ statt „VM“ in der Linux-App | Patch, keine eigene; die vollständige vom 1.12. läuft parallel |
+| **0.4.2** | Behebungen der Prüfung vom 1.12. (kritisch bis mittel), danach Bericht veröffentlichen. Dazu der Hinweis auf freien Speicher, wenn SSH nach dem VM-Start nicht antwortet (Known issues) | Gegenprüfung, falls hohe Funde |
+| **0.5.0** | Phase 6 abschließen: Tray-Symbol unter Linux und macOS, Sandbox auf dem Linux-Laptop echt geprüft (braucht Podman dort), macOS-Sandbox so weit ohne Gerät möglich; niedrige Funde nach Aufwand | Diff |
+| **0.6.0** | Vorgemerkte Wünsche: Copy-Knopf an eigenen Nachrichten, Schalter für frühere Denkblöcke, Export und Import ausgewählter Chats (danach kann die alte Pi-Instanz weg), „Teilen → Hearth“ unter Android, `hearth setup` erkennt gesperrte Registries | Diff |
+| **0.7.0** | Secrets mit dem Passwort des Nutzers verschlüsseln (Entscheidung 23.10.: als letzter Block) | Diff; die vollständige folgt direkt mit dem RC |
+| **1.0.0-rc.1** | Neuinstallation auf frischem Windows (x64 und ARM64), Doku-Durchsicht, ein bis zwei Wochen Alltag nur mit Fehlerbehebungen | vollständig |
+| **1.0.0** | Stand des RC | – |
+| 1.x | Signierte Programme und Auto-Update, Scanner für die Merge-Prüfung, weitere Harnesses (opencode, Claude Code, Codex), gVisor oder krun unter Linux, Dialoge von pi-Erweiterungen im Web | Diff je Minor, vollständig je Major |
+
 ## Weg zu 1.0 (Stand 17.11.2026)
 
 1. ✅ Versionen sichtbar (Server-Version im Image, hearth-Version im Tunnel-Protokoll 10, Hinweise in Einstellungen → Geräte und im Tray).
 2. ✅ Kostendeckel pro Tag (Admin für alle, eigenes Limit je Nutzer, Agents und `hearth run` stoppen am Limit).
 3. ✅ Backup, Wiederherstellung und Umzug des Servers dokumentiert (`docs/deploy.md`, „Daten und Sicherung“); der Nutzer ist damit am 10.11. auf seinen Heimserver umgezogen.
-4. ✅ Funde der Sicherheitsprüfung behoben (`docs/security/review-2026-11-03.md`): H1–H3 und M1–M8 (v0.1.17). ✅ Prüfung des Clients gegen einen feindlichen Server (`docs/security/review-2026-11-10-client.md`): Funde 1–7 und 9 behoben, 8 und 10 teilweise (v0.2.2, v0.3.0). Offen: die niedrigen Funde je nach Aufwand, und eine zweite Prüfung des Servers im neuen Stand (Internet, Live-Ereignisse, freier Webzugriff) durch einen frischen Agenten vor dem RC.
+4. ✅ Funde der Sicherheitsprüfung behoben (`docs/security/review-2026-11-03.md`): H1–H3 und M1–M8 (v0.1.17). ✅ Prüfung des Clients gegen einen feindlichen Server (`docs/security/review-2026-11-10-client.md`): Funde 1–7 und 9 behoben, 8 und 10 teilweise (v0.2.2, v0.3.0). Offen: die niedrigen Funde je nach Aufwand. 🔨 Zweite vollständige Prüfung durch einen frischen Agenten, diesmal mit Nachweisen, seit 1.12. (Stand `b8ef9c5`); ab jetzt bei jedem Minor-Sprung eine Diff-Prüfung, vor dem RC wieder eine vollständige.
 5. Neuinstallation auf frischem Windows, auch x64 (keine Windows Sandbox).
 6. Release-Kandidat v1.0.0-rc.1, ein bis zwei Wochen Alltag nur mit Fehlerbehebungen, dann 1.0.
 
