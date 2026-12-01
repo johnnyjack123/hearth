@@ -31,6 +31,7 @@ import {
   isStepCount,
   type LanguageModel,
   type LanguageModelUsage,
+  type ModelMessage,
   NoSuchToolError,
   pruneMessages,
   streamText,
@@ -189,6 +190,27 @@ const MAX_STEPS = 6;
 const MAX_HOST_STEPS = 100;
 /** Research takes several searches and pages before the answer. */
 const MAX_RESEARCH_STEPS = 12;
+
+/**
+ * Said to the model before the last call a reply may make. Without it a model
+ * that kept searching ended the reply on a tool call and the user got no
+ * answer at all (seen five times in two weeks, always at 12 research steps).
+ */
+const LAST_STEP_NOTE =
+  '[Hearth: This is the last step of this reply and tools are off now. Answer the user with what you have found so far. ' +
+  'If something is still open, say what and how it could be checked.]';
+
+/**
+ * The last call of a reply: no tools, and the note asking for the answer.
+ * The note goes after everything else, so the cached prefix stays the same,
+ * and it is not stored: the next request reads the reply as it was written.
+ *
+ * @param messages - What the model would read in this step.
+ * @returns The step's overrides.
+ */
+export function finalStep(messages: ModelMessage[]): { toolChoice: 'none'; messages: ModelMessage[] } {
+  return { toolChoice: 'none', messages: [...messages, { role: 'user', content: LAST_STEP_NOTE }] };
+}
 
 const TITLE_INSTRUCTIONS =
   'Write a short title (at most six words) for a chat that starts with the message below. ' +
@@ -710,6 +732,7 @@ export async function streamChat(options: StreamChatOptions): Promise<Response> 
       : {}),
   };
   const hasTools = Object.keys(tools).length > 0;
+  const stepLimit = options.host ? MAX_HOST_STEPS : research ? MAX_RESEARCH_STEPS : MAX_STEPS;
   const missing = new Set(
     [WEB_FETCH_TOOL, WEB_SEARCH_TOOL, CALCULATOR_TOOL, REMEMBER_TOOL, FORGET_TOOL, PROGRESS_TOOL, READ_DOCUMENT_TOOL, ...HOST_TOOLS].filter(
       (name) => !(name in tools),
@@ -822,14 +845,18 @@ export async function streamChat(options: StreamChatOptions): Promise<Response> 
         model,
         instructions,
         messages: await modelMessagesFor(fresh ?? latestCompaction(messages)),
-        ...(hasTools ? { tools, stopWhen: isStepCount(options.host ? MAX_HOST_STEPS : research ? MAX_RESEARCH_STEPS : MAX_STEPS) } : {}),
+        ...(hasTools ? { tools, stopWhen: isStepCount(stepLimit) } : {}),
         ...options.effort,
-        // A call OpenRouter sent elsewhere after a failure moved the cache
-        // there; the next one follows instead of going back cold.
-        ...(hosts
+        ...(hasTools || hosts
           ? {
-              prepareStep: async ({ stepNumber }: { stepNumber: number }) =>
-                stepNumber === 0 ? undefined : { providerOptions: withOpenRouter({}, { provider: await hosts.provider() }).providerOptions },
+              prepareStep: async ({ stepNumber, messages: stepMessages }: { stepNumber: number; messages: ModelMessage[] }) => ({
+                // The loop ends after this call whatever the model does, so it
+                // has to answer now rather than ask for another tool.
+                ...(hasTools && stepNumber === stepLimit - 1 ? finalStep(stepMessages) : {}),
+                // A call OpenRouter sent elsewhere after a failure moved the
+                // cache there; the next one follows instead of going back cold.
+                ...(hosts && stepNumber > 0 ? { providerOptions: withOpenRouter({}, { provider: await hosts.provider() }).providerOptions } : {}),
+              }),
             }
           : {}),
         abortSignal,
