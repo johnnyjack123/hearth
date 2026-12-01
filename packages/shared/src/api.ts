@@ -22,6 +22,7 @@ export type ApiErrorCode =
   | 'conflict'
   | 'app_name_taken'
   | 'too_many_apps'
+  | 'too_many_devices'
   | 'file_too_large'
   | 'file_unsupported'
   | 'file_empty'

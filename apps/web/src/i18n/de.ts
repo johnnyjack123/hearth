@@ -38,6 +38,7 @@ export const de = {
     device_failed: 'Der Rechner meldet: {detail}',
     app_name_taken: 'Diesen Kurznamen hat schon ein Programm: im Katalog, auf einem deiner Rechner oder unter deinen eigenen. Wähl einen anderen.',
     too_many_apps: 'Mehr eigene Programme gehen nicht. Lösch erst eines.',
+    too_many_devices: 'Mehr Rechner gehen nicht (höchstens 20). Entferne erst einen unter Einstellungen → Geräte.',
     file_too_large: 'Die Datei ist zu groß, höchstens 20 MB gehen.',
     file_unsupported: 'Diese Art Datei geht nicht. Möglich sind Bilder (PNG, JPEG, GIF, WebP), PDF, Word, Excel, PowerPoint, EPUB, HTML und Textdateien.',
     file_empty: 'Die Datei ist leer.',
@@ -435,6 +436,7 @@ export const de = {
       device_protocol: 'Der Rechner und der Server passen nicht zusammen. Aktualisiere hearth.',
       chat_unlinked: 'Die Verknüpfung wurde gelöst.',
       agent_ended: 'Der Agent wurde beendet.',
+      too_large: 'Die Antwort wurde zu groß; der Server hat sie beendet und den Agent gestoppt.',
     },
   },
   webFetch: {

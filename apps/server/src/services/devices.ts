@@ -31,6 +31,13 @@ export const POLL_INTERVAL_S = 2;
 /** Open pairings at once; pairing starts are unauthenticated. */
 const MAX_PENDING = 50;
 
+/**
+ * Devices per account. Each connected one holds memory in the hub, so an
+ * account must not be able to add them without end (security review
+ * 1.12., finding 27).
+ */
+export const MAX_DEVICES = 20;
+
 /** `lastUsedAt` is written at most this often per device. */
 const TOUCH_INTERVAL_MS = 60_000;
 
@@ -326,7 +333,8 @@ export async function pairingInfo(db: Kysely<DB>, userCode: string, viewerIp: st
  * @param userId - Account that decides and, on approval, owns the device.
  * @param userCode - Code as entered by the user.
  * @param approve - Whether to approve.
- * @throws {HttpError} 404 if there is no such pairing, 400 if it is no longer pending.
+ * @throws {HttpError} 404 if there is no such pairing, 400 if it is no longer pending,
+ *   409 if the account has {@link MAX_DEVICES} devices already.
  */
 export async function decidePairing(
   db: Kysely<DB>,
@@ -347,6 +355,14 @@ export async function decidePairing(
       .where('status', '=', 'pending')
       .execute();
     return;
+  }
+  const owned = await db
+    .selectFrom('device')
+    .select((eb) => eb.fn.countAll<number>().as('count'))
+    .where('userId', '=', userId)
+    .executeTakeFirstOrThrow();
+  if (Number(owned.count) >= MAX_DEVICES) {
+    throw new HttpError(409, 'too_many_devices', `At most ${MAX_DEVICES} devices per account`);
   }
   const token = randomToken('hd_');
   const deviceId = uuidv7();

@@ -311,6 +311,19 @@ describe.each(DIALECTS)('the direct mode on %s', (kind) => {
     const grants = async () => (await (await server.request('GET', `/api/conversations/${chatId}/host-grants`, { cookie })).json()) as HostGrants;
     expect(await grants()).toEqual({ online: true, supported: true, grants: [] });
 
+    // Only chats the server ran on the device carry answers (security
+    // review 1.12., finding 27): a device cannot fill the server's memory
+    // with made-up chats.
+    device.say({ type: 'host.grants', session: chatId, grants: [{ id: 'ABC234', kind: 'command', target: 'cargo test' }] });
+    expect((await grants()).grants).toEqual([]);
+    script = [{ tool: 'shell', input: { command: 'cargo test' } }, { text: 'Ok.' }];
+    device.onCall = (call) => device.result(call, 'ok\n', { exitCode: 0 });
+    await (await chat(chatId, 'Teste')).text();
+    // And only so much per chat.
+    const huge = Array.from({ length: 10 }, (_, index) => ({ id: `HUG${'ABCDEFGHJK'[index]}23`, kind: 'command' as const, target: 'x'.repeat(20_000) }));
+    device.say({ type: 'host.grants', session: chatId, grants: huge });
+    expect((await grants()).grants.length).toBeLessThan(huge.length);
+
     device.say({ type: 'host.grants', session: chatId, grants: [{ id: 'ABC234', kind: 'command', target: 'cargo test' }] });
     expect((await grants()).grants).toEqual([{ id: 'ABC234', kind: 'command', target: 'cargo test' }]);
     // Another device cannot write over this chat's answers.

@@ -340,6 +340,40 @@ describe('DeviceHub', () => {
     expect(types).toEqual(['text.start', 'done']);
   });
 
+  it('ends a reply that grows past its limits and stops the agent (security review 1.12., finding 27)', async () => {
+    const hub = new DeviceHub({}, { runEvents: 50, runBytes: 10_000 });
+    const device = connect(hub, 'd1');
+    device.hello();
+    const prompt = {
+      type: 'session.prompt' as const,
+      session: 's1',
+      project: 'demo',
+      harness: 'pi',
+      conversation: { id: 's1', title: null },
+      text: 'hi',
+      history: null,
+      model: null,
+      autosync: false,
+    };
+    const types = async (run: AsyncIterable<AgentEvent>) => {
+      const seen: string[] = [];
+      for await (const event of run) {
+        seen.push(event.type === 'error' ? `error:${event.message}` : event.type);
+      }
+      return seen;
+    };
+    // Big events: the bytes run out first.
+    const big = hub.startRun('d1', prompt);
+    device.emit('s1', ...Array.from({ length: 5 }, () => ({ type: 'text.delta' as const, id: 't', delta: 'x'.repeat(3_000) })));
+    expect(await types(big)).toEqual(['text.delta', 'text.delta', 'text.delta', 'error:too_large']);
+    expect(device.received.at(-1)).toEqual({ type: 'session.cancel', session: 's1' });
+    // Many small ones: the count does.
+    const many = hub.startRun('d1', prompt);
+    device.emit('s1', ...Array.from({ length: 60 }, () => ({ type: 'text.delta' as const, id: 't', delta: 'x' })));
+    expect((await types(many)).at(-1)).toBe('error:too_large');
+    expect(device.received.filter((message) => message.type === 'session.cancel')).toHaveLength(2);
+  });
+
   it('asks only devices with protocol 3 to take work over', () => {
     const hub = new DeviceHub();
     const takeover = {

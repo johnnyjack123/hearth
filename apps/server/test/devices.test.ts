@@ -128,6 +128,33 @@ describe.each(DIALECTS)('devices on %s', (kind) => {
     expect((await server.request('DELETE', `/api/devices/${third.deviceId}`, { cookie: other })).status).toBe(404);
   });
 
+  it('pairs at most 20 devices per account (security review 1.12., finding 27)', async () => {
+    const user = await server.database.db.selectFrom('user').select('id').where('email', '=', 'owner@example.com').executeTakeFirstOrThrow();
+    await server.database.db
+      .insertInto('device')
+      .values(
+        Array.from({ length: 20 }, (_, index) => ({
+          id: `00000000-0000-7000-8000-${String(index).padStart(12, '0')}`,
+          userId: user.id,
+          name: `Rechner ${index}`,
+          tokenHash: `hash-${index}`,
+          createdAt: Date.now(),
+          lastUsedAt: null,
+          idleMinutes: null,
+          apps: null,
+        })),
+      )
+      .execute();
+    const pairing = await start();
+    const refused = await decide(pairing.userCode, true);
+    expect(refused.status).toBe(409);
+    expect(((await refused.json()) as { error: { code: string } }).error.code).toBe('too_many_devices');
+    expect(await poll(pairing.deviceCode)).toEqual({ status: 'pending' });
+    // One removed, one fits again.
+    await server.database.db.deleteFrom('device').where('id', '=', '00000000-0000-7000-8000-000000000000').execute();
+    expect((await decide(pairing.userCode, true)).status).toBe(200);
+  });
+
   it('keeps CSRF protection on session routes', async () => {
     const pairing = await start();
     const crossSite = await server.request('POST', `/api/devices/pairing/${pairing.userCode}`, {

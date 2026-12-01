@@ -23,6 +23,17 @@ interface ActiveStream {
  */
 export class ActiveStreams {
   readonly #streams = new Map<string, ActiveStream>();
+  readonly #maxChars: number;
+
+  /**
+   * @param maxChars - Characters one reply may have. A model behind an own
+   *   endpoint (or a device) could stream without end and fill the
+   *   server's memory (security review 1.12., finding 27); such a reply is
+   *   stopped there.
+   */
+  constructor(maxChars = 64 * 1024 * 1024) {
+    this.#maxChars = maxChars;
+  }
 
   /**
    * Starts following a reply. Reads `stream` to its end in any case, which
@@ -43,11 +54,20 @@ export class ActiveStreams {
     };
     void (async () => {
       const reader = stream.getReader();
+      let chars = 0;
       try {
         for (;;) {
           const { done, value } = await reader.read();
           if (done) {
             break;
+          }
+          chars += value.length;
+          if (chars > this.#maxChars) {
+            // Read on to the end, so the reply is stored, but keep nothing.
+            if (chars - value.length <= this.#maxChars) {
+              active.stop();
+            }
+            continue;
           }
           active.chunks.push(value);
           notify();

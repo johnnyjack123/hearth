@@ -40,6 +40,7 @@ export const en: Messages = {
     device_failed: 'The computer reports: {detail}',
     app_name_taken: 'A program already has this short name: in the catalog, on one of your computers or among your own. Choose another one.',
     too_many_apps: 'No more own programs possible. Delete one first.',
+    too_many_devices: 'No more computers possible (20 at most). Remove one under Settings → Devices first.',
     file_too_large: 'The file is too large; 20 MB at most.',
     file_unsupported: 'This kind of file does not work. Possible are images (PNG, JPEG, GIF, WebP), PDF, Word, Excel, PowerPoint, EPUB, HTML and text files.',
     file_empty: 'The file is empty.',
@@ -437,6 +438,7 @@ export const en: Messages = {
       device_protocol: 'The computer and the server do not match. Update hearth.',
       chat_unlinked: 'The chat was unlinked.',
       agent_ended: 'The agent ended.',
+      too_large: 'The reply grew too large; the server ended it and stopped the agent.',
     },
   },
   webFetch: {
