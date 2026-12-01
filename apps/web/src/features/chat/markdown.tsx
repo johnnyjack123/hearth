@@ -5,6 +5,7 @@ import { type ComponentProps, useMemo } from 'react';
 import { type Components, defaultRehypePlugins, type ExtraProps, Streamdown } from 'streamdown';
 import { useT } from '@/lib/preferences.tsx';
 import { type KnownSource, pageKey, rehypeSourceBadges, SOURCE_BADGE_TAG } from './citations.ts';
+import { DROPPED_TAGS, rehypeNoClobber, safeImageSource } from './markdown-safety.ts';
 import { normalizeMath } from './math.ts';
 import { MERMAID_CONFIG } from './mermaid-config.ts';
 import { SourceBadge, SourcesContext } from './source-badge.tsx';
@@ -42,7 +43,28 @@ function MarkdownLink({ href, children, title }: ComponentProps<'a'> & ExtraProp
   );
 }
 
-const components: Components = { a: MarkdownLink, [SOURCE_BADGE_TAG]: SourceBadge };
+/**
+ * An image of the reply: only the user's own files and inline pictures load
+ * (`safeImageSource`); anything else shows its description.
+ */
+function MarkdownImage({ src, alt }: ComponentProps<'img'> & ExtraProps) {
+  const t = useT();
+  const safe = safeImageSource(src);
+  if (!safe) {
+    return <span className="text-muted-foreground">[{alt || t('markdown.imageNotAvailable')}]</span>;
+  }
+  return <img src={safe} alt={alt ?? ''} className="max-w-full rounded-md" />;
+}
+
+const components: Components = { a: MarkdownLink, img: MarkdownImage, [SOURCE_BADGE_TAG]: SourceBadge };
+
+// Streamdown's sanitizing with `picture` and `source` taken out: `srcset`
+// went past the image check (security review 1.12., finding 55).
+const [rehypeSanitize, sanitizeSchema] = defaultRehypePlugins.sanitize as unknown as [unknown, { tagNames?: string[] }];
+const sanitize = [
+  rehypeSanitize,
+  { ...sanitizeSchema, tagNames: (sanitizeSchema.tagNames ?? []).filter((tag) => !DROPPED_TAGS.includes(tag)) },
+] as NonNullable<(typeof defaultRehypePlugins)[string]>;
 const NO_SOURCES: ReadonlyMap<string, KnownSource> = new Map();
 
 /**
@@ -69,7 +91,8 @@ export function Markdown({
   const markdown = useMemo(() => normalizeMath(children), [children]);
   const rehypePlugins = useMemo(
     () => [
-      ...Object.values(defaultRehypePlugins),
+      ...Object.values({ ...defaultRehypePlugins, sanitize }),
+      rehypeNoClobber,
       [rehypeSourceBadges, { isSource: (url: string) => sources.has(pageKey(url) ?? '') }] as [
         typeof rehypeSourceBadges,
         Parameters<typeof rehypeSourceBadges>[0],
