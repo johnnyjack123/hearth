@@ -310,6 +310,25 @@ describe('bills of agent calls', () => {
     expect((await pass(['not json'], false)).bills).toHaveLength(0);
   });
 
+  it('names the tokens of an answer without a bill, for the cost limit (security review 1.12., finding 29)', async () => {
+    const tokens: unknown[] = [];
+    const body = new Response(JSON.stringify({ usage: { prompt_tokens: 3, completion_tokens: 4 } })).body as ReadableStream<Uint8Array>;
+    await new Response(meterBill(body, false, () => undefined, (found) => tokens.push(found))).text();
+    expect(tokens).toEqual([{ promptTokens: 3, completionTokens: 4 }]);
+  });
+
+  it('reads a stream with a line that never ends in linear time and memory (security review 1.12., finding 42)', async () => {
+    const last = `data: ${JSON.stringify({ choices: [], usage: USAGE })}\n\n`;
+    const long = 'x'.repeat(64 * 1024);
+    const parts = ['data: ', ...Array.from({ length: 64 }, () => long), '\n\n', last];
+    const started = performance.now();
+    const { text, bills } = await pass(parts, true);
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(text.length).toBe(parts.join('').length);
+    // The usage after the overlong line is still read.
+    expect(bills).toHaveLength(1);
+  });
+
   it('matches bills to the agent call with the same tokens, once', () => {
     let now = 0;
     const bills = new AgentBills(() => now);

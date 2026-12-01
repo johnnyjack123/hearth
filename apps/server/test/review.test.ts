@@ -1,6 +1,6 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { DeviceSummary, DiffAssessment, PairingPoll, PairingStart } from '@hearth/shared';
+import type { CostStatus, DeviceSummary, DiffAssessment, PairingPoll, PairingStart } from '@hearth/shared';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createTestServer, DIALECTS, type TestServer } from './helpers.ts';
 
@@ -100,6 +100,9 @@ describe.each(DIALECTS)('Jev for the merge check on %s', (kind) => {
     expect(seen[0]?.authorization).toBe('Bearer sk-or-test-0123456789abcdef');
     expect(Object.keys(seen[0]?.body.questions ?? {})).toHaveLength(2);
     expect(seen[0]?.body.state.files[0]).toMatchObject({ path: '.husky/pre-commit', added: files[0]?.added });
+    // No reply stores the call: it counts towards the daily limit at once
+    // (security review 1.12., finding 30).
+    expect(((await (await server.request('GET', '/api/costs', { cookie })).json()) as CostStatus).spent).toBeCloseTo(0.00002, 9);
   });
 
   it('asks Jev only while the owner leaves it on for the device', async () => {

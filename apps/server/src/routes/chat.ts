@@ -567,10 +567,12 @@ export interface StreamChatOptions {
   /** OpenRouter's hosts for each model call; the reply keeps to the host of the one before. */
   hosts?: ChatHosts;
   /**
-   * What is left of the user's daily cost limit when the reply starts; a
-   * reply that reaches it stops after the model call that did.
+   * The user's daily cost limit: the reply reports its cost after each
+   * model call (`report` says whether the user reached the limit, replies
+   * running in parallel included); one that reaches it stops after the
+   * model call that did. `end` once it is stored.
    */
-  budget?: { left: number; exceeded: () => void } | null;
+  costs?: { report: (dollars: number) => boolean; stop: () => void; end: () => void } | null;
   /** Whose memories the model may change; null when an admin switched the memory off. */
   memory?: { userId: string } | null;
   /** The progress list for tasks with several steps; off when an admin switched it off. */
@@ -901,12 +903,12 @@ export async function streamChat(options: StreamChatOptions): Promise<Response> 
               // Cost and context after every model call: a long reply with
               // tools shows them as it goes, and one that breaks off keeps them.
               const usage = withHelpers(usageMetadata(running, lastStep, pricing, calls), [...(helpers?.usage ?? []), ...compactCalls]);
-              if (options.budget && usage.cost !== undefined && usage.cost >= options.budget.left) {
+              if (options.costs && usage.cost !== undefined && options.costs.report(usage.cost)) {
                 streamWriter.write({
                   type: 'data-notice',
                   data: { level: 'warning', text: 'The daily cost limit is reached; the reply stops here.', code: 'cost_limit' },
                 });
-                options.budget.exceeded();
+                options.costs.stop();
               }
               return { ...baseMetadata, usage, ...timings() };
             }
@@ -937,6 +939,8 @@ export async function streamChat(options: StreamChatOptions): Promise<Response> 
         await saveMessage(db, conversationId, { ...responseMessage, metadata });
         await updateConversation(db, conversationId, {});
       } finally {
+        // Stored, its cost counts in `costDay`; or lost, and then not at all.
+        options.costs?.end();
         options.onSaved?.();
       }
     },

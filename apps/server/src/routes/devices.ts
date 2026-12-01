@@ -36,6 +36,7 @@ import {
 import { fileStore } from '../files/store.ts';
 import { loadHelpers } from '../helpers/load.ts';
 import { assessDiff } from '../helpers/review.ts';
+import { addCost } from '../services/costs.ts';
 import type { DeviceHub } from '../tunnel/hub.ts';
 
 /**
@@ -247,6 +248,8 @@ export function deviceSelfRoutes(deps: AppDeps) {
       }
       const dangers = await assessDiff(helpers, files);
       const costs = helpers.usage.map((call) => call.cost?.total);
+      // No reply stores this call; it counts towards the daily limit here.
+      await addCost(db, c.get('owner').id, costs.reduce<number>((sum, cost) => sum + (cost ?? 0), 0));
       const body: DiffAssessment = {
         model: helpers.jevModel,
         files: dangers,
