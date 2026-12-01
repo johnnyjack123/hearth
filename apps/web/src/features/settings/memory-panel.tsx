@@ -44,6 +44,8 @@ export function MemoryPanel() {
 
   // Suggestions first: they wait for the user.
   const list = [...(memories.data ?? [])].sort((a, b) => Number(b.pending) - Number(a.pending));
+  // Suggestions have their own room; they do not take the user's.
+  const kept = list.filter((memory) => !memory.pending).length;
   const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium' });
   return (
     <Section title={t('memory.title')} description={t('memory.description')}>
@@ -57,7 +59,7 @@ export function MemoryPanel() {
             aria-label={t('memory.placeholder')}
             className="min-w-0 flex-1"
           />
-          <Button type="submit" variant="primary" loading={saving} disabled={!draft.trim() || list.length >= MAX_MEMORIES}>
+          <Button type="submit" variant="primary" loading={saving} disabled={!draft.trim() || kept >= MAX_MEMORIES}>
             {t('memory.add')}
           </Button>
         </form>
@@ -74,7 +76,7 @@ export function MemoryPanel() {
             ))}
           </Card>
         )}
-        <p className="text-xs text-muted-foreground">{t('memory.count', { count: list.length, max: MAX_MEMORIES })}</p>
+        <p className="text-xs text-muted-foreground">{t('memory.count', { count: kept, max: MAX_MEMORIES })}</p>
       </div>
     </Section>
   );

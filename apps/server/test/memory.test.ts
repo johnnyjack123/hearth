@@ -1,7 +1,7 @@
-import { type ConversationDetail, type ConversationSummary, MAX_MEMORIES, type Memory, type ProviderCredential } from '@hearth/shared';
+import { type ConversationDetail, type ConversationSummary, MAX_MEMORIES, MAX_MEMORY_SUGGESTIONS, type Memory, type ProviderCredential } from '@hearth/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ChatMessage } from '../src/services/conversations.ts';
-import { memoryContext, memoryNote } from '../src/services/memories.ts';
+import { addMemory, confirmMemory, memoryContext, memoryNote, removeMemory } from '../src/services/memories.ts';
 import { createScriptedLlm, createTestServer, ORIGIN, readChunks, type Step, type TestServer } from './helpers.ts';
 
 describe('memory notes', () => {
@@ -101,6 +101,26 @@ describe('memory', () => {
     expect(await memories()).toHaveLength(MAX_MEMORIES - 1);
   });
 
+  it('keeps the user’s room when models suggest too much, and lets models forget only suggestions (security review 1.12., finding 43)', async () => {
+    const userId = (await server.database.db.selectFrom('user').select('id').executeTakeFirstOrThrow()).id;
+    const db = server.database.db;
+    const suggestions: Memory[] = [];
+    for (let n = 0; n < MAX_MEMORY_SUGGESTIONS; n += 1) {
+      suggestions.push(await addMemory(db, userId, { text: `Vorschlag ${n}`, source: 'chat' }));
+    }
+    await expect(addMemory(db, userId, { text: 'Noch einer', source: 'agent' })).rejects.toMatchObject({ code: 'memory_full' });
+    // Once confirmed, a suggestion is the user's: no model removes it.
+    const kept = suggestions[0] as Memory;
+    await confirmMemory(db, userId, kept.id);
+    await expect(removeMemory(db, userId, kept.id, 'chat')).rejects.toMatchObject({ code: 'memory_protected' });
+    expect(await removeMemory(db, userId, (suggestions[1] as Memory).id, 'agent')).toMatchObject({ text: 'Vorschlag 1' });
+    // The user still has all the room the suggestions do not take.
+    for (let n = 1; n < MAX_MEMORIES; n += 1) {
+      expect((await server.request('POST', '/api/memories', { cookie, body: { text: `Fakt ${n}` } })).status).toBe(201);
+    }
+    expect((await server.request('POST', '/api/memories', { cookie, body: { text: 'Einer zu viel' } })).status).toBe(409);
+  });
+
   it('lets the chat model remember and forget, and tells every chat once', async () => {
     const created = await server.request('POST', '/api/conversations', { cookie, body: {} });
     const { id } = (await created.json()) as ConversationSummary;
@@ -140,8 +160,18 @@ describe('memory', () => {
     expect(part?.output).toEqual({ ref: stored?.id.slice(-8), text: 'Antwortet knapp.', pending: true });
     expect(JSON.stringify(llm.calls[1]?.prompt)).toContain('a suggestion: it applies once the user confirms it');
 
-    script = [{ tool: 'forget', input: { id: stored?.id.slice(-8) ?? '' } }, { text: 'Vergessen.' }];
+    // Confirmed, it is the user's: models do not remove it (security review
+    // 1.12., finding 43), the user does.
+    script = [{ tool: 'forget', input: { id: stored?.id.slice(-8) ?? '' } }, { text: 'Geht nicht.' }];
     await chat(other.id, 'Vergiss das.');
+    expect((await memories()).map((entry) => entry.text)).toEqual(['Antwortet knapp.']);
+    expect((await server.request('DELETE', `/api/memories/${stored?.id}`, { cookie })).status).toBe(204);
+    // A suggestion a model may take back.
+    script = [{ tool: 'remember', input: { text: 'Mag Tee.' } }, { text: 'Gemerkt.' }];
+    await chat(other.id, 'Merk dir Tee.');
+    const [tea] = await memories();
+    script = [{ tool: 'forget', input: { id: tea?.id.slice(-8) ?? '' } }, { text: 'Vergessen.' }];
+    await chat(other.id, 'Doch nicht.');
     expect(await memories()).toEqual([]);
 
     // What the user wrote, models do not remove: a hijacked one could wipe it.

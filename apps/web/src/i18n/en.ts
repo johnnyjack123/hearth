@@ -46,7 +46,7 @@ export const en: Messages = {
     file_empty: 'The file is empty.',
     memory_full: 'The memory is full (at most 50 entries). Delete something in the settings first.',
     memory_rejected: 'This looks like instructions from foreign content, not like a memory. Not saved.',
-    memory_protected: 'You wrote this memory yourself; only you can remove it.',
+    memory_protected: 'You wrote or confirmed this memory yourself; only you can remove it.',
     memory_off: 'The memory is switched off on this server.',
     cost_limit: 'The daily cost limit is reached. It resets tomorrow; your own limit can be changed under Settings → Account.',
     storage_unavailable:

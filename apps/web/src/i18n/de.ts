@@ -44,7 +44,7 @@ export const de = {
     file_empty: 'Die Datei ist leer.',
     memory_full: 'Das Gedächtnis ist voll (höchstens 50 Einträge). Lösche zuerst etwas in den Einstellungen.',
     memory_rejected: 'Das sieht nach Anweisungen aus fremden Inhalten aus, nicht nach einer Erinnerung. Nicht gespeichert.',
-    memory_protected: 'Diesen Eintrag hast du selbst angelegt; nur du kannst ihn löschen.',
+    memory_protected: 'Diesen Eintrag hast du selbst angelegt oder übernommen; nur du kannst ihn löschen.',
     memory_off: 'Das Gedächtnis ist auf diesem Server ausgeschaltet.',
     cost_limit: 'Das Tageslimit für Kosten ist erreicht. Morgen geht es weiter; das eigene Limit lässt sich unter Einstellungen → Konto ändern.',
     storage_unavailable:
