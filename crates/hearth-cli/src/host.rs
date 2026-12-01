@@ -176,10 +176,14 @@ impl Broker {
     }
 
     fn publish(&self) {
-        let pending: Vec<inbox::Pending> = lock(&self.waiting)
+        let mut pending: Vec<inbox::Pending> = lock(&self.waiting)
             .values()
             .map(|waiting| waiting.info.clone())
             .collect();
+        // Oldest first, always the same order: cards that jumped under the
+        // pointer let a click answer another question (review of 1.12.,
+        // finding 46).
+        pending.sort_by(|a, b| (a.since, &a.id).cmp(&(b.since, &b.id)));
         if let Err(error) = inbox::write_pending(self.config.root(), &pending) {
             say(
                 self.mode,
