@@ -309,13 +309,22 @@ export type Prompt = { role: string; content: unknown }[];
 /** One model call: a tool call, or the answer, optionally with a large prompt. */
 export type Step = { tool: string; input: Record<string, unknown> } | { text: string; inputTokens?: number };
 
+/** What the scripted model was asked in one call. */
+export interface ScriptedCall {
+  prompt: Prompt;
+  tools: string[];
+  system: string;
+  /** `none` when the request ruled out tool calls. */
+  toolChoice: string | undefined;
+}
+
 /**
  * A model that follows a script after each user message: one step per
  * model call, counted by the tool results since that message.
  */
-export function createScriptedLlm(script: () => Step[]): MockLlm & { calls: { prompt: Prompt; tools: string[]; system: string }[] } {
+export function createScriptedLlm(script: () => Step[]): MockLlm & { calls: ScriptedCall[] } {
   const base = createMockLlm();
-  const calls: { prompt: Prompt; tools: string[]; system: string }[] = [];
+  const calls: ScriptedCall[] = [];
   return Object.assign(base, {
     calls,
     createModel(_credential: unknown, modelId: string) {
@@ -331,10 +340,12 @@ export function createScriptedLlm(script: () => Step[]): MockLlm & { calls: { pr
           const prompt = options.prompt as Prompt;
           const tools = (options.tools ?? []).map((tool) => tool.name);
           const system = prompt.filter((message) => message.role === 'system').map((message) => String(message.content)).join(' ');
-          calls.push({ prompt, tools, system });
+          const toolChoice = options.toolChoice?.type;
+          calls.push({ prompt, tools, system, toolChoice });
           const lastUser = prompt.map((message) => message.role).lastIndexOf('user');
           const done = prompt.slice(lastUser).filter((message) => message.role === 'tool').length;
-          const step = script()[done] ?? { text: 'fertig' };
+          // Like a provider: no tool call when the request rules them out.
+          const step = toolChoice === 'none' ? { text: 'fertig ohne Werkzeuge' } : (script()[done] ?? { text: 'fertig' });
           const chunks =
             'tool' in step
               ? [
