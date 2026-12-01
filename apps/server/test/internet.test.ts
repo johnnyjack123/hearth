@@ -147,6 +147,33 @@ describe.each(DIALECTS)('server on the internet (%s)', (kind) => {
     expect(pairing.status).toBe(413);
   });
 
+  it('limits every request body before a route reads it (security review 1.12., finding 28)', async () => {
+    const cookie = await server.signUp('owner@example.com');
+    // JSON routes of the web app: 1 MB.
+    const big = await server.request('PATCH', '/api/features', { cookie, raw: JSON.stringify({ memory: true, pad: 'x'.repeat(2 * 1024 * 1024) }) });
+    expect(big.status).toBe(413);
+    expect((await server.request('PATCH', '/api/features', { cookie, body: { memory: true } })).status).toBe(200);
+    // The tools of agents: 64 KB, the pass-through 32 MB; the limit comes before the token check.
+    const memory = await server.request('POST', '/api/llm/proxy/_memory', {
+      raw: JSON.stringify({ action: 'remember', text: 'x'.repeat(70 * 1024) }),
+      headers: { ...CLI, authorization: 'Bearer hd_unknown' },
+    });
+    expect(memory.status).toBe(413);
+    const proxied = await server.request('POST', '/api/llm/proxy/00000000-0000-7000-8000-000000000000/chat/completions', {
+      raw: JSON.stringify({ model: 'm', messages: [{ role: 'user', content: 'x'.repeat(33 * 1024 * 1024) }] }),
+      headers: { ...CLI, authorization: 'Bearer hd_unknown' },
+    });
+    expect(proxied.status).toBe(413);
+    expect(
+      (
+        await server.request('POST', '/api/llm/proxy/00000000-0000-7000-8000-000000000000/chat/completions', {
+          raw: JSON.stringify({ model: 'm', messages: [{ role: 'user', content: 'x'.repeat(2 * 1024 * 1024) }] }),
+          headers: { ...CLI, authorization: 'Bearer hd_unknown' },
+        })
+      ).status,
+    ).toBe(401);
+  });
+
   it('shows where a pairing came from and whether that is the browser’s address', async () => {
     const cookie = await server.signUp('owner@example.com');
     // Through the proxy (10.0.0.0/8 in tests): its header names the client.
