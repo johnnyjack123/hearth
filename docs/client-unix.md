@@ -65,7 +65,7 @@ hearth project host off                      # zurück zur Sandbox
 
 - **Hearth-App** (`hearth-app`, unter Linux im Startmenü, unter macOS in `~/Applications`): Seite „Freigaben“ mit Befehl, Ordner und Grund; dazu Projekte mit ihrem Modus, Kopplung, Hintergrunddienst und Protokolle.
 - **Benachrichtigung:** Der Hintergrunddienst meldet jede neue Freigabe auf dem Desktop (Linux über `notify-send`, ein Klick auf „Öffnen“ startet die App; macOS über die Mitteilungszentrale).
-- **Terminal:** `hearth host` listet offene Freigaben und die für ganze Chats, `hearth host approve <ID>` (mit `--chat` für den ganzen Chat), `hearth host deny <ID>`, `hearth host revoke <ID>` nimmt eine Freigabe für den Chat zurück, `hearth host watch` fragt sie nacheinander ab.
+- **Terminal:** `hearth host` listet offene Freigaben und die für ganze Chats, `hearth host approve <ID>` (zeigt die Frage und fragt nach; mit `--chat` für den ganzen Chat, ohne Terminal mit `--yes`), `hearth host deny <ID>`, `hearth host revoke <ID>` nimmt eine Freigabe für den Chat zurück, `hearth host watch` fragt sie nacheinander ab.
 - **Protokoll:** `hearth host log <projekt>` bzw. die Seite „Protokoll“ der App zeigt jeden Werkzeugaufruf mit Entscheidung, ohne Dateiinhalte.
 
 ## Wo was liegt

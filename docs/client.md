@@ -131,7 +131,7 @@ Die Übersicht steht auch in der App (Projekte → „Was darf der Agent?“) un
 ```powershell
 hearth project host on                      # im Projektordner; oder in der App unter Projekte → Modus
 hearth project host on --browser-approvals  # Freigaben auch im Web-Chat (riskant, siehe Konzept)
-hearth host                                 # offene Freigaben und die für ganze Chats; approve <ID> [--chat], deny <ID>, watch
+hearth host                                 # offene Freigaben und die für ganze Chats; approve <ID> [--chat] (fragt nach; ohne Terminal --yes), deny <ID>, watch
 hearth host revoke <ID>                     # eine Freigabe „für diesen Chat“ zurücknehmen
 hearth host log <projekt>                   # was der Agent tat und wer es erlaubte
 ```
