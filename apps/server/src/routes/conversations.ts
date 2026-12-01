@@ -640,7 +640,13 @@ export function conversationRoutes(deps: AppDeps) {
         // Its cost joins the first reply of an ordinary chat.
         // A message with only files gets its title from their names.
         const title = conversation.title ? null : assignTitle(db, conversation.id, model, text.trim() || fileNames.join(', '));
-        void title?.then(() => events.list(user.id));
+        // A failed title must not end the process as an unhandled
+        // rejection (security review 1.12., hint 59); the reply waits for
+        // it and goes on without.
+        void title?.then(
+          () => events.list(user.id),
+          (error: unknown) => console.warn('[chat] title failed:', error instanceof Error ? error.message : error),
+        );
 
         if (agentLink) {
           const link = agentLink;

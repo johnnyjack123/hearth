@@ -932,7 +932,10 @@ export async function streamChat(options: StreamChatOptions): Promise<Response> 
         }
         const metadata: MessageMetadata = { ...baseMetadata, ...responseMessage.metadata };
         // The title of a new chat is usually done by now; a late one is left out.
-        const title = options.title ? await Promise.race([options.title, new Promise<null>((resolve) => setTimeout(resolve, TITLE_WAIT_MS, null))]) : null;
+        // A failed title must not keep the reply from being stored.
+        const title = options.title
+          ? await Promise.race([options.title.catch(() => null), new Promise<null>((resolve) => setTimeout(resolve, TITLE_WAIT_MS, null))])
+          : null;
         if (title && metadata.usage) {
           metadata.usage = withHelpers(metadata.usage, [{ ...callUsage(title.usage, pricing, [], title.billed, options.hostRates), model: modelId, purpose: 'title' }]);
         }

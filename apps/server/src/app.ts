@@ -37,6 +37,17 @@ import { SERVER_COMMIT, SERVER_VERSION } from './version.ts';
 const TOKEN_ROUTES = /^\/api\/(pairing|device|llm)(\/|$)/;
 
 /**
+ * A line of the request log without the query of its URL: queries hold
+ * what users search their chats for (security review 1.12., hint 59).
+ *
+ * @param line - The line as Hono's logger writes it.
+ * @returns The line without `?…`.
+ */
+export function withoutQuery(line: string): string {
+  return line.replace(/\?\S*/, '');
+}
+
+/**
  * Options for {@link createApp}.
  */
 export interface CreateAppOptions {
@@ -66,7 +77,9 @@ export function createApp(given: AppDeps, options: CreateAppOptions = {}) {
   app.onError(handleError);
 
   if (options.logRequests) {
-    app.use(logger());
+    // Without queries: they hold what users search their chats for
+    // (security review 1.12., hint 59).
+    app.use(logger((line, ...rest) => console.log(withoutQuery(line), ...rest)));
   }
   // nginx, and with it Nginx Proxy Manager, buffers responses by default: a
   // streamed answer would reach the browser only at its end. This header
