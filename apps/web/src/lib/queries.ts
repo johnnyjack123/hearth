@@ -1,6 +1,7 @@
 import { queryOptions, useQuery } from '@tanstack/react-query';
 import { ApiError, api } from './api.ts';
 import { authClient } from './auth-client.ts';
+import { setDraftAccount } from './drafts.ts';
 import { keepSession, keptSession, noteReachable } from './offline.ts';
 
 /**
@@ -53,6 +54,7 @@ export const sessionQuery = queryOptions({
       const kept = keptSession<NonNullable<Session>>();
       if (kept) {
         noteReachable(false);
+        setDraftAccount(kept.user.id);
         return kept;
       }
       throw error;
@@ -69,6 +71,7 @@ export const sessionQuery = queryOptions({
       return failure.code === 'network' ? offline(failure) : Promise.reject(failure);
     }
     keepSession(data ?? null);
+    setDraftAccount(data?.user.id ?? null);
     return data ?? null;
   },
   staleTime: 60_000,

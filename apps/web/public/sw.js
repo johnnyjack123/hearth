@@ -157,8 +157,11 @@ async function read(request) {
     const response = await fetch(request);
     if (response.ok) {
       await cache.put(request, response.clone());
-    } else if (response.status === 401 || response.status === 404) {
-      // Signed out, or gone: nothing to show later either.
+    } else if (response.status === 401) {
+      // Signed out: nothing of the account stays for the next person.
+      await caches.delete(DATA);
+    } else if (response.status === 404) {
+      // Gone: nothing to show later either.
       await cache.delete(request);
     }
     return response;

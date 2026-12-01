@@ -148,5 +148,13 @@ export function authRoutes(deps: AppDeps) {
     )
     .post('/sign-up/email', signUpGuard)
     .post('/sign-in/email', signInGuard)
+    // Uploaded files stay in the browser's cache for a day: after signing
+    // out, the next person on the browser must not open them from there
+    // (security review 1.12., finding 52).
+    .post('/sign-out', async (c, next) => {
+      await next();
+      c.res = new Response(c.res.body, c.res);
+      c.res.headers.set('Clear-Site-Data', '"cache"');
+    })
     .on(['GET', 'POST'], '/*', (c) => deps.auth.handler(withClientIp(c.req.raw, c.get('clientIp'))));
 }

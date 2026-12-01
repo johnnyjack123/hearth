@@ -183,6 +183,14 @@ describe.each(DIALECTS)('server on the internet (%s)', (kind) => {
     }
   });
 
+  it('tells the browser to drop its cache when signing out (security review 1.12., finding 52)', async () => {
+    const cookie = await server.signUp('owner@example.com');
+    const out = await server.request('POST', '/api/auth/sign-out', { cookie, body: {} });
+    expect(out.status).toBe(200);
+    // Uploaded files are cached for a day; the next person must not see them.
+    expect(out.headers.get('clear-site-data')).toBe('"cache"');
+  });
+
   it('limits every request body before a route reads it (security review 1.12., finding 28)', async () => {
     const cookie = await server.signUp('owner@example.com');
     // JSON routes of the web app: 1 MB.

@@ -21,6 +21,7 @@ import { NotFoundPage } from '@/features/shell/not-found-page.tsx';
 import { isAdmin } from '@/lib/auth-client.ts';
 import { queryClient, setUnauthorizedHandler } from '@/lib/query-client.ts';
 import { queryKeys, sessionQuery } from '@/lib/queries.ts';
+import { clearOfflineData } from '@/lib/offline.ts';
 import { isLocalPath } from '@/lib/redirect.ts';
 import { RouteError } from './route-error.tsx';
 
@@ -136,6 +137,8 @@ export const router = createRouter({
 
 setUnauthorizedHandler(() => {
   disposeAllChats();
+  // Signed out elsewhere or expired: the kept account and its chats go too.
+  void clearOfflineData();
   queryClient.setQueryData(queryKeys.session, null);
   void router.navigate({ to: '/login' });
 });
