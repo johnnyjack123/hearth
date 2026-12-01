@@ -239,6 +239,29 @@ describe.each(DIALECTS)('server on the internet (%s)', (kind) => {
     expect((await start('203.0.113.2')).status).toBe(201);
   });
 
+  it('keeps two open pairings per address, so a few addresses cannot block pairing (security review 1.12., finding 36)', async () => {
+    const start = async (peer: string) => {
+      const response = await server.request('POST', '/api/pairing', { body: { name: 'PC' }, headers: CLI, peer });
+      return { status: response.status, pairing: response.status === 201 ? ((await response.json()) as PairingStart) : null };
+    };
+    const poll = async (deviceCode: string) =>
+      ((await (await server.request('POST', '/api/pairing/token', { body: { deviceCode }, headers: CLI, peer: '198.51.100.99' })).json()) as {
+        status: string;
+      }).status;
+    const first = await start('203.0.113.7');
+    for (let index = 0; index < 2; index += 1) {
+      await start('203.0.113.7');
+    }
+    // The address's oldest gave way to its newest.
+    expect(await poll(first.pairing?.deviceCode ?? '')).toBe('expired');
+    for (let address = 0; address < 10; address += 1) {
+      for (let index = 0; index < 5; index += 1) {
+        await start(`2001:db8:${address}::1`);
+      }
+    }
+    expect((await start('198.51.100.1')).status).toBe(201);
+  });
+
   it('stops the devices of a banned account until the ban is lifted', async () => {
     const admin = await server.signUp('admin@example.com');
     const member = await server.signUp('member@example.com');
