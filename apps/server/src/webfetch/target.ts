@@ -4,6 +4,7 @@
  */
 import { isIP } from 'node:net';
 import type { ChatMessage } from '../services/conversations.ts';
+import { KnownUrls } from '../websearch/known-urls.ts';
 import { WebFetchError } from './errors.ts';
 
 /** Longest URL the web fetch accepts; longer ones smell of encoded data. */
@@ -136,24 +137,34 @@ const FILE_EXTENSIONS = new Set(
   ),
 );
 
-function hostOf(text: string): string | null {
-  try {
-    const { hostname } = new URL(text.includes('://') ? text : `http://${text}`);
-    return hostname ? hostKey(hostname) : null;
-  } catch {
-    return null;
+// What may follow a bare domain: a port and a path (`gitlab.com/b/c.tar`).
+const AFTER_DOMAIN = /^(?::\d{1,5})?(?:\/[^\s<>"'`]*)?/u;
+
+/**
+ * A URL out of running text, without the punctuation of the sentence. By
+ * hand: a pattern anchored at the end backtracks over long runs of it.
+ */
+function withoutPunctuation(text: string): string {
+  let end = text.length;
+  while (end > 0 && '.,;:!?)]'.includes(text[end - 1] ?? '')) {
+    end -= 1;
   }
+  return text.slice(0, end);
 }
 
 /**
- * Hosts the user named in their own messages, as full URLs or bare domains.
- * The model may load these without asking: the user asked about them.
+ * Pages the user named in their own messages, as full URLs or bare domains
+ * (with a path, if one follows). The model may load these without asking:
+ * the user asked about them. Only the pages, not their hosts (security
+ * review 1.12., finding 32): another page or query of the same host could
+ * carry the chat to whoever runs it. A page loads as the user named it,
+ * see {@link KnownUrls}.
  *
  * @param messages - The conversation, including the new message.
- * @returns Host keys (see {@link hostKey}).
+ * @returns The pages.
  */
-export function mentionedHosts(messages: ChatMessage[]): Set<string> {
-  const hosts = new Set<string>();
+export function mentionedUrls(messages: ChatMessage[]): KnownUrls {
+  const urls = new KnownUrls();
   for (const message of messages) {
     if (message.role !== 'user') {
       continue;
@@ -163,23 +174,22 @@ export function mentionedHosts(messages: ChatMessage[]): Set<string> {
         continue;
       }
       for (const match of part.text.matchAll(URL_IN_TEXT)) {
-        const host = hostOf(match[0]);
-        if (host) {
-          hosts.add(host);
-        }
+        urls.add(withoutPunctuation(match[0]));
       }
       // Paths of full URLs are no domains (`…/repo.git`).
-      for (const match of part.text.replace(URL_IN_TEXT, ' ').matchAll(DOMAIN_IN_TEXT)) {
+      const rest = part.text.replace(URL_IN_TEXT, ' ');
+      for (const match of rest.matchAll(DOMAIN_IN_TEXT)) {
         const domain = match[1] ?? '';
         const tld = domain.split('.').at(-1)?.toLowerCase() ?? '';
-        const host = FILE_EXTENSIONS.has(tld) ? null : hostOf(domain);
-        if (host) {
-          hosts.add(host);
+        if (FILE_EXTENSIONS.has(tld)) {
+          continue;
         }
+        const after = AFTER_DOMAIN.exec(rest.slice(match.index + match[0].length))?.[0] ?? '';
+        urls.add(`http://${domain}${withoutPunctuation(after)}`);
       }
     }
   }
-  return hosts;
+  return urls;
 }
 
 /**

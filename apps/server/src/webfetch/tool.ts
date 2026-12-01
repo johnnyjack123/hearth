@@ -15,7 +15,7 @@ import { sharedConverter } from './converter.ts';
 import { WebFetchError } from './errors.ts';
 import { type FetchPolicy, fetchPage, systemResolve } from './fetch.ts';
 import { findInjections, WARNING_TEXT, warningKinds } from './injection.ts';
-import { grantedHosts, hostKey, mentionedHosts, parseTarget } from './target.ts';
+import { grantedHosts, hostKey, mentionedUrls, parseTarget } from './target.ts';
 import { condensedPages } from '../condense.ts';
 import type { Helpers } from '../helpers/openrouter.ts';
 import type { KnownUrls } from '../websearch/known-urls.ts';
@@ -190,7 +190,7 @@ const DESCRIPTION =
   'For exact figures (prices, dates, specifications, versions) set grep instead, to words that stand next to the figure, ' +
   'such as "Preis|€|pro Monat": you get only the lines with them, with their headings and table headers. ' +
   'If grep does not find what you need, or you do not know which words to look for, load the page without grep and focus. ' +
-  'Only public hosts on ports 80 and 443 work. Hosts the user named in this chat load at once; ' +
+  'Only public hosts on ports 80 and 443 work. URLs the user named in this chat load at once; ' +
   'any other URL waits until the user allows it in the chat. If the user declines, do not try again.';
 
 /**
@@ -326,7 +326,7 @@ export async function loadPage(start: URL, request: PageRequest, options: LoadPa
  */
 export function createWebFetchTool(context: WebFetchContext) {
   const { conversationId, approvals, config, write, known, helpers } = context;
-  const mentioned = mentionedHosts(context.messages);
+  const mentioned = mentionedUrls(context.messages);
   // Grows when the user answers "this host for the rest of the chat".
   const granted = grantedHosts(context.messages);
   // Pages of earlier turns the model no longer sees; it was told they load again.
@@ -335,7 +335,7 @@ export function createWebFetchTool(context: WebFetchContext) {
   /** Lets the fetch go ahead, asking the user unless the host is known. */
   async function authorize(url: URL, signal: AbortSignal | undefined): Promise<void> {
     const key = hostKey(url.hostname);
-    if (context.open || mentioned.has(key) || granted.has(key)) {
+    if (context.open || granted.has(key) || mentioned.match(url) !== null) {
       return;
     }
     const { id, outcome } = approvals.ask(conversationId, {
@@ -369,9 +369,13 @@ export function createWebFetchTool(context: WebFetchContext) {
     // found and only a few times per host (see `KnownUrls`). The same holds
     // for a page loaded before.
     const hit = context.open ? null : (known?.claim(requested) ?? null);
-    const start = hit === null ? requested : parseTarget(hit, config);
+    // A page the user named loads as named, so the model's spelling of it
+    // carries nothing either.
+    const named = hit === null && !context.open ? mentioned.match(requested) : null;
+    const exact = hit ?? named;
+    const start = exact === null ? requested : parseTarget(exact, config);
     const found = hit !== null || condensed.has(requested.href);
-    if (!found) {
+    if (!found && named === null) {
       await authorize(requested, signal);
     }
     const output = await loadPage(start, input, {

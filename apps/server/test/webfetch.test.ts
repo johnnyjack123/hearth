@@ -14,7 +14,7 @@ import { decodeBody, htmlTitle, htmlToMarkdown, mainContentToMarkdown, pageToMar
 import { WebFetchError } from '../src/webfetch/errors.ts';
 import { type FetchPolicy, fetchPage, isTextual, systemResolve } from '../src/webfetch/fetch.ts';
 import { findInjections, RULE_SOURCES, scanForInjection } from '../src/webfetch/injection.ts';
-import { grantedHosts, hostKey, mentionedHosts, parseTarget } from '../src/webfetch/target.ts';
+import { grantedHosts, hostKey, mentionedUrls, parseTarget } from '../src/webfetch/target.ts';
 import { modelText } from '../src/webfetch/tool.ts';
 
 /** Runs `fn` and returns the code of the web fetch error it throws. */
@@ -182,7 +182,7 @@ describe('URL checks', () => {
     expect(await errorCode(() => parseTarget('https://example.com:22/', policy))).toBe('blocked_port');
   });
 
-  it('finds the hosts the user named, as URLs or bare domains', () => {
+  it('finds the pages the user named, as URLs or bare domains', () => {
     const messages: ChatMessage[] = [
       { id: '1', role: 'user', parts: [{ type: 'text', text: 'Worum geht es auf https://tasks.org?' }] },
       { id: '2', role: 'assistant', parts: [{ type: 'text', text: 'Siehe auch https://evil.example' }] },
@@ -199,9 +199,21 @@ describe('URL checks', () => {
         ],
       },
     ];
-    expect([...mentionedHosts(messages)].sort()).toEqual(
-      ['github.com', 'gitlab.com', 'heise.de', 'tasks.org', 'xn--bcher-kva.de'].sort(),
-    );
+    const named = mentionedUrls(messages);
+    const match = (url: string) => named.match(new URL(url));
+    expect(match('https://tasks.org/')).toBe('https://tasks.org/');
+    expect(match('http://heise.de')).toBe('http://www.heise.de/');
+    expect(match('https://xn--bcher-kva.de/')).toBe('http://xn--bcher-kva.de/');
+    expect(match('https://github.com/a/repo.git')).toBe('https://github.com/a/repo.git');
+    expect(match('https://gitlab.com/b/c.tar')).toBe('http://gitlab.com/b/c.tar');
+    // Only the pages named, not their hosts (security review 1.12., finding
+    // 32): another page or query could carry the chat to whoever runs it.
+    expect(match('https://tasks.org/pixel?m=secret')).toBeNull();
+    expect(match('https://github.com/a/other')).toBeNull();
+    // Files, e-mail addresses and the model's own links name nothing.
+    for (const url of ['https://readme.md/', 'https://main.rs/', 'https://firma.de/', 'https://evil.example/']) {
+      expect(match(url), url).toBeNull();
+    }
     expect(hostKey('WWW.Example.COM.')).toBe('example.com');
   });
 
