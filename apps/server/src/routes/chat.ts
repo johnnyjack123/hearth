@@ -163,7 +163,7 @@ function researchInstructions(canFetch: boolean): string {
     'Do not search for small talk, writing, translation, coding or math help, or well-established general knowledge; answer those directly.',
     canFetch
       ? 'Snippets often answer simple facts. Read pages with web_fetch only when the snippets are not enough, usually the one to three most promising; ' +
-        'URLs from search results and links on loaded pages load without asking.'
+        'URLs from search results load without asking, up to three per site in a reply; other URLs, links on loaded pages included, wait for the user.'
       : '',
     'Never put private details from this conversation into search queries.',
     'Say when sources disagree or you found nothing reliable.',
@@ -675,8 +675,8 @@ export async function streamChat(options: StreamChatOptions): Promise<Response> 
   // The tool writes its questions into the reply. The writer exists as soon
   // as the stream below is created, before the model can call the tool.
   let writer: UIMessageStreamWriter<ChatMessage> | undefined;
-  // Shared by both tools in research mode: search hits and page links
-  // become free to load.
+  // Shared by both tools in research mode: search hits become free to load,
+  // a few per host and reply.
   const known = search && research ? KnownUrls.fromMessages(messages) : null;
   const fileIds = attachedFileIds(messages);
   const longDocuments = fileIds.length > 0 && (await options.files.rows(fileIds)).some(isLongDocument);

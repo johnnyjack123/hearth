@@ -268,6 +268,16 @@ function hostKey(session: string, call: string): string {
   return `${session}\u{0}${call}`;
 }
 
+/** How long the gateway has to pass a research hit on after asking about it. */
+const RESEARCH_HIT_MS = 60_000;
+/** Research hits waiting for their `web_fetch`, over all devices. */
+const MAX_RESEARCH_HITS = 1_000;
+
+/** Key of a research hit the gateway asked about. */
+function researchHitKey(deviceId: string, project: string | null, url: string): string {
+  return [deviceId, project ?? '', url].join('\u{0}');
+}
+
 /** Whether a running reply is on a device and, if named, in a project. */
 function ofScope(active: ActiveRun, deviceId: string, project: string | null): boolean {
   return active.deviceId === deviceId && (project === null || active.project === project);
@@ -285,6 +295,8 @@ export class DeviceHub {
   readonly #hostCalls = new Map<string, HostPending>();
   /** "For this chat" answers of the direct mode by chat, as devices reported them. */
   readonly #hostGrants = new Map<string, { deviceId: string; grants: HostGrant[] }>();
+  /** URLs the server let through as research hits, with the hit to load instead (`researchHit`). */
+  readonly #researchHits = new Map<string, { href: string; at: number }>();
   /**
    * What OpenRouter billed for the agents' model calls through the
    * pass-through, until the agent's report of each call picks it up.
@@ -588,7 +600,10 @@ export class DeviceHub {
    * Whether a page is a hit of a research reply running on a device. The
    * gateway asks before it would ask the user: in research mode found pages
    * load without a question, as in the web chat. Exact URLs only (and their
-   * harmless variants, see {@link KnownUrls}), never whole hosts.
+   * harmless variants, see {@link KnownUrls}), never whole hosts, and only
+   * a few per host and reply. A yes is noted, so the gateway's next
+   * `web_fetch` of the same URL loads the page as found
+   * ({@link DeviceHub.researchHit}).
    *
    * @param deviceId - Device id.
    * @param project - The project the gateway named, or null for the device.
@@ -601,11 +616,41 @@ export class DeviceHub {
       return false;
     }
     for (const active of this.#runs.values()) {
-      if (ofScope(active, deviceId, project) && active.research?.found.has(parsed)) {
+      const found = ofScope(active, deviceId, project) ? active.research?.found.claim(parsed, { sameHost: true }) : null;
+      if (found) {
+        const key = researchHitKey(deviceId, project, url);
+        // Refreshed, so the map keeps its oldest entries first.
+        this.#researchHits.delete(key);
+        this.#researchHits.set(key, { href: found, at: Date.now() });
+        for (const [old, hit] of this.#researchHits) {
+          if (this.#researchHits.size <= MAX_RESEARCH_HITS && Date.now() - hit.at < RESEARCH_HIT_MS) {
+            break;
+          }
+          this.#researchHits.delete(old);
+        }
         return true;
       }
     }
     return false;
+  }
+
+  /**
+   * The URL to load for an agent's `web_fetch` that {@link researchKnows}
+   * let through: the hit as its search found it, never the agent's variant
+   * of it, which could carry bits of the chat (security review 1.12.,
+   * finding 12). Taken once.
+   *
+   * @param deviceId - Device id.
+   * @param project - The project the gateway named, or null for the device.
+   * @param url - The URL the gateway passes on.
+   * @returns The found URL, or null if the gateway let the URL through on
+   *   its own rules or the user's answer.
+   */
+  researchHit(deviceId: string, project: string | null, url: string): string | null {
+    const key = researchHitKey(deviceId, project, url);
+    const hit = this.#researchHits.get(key);
+    this.#researchHits.delete(key);
+    return hit && Date.now() - hit.at < RESEARCH_HIT_MS ? hit.href : null;
   }
 
   /**

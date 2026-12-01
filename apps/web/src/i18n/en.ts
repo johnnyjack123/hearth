@@ -516,7 +516,7 @@ export const en: Messages = {
       title: 'The model wants to load a page from {host}',
       body: 'You did not name this address in the chat. Check it: an address can carry content from the chat, and a page can try to give the model instructions.',
       researchBody:
-        'This address was in no search result and on no page read. The model built it itself or took it from its knowledge. Check it: an address the model builds can carry content from the chat.',
+        'Without asking, research loads only search hits, at most three per host and reply. This address is no hit (links on pages read do not count), or its host had its three already. Check it: an address the model built or took from a page can carry content from the chat.',
       similar: 'Closest found address',
       once: 'Allow once',
       session: 'Allow host for this chat',

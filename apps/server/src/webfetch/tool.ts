@@ -72,8 +72,8 @@ export interface WebFetchContext {
    */
   open?: boolean;
   /**
-   * In research mode: URLs from search results and loaded pages, which load
-   * without asking; null otherwise.
+   * In research mode: URLs from search results, which load as found without
+   * asking, a few per host and reply; null otherwise.
    */
   known: KnownUrls | null;
   /** Helper models of the user; the embedding model helps pick sections. */
@@ -360,13 +360,16 @@ export function createWebFetchTool(context: WebFetchContext) {
   }
 
   async function run(input: Input, signal: AbortSignal | undefined, toolCallId: string): Promise<WebFetchOutput> {
-    const start = parseTarget(input.url.trim(), config);
-    // A URL found in search results or on a page carries nothing of the
-    // chat, and neither can the redirects its server chooses. The same
-    // holds for a page loaded before.
-    const found = (known?.has(start) ?? false) || condensed.has(start.href);
+    const requested = parseTarget(input.url.trim(), config);
+    // A URL found in search results carries nothing of the chat, and
+    // neither can the redirects its server chooses, as long as it loads as
+    // found and only a few times per host (see `KnownUrls`). The same holds
+    // for a page loaded before.
+    const hit = context.open ? null : (known?.claim(requested) ?? null);
+    const start = hit === null ? requested : parseTarget(hit, config);
+    const found = hit !== null || condensed.has(requested.href);
     if (!found) {
-      await authorize(start, signal);
+      await authorize(requested, signal);
     }
     const output = await loadPage(start, input, {
       config,
@@ -384,8 +387,6 @@ export function createWebFetchTool(context: WebFetchContext) {
         await context.keep?.(toolCallId, content).catch(() => undefined);
       },
     });
-    // Only links the model actually gets to see.
-    known?.addLinks(output.text);
     const findings = output.findings ?? [];
     if (context.assess && findings.length > 0) {
       const assessment = await context.assess({ source: 'a web page', location: output.url, content: modelText(output), findings });

@@ -4,7 +4,7 @@
 // /testseite (served here too) and answers from what the tool returned.
 // It also stands in for SearXNG (/search?format=json); asked to
 // "Recherchiere" in research mode, it searches, reads the first hit, looks
-// up storage in the handbook linked there (only matching sections, picked
+// up storage in the handbook linked there (after the user allows it; only matching sections, picked
 // with the embedding stand-in), greps it for one word and answers. Asked to read "das ganze
 // Handbuch", it loads all of it and reports a long conversation, so the
 // next message condenses the chat.

@@ -881,12 +881,34 @@ data: [DONE]
   });
 
   it('lets the agent search only while a reply runs in research mode', async () => {
+    const fetched: string[] = [];
+    const page = createServer((request, response) => {
+      fetched.push(request.url ?? '');
+      response.writeHead(200, { 'content-type': 'text/plain' });
+      response.end('Bohnen bei 200 °C.');
+    });
+    await new Promise<void>((resolve) => page.listen(0, '127.0.0.1', resolve));
+    const pagePort = (page.address() as AddressInfo).port;
+    const hit = `http://kaffee.example:${pagePort}/roesten`;
     const searxng = createServer((_request, response) => {
       response.writeHead(200, { 'content-type': 'application/json' });
-      response.end(JSON.stringify({ results: [{ title: 'Kaffee rösten', url: 'https://kaffee.example/roesten', content: 'Bei 200 °C' }] }));
+      response.end(JSON.stringify({ results: [{ title: 'Kaffee rösten', url: hit, content: 'Bei 200 °C' }] }));
     });
     await new Promise<void>((resolve) => searxng.listen(0, '127.0.0.1', resolve));
     try {
+      // The hit's host resolves to the local page.
+      await server.close();
+      server = await createTestServer(kind, {
+        webFetch: {
+          isAllowedAddress: (ip) => ip === '127.0.0.1',
+          resolve: async (host) => (host === 'kaffee.example' ? [{ address: '127.0.0.1', family: 4 }] : []),
+          ports: [pagePort],
+        },
+      });
+      cookie = await server.signUp('owner@example.com');
+      credential = (await (
+        await server.request('POST', '/api/providers', { cookie, body: { kind: 'openai', label: 'Work', apiKey: 'sk-test-0123456789abcdef' } })
+      ).json()) as ProviderCredential;
       const patched = await server.request('PATCH', '/api/admin/settings', {
         cookie,
         body: { search: { provider: 'searxng', searxngUrl: `http://127.0.0.1:${(searxng.address() as AddressInfo).port}` } },
@@ -920,21 +942,35 @@ data: [DONE]
       expect(found.status).toBe(200);
       const body = (await found.json()) as { text: string; results: number };
       expect(body.results).toBe(1);
-      expect(body.text).toContain('https://kaffee.example/roesten');
+      expect(body.text).toContain(hit);
       expect(body.text).toContain('untrusted data');
       // The gateway asks before it asks the user: hits load without a question.
       const known = (url: string) =>
         server.request('POST', '/api/llm/proxy/_web/known', { body: { url }, headers: { ...CLI, authorization: `Bearer ${token}` } });
-      expect((await known('https://kaffee.example/roesten')).status).toBe(204);
-      expect((await known('https://kaffee.example/roesten/')).status).toBe(204);
-      expect((await known('https://kaffee.example/anderes')).status).toBe(404);
+      const load = (url: string) =>
+        server.request('POST', '/api/llm/proxy/_web/fetch', {
+          body: {},
+          headers: { ...CLI, authorization: `Bearer ${token}`, 'x-hearth-url': url, 'x-hearth-approved-host': 'kaffee.example' },
+        });
+      expect((await known(hit)).status).toBe(204);
+      // A variant of the hit loads the hit as found (security review 1.12.,
+      // finding 12): the slashes would carry what the model chose.
+      expect((await known(`${hit}//////`)).status).toBe(204);
+      expect((await load(`${hit}//////`)).status).toBe(200);
+      expect(fetched).toEqual(['/roesten']);
+      // Without the server's yes, the gateway's own approval loads the URL as written.
+      expect((await load(`${hit}//////`)).status).toBe(200);
+      expect(fetched).toEqual(['/roesten', '/roesten//////']);
+      expect((await known(`http://kaffee.example:${pagePort}/anderes`)).status).toBe(404);
       // Research mode and hits belong to the chat's project: an agent of
       // another project on the computer gets neither.
       const elsewhere = { ...CLI, authorization: `Bearer ${token}`, 'x-hearth-project': 'anderes' };
       expect((await server.request('POST', '/api/llm/proxy/_web/search', { body: { query: 'x' }, headers: elsewhere })).status).toBe(403);
-      expect((await server.request('POST', '/api/llm/proxy/_web/known', { body: { url: 'https://kaffee.example/roesten' }, headers: elsewhere })).status).toBe(404);
+      expect((await server.request('POST', '/api/llm/proxy/_web/known', { body: { url: hit }, headers: elsewhere })).status).toBe(404);
       const own = { ...elsewhere, 'x-hearth-project': 'demo' };
-      expect((await server.request('POST', '/api/llm/proxy/_web/known', { body: { url: 'https://kaffee.example/roesten' }, headers: own })).status).toBe(204);
+      expect((await server.request('POST', '/api/llm/proxy/_web/known', { body: { url: hit }, headers: own })).status).toBe(204);
+      // The fourth automatic load of the host in this reply asks the user.
+      expect((await known(hit)).status).toBe(404);
 
       device.emit(conversation.id, { type: 'done', aborted: false });
       await (await reply).text();
@@ -942,9 +978,10 @@ data: [DONE]
       expect(after.status).toBe(403);
       expect(((await after.json()) as { error: string }).error).toMatch(/^\[research_off\]/);
       // With the reply, the hits are gone.
-      expect((await known('https://kaffee.example/roesten')).status).toBe(404);
+      expect((await known(hit)).status).toBe(404);
     } finally {
       await new Promise((resolve) => searxng.close(resolve));
+      await new Promise((resolve) => page.close(resolve));
     }
   });
 

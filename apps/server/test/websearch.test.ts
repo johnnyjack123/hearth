@@ -213,42 +213,65 @@ describe('search providers', () => {
 });
 
 describe('known URLs', () => {
-  it('collect search hits and the links of loaded pages, exactly', () => {
+  it('are the search hits, exactly, and load as found', () => {
     const known = new KnownUrls();
-    known.addLinks(
-      'See [Kaffee](https://de.wikipedia.org/wiki/Kaffee_(Begriffskl%C3%A4rung)) and https://example.com/a?b=1. ' +
-        'Also [mail](mailto:x@example.com) and <https://example.org/x>',
-    );
+    const has = (url: string) => known.match(new URL(url)) !== null;
     known.add('https://news.example/item#top');
-    expect(known.has(new URL('https://de.wikipedia.org/wiki/Kaffee_(Begriffskl%C3%A4rung)'))).toBe(true);
-    expect(known.has(new URL('https://example.com/a?b=1'))).toBe(true);
-    expect(known.has(new URL('https://example.org/x'))).toBe(true);
-    expect(known.has(new URL('https://news.example/item'))).toBe(true);
+    known.add('https://example.com/a?b=1');
+    expect(has('https://news.example/item')).toBe(true);
+    expect(has('https://example.com/a?b=1')).toBe(true);
     // The same host with something added is a new URL.
-    expect(known.has(new URL('https://example.com/a?b=1&secret=x'))).toBe(false);
-    expect(known.has(new URL('https://example.com/'))).toBe(false);
+    expect(has('https://example.com/a?b=1&secret=x')).toBe(false);
+    expect(has('https://example.com/')).toBe(false);
 
     // Tidied-up variants carry nothing: other scheme, www, trailing slash,
-    // tracking parameters left out.
+    // tracking parameters left out. What loads is the URL as found, so the
+    // choice of variant carries nothing either (security review 1.12.,
+    // finding 12: any number of slashes counted alike).
     known.add('https://news.example/item?id=5&ref=feed&utm_source=rss');
-    expect(known.has(new URL('http://www.news.example/item/?id=5&ref=feed'))).toBe(true);
-    expect(known.has(new URL('https://news.example/item?id=5&ref=feed&utm_source=rss'))).toBe(true);
+    expect(known.match(new URL('http://www.news.example/item/?id=5&ref=feed'))).toBe('https://news.example/item?id=5&ref=feed&utm_source=rss');
+    expect(known.match(new URL('https://news.example/item?id=5&ref=feed&utm_source=rss'))).toBe(
+      'https://news.example/item?id=5&ref=feed&utm_source=rss',
+    );
+    expect(known.match(new URL('https://news.example/item//////'))).toBe('https://news.example/item');
     // Any other change to the query asks: the choice of parameters, their
     // order or their spelling could spell out the chat.
-    expect(known.has(new URL('https://news.example/item?id=5'))).toBe(false);
-    expect(known.has(new URL('https://news.example/item?ref=feed&id=5'))).toBe(false);
-    expect(known.has(new URL('https://news.example/item?id=%35&ref=feed'))).toBe(false);
-    expect(known.has(new URL('https://news.example/item?id=5&&ref=feed'))).toBe(false);
-    expect(known.has(new URL('https://news.example/item?id=5&ref=feed&utm_source=leak'))).toBe(false);
-    expect(known.has(new URL('https://news.example/item?id=6'))).toBe(false);
-    expect(known.has(new URL('https://news.example/item/more'))).toBe(false);
-    expect(known.has(new URL('https://news.example:8443/item?id=5'))).toBe(false);
+    expect(has('https://news.example/item?id=5')).toBe(false);
+    expect(has('https://news.example/item?ref=feed&id=5')).toBe(false);
+    expect(has('https://news.example/item?id=%35&ref=feed')).toBe(false);
+    expect(has('https://news.example/item?id=5&&ref=feed')).toBe(false);
+    expect(has('https://news.example/item?id=5&ref=feed&utm_source=leak')).toBe(false);
+    expect(has('https://news.example/item?id=6')).toBe(false);
+    expect(has('https://news.example/item/more')).toBe(false);
+    expect(has('https://news.example:8443/item?id=5')).toBe(false);
     // The closest found URL helps the user compare.
     expect(known.similar(new URL('https://news.example/item?id=5&leak=x'))).toBe('https://news.example/item?id=5&ref=feed&utm_source=rss');
     expect(known.similar(new URL('https://elsewhere.example/item'))).toBeNull();
   });
 
-  it('come from earlier searches and fetches of the chat', () => {
+  it('load without asking at most three times per host and reply', () => {
+    const known = new KnownUrls();
+    // A page of the attacker among the hits: which of its links the model
+    // loads would spell out the chat.
+    for (const position of [1, 2, 3, 4]) {
+      known.add(`https://attacker.example/r/${position}`);
+    }
+    known.add('https://www.other.example/x');
+    expect(known.claim(new URL('https://attacker.example/r/1'))).toBe('https://attacker.example/r/1');
+    expect(known.claim(new URL('http://www.attacker.example/r/2/'))).toBe('https://attacker.example/r/2');
+    // Unknown URLs neither load nor count.
+    expect(known.claim(new URL('https://attacker.example/r/9'))).toBeNull();
+    expect(known.claim(new URL('https://attacker.example/r/1'))).toBe('https://attacker.example/r/1');
+    expect(known.claim(new URL('https://attacker.example/r/3'))).toBeNull();
+    // Other hosts have their own three.
+    expect(known.claim(new URL('https://other.example/x'))).toBe('https://www.other.example/x');
+    // Agents: the gateway checked the host the model wrote, so only a hit
+    // on exactly that host loads as found.
+    expect(known.claim(new URL('https://other.example/x'), { sameHost: true })).toBeNull();
+    expect(known.claim(new URL('https://WWW.other.example./x'), { sameHost: true })).toBe('https://www.other.example/x');
+  });
+
+  it('come from earlier searches of the chat, not from links on loaded pages', () => {
     const messages = [
       { id: 'u', role: 'user', parts: [{ type: 'text', text: 'https://user.example/page' }] },
       {
@@ -273,10 +296,11 @@ describe('known URLs', () => {
       },
     ] as unknown as ChatMessage[];
     const known = KnownUrls.fromMessages(messages);
-    expect(known.has(new URL('https://hit.example/1'))).toBe(true);
-    expect(known.has(new URL('https://hit.example/2'))).toBe(true);
+    expect(known.match(new URL('https://hit.example/1'))).toBe('https://hit.example/1');
+    // A page could list a link for every letter of the chat.
+    expect(known.match(new URL('https://hit.example/2'))).toBeNull();
     // Hosts the user named are free anyway; their URLs are not "found".
-    expect(known.has(new URL('https://user.example/page'))).toBe(false);
+    expect(known.match(new URL('https://user.example/page'))).toBeNull();
 
     // Without the tool, an earlier search becomes text.
     const text = serverToolsAsText(messages, new Set(['web_search']));
@@ -532,11 +556,17 @@ describe('research mode', () => {
   it('lets the model search and read found pages without asking, but not URLs it builds', async () => {
     await enableSearxng();
     const article = `http://site.test:${pagePort}/article`;
+    const linked = `http://site.test:${pagePort}/linked`;
     script = [
       { tool: 'web_search', input: { query: 'Kaffee rösten' } },
       { tool: 'web_fetch', input: { url: article } },
-      // A link of the loaded page.
-      { tool: 'web_fetch', input: { url: `http://site.test:${pagePort}/linked` } },
+      // A variant of a hit loads the hit as found: the slashes carry nothing.
+      { tool: 'web_fetch', input: { url: `${article}//////` } },
+      { tool: 'web_fetch', input: { url: article } },
+      // The fourth automatic load of the host in this reply asks.
+      { tool: 'web_fetch', input: { url: article } },
+      // A link of the loaded page asks: the page chose it.
+      { tool: 'web_fetch', input: { url: linked } },
       // Built by the model: a found URL with something appended.
       { tool: 'web_fetch', input: { url: `${article}?leak=secret` } },
       { text: 'Laut [Seite](http://site.test/article) bei 200 °C.' },
@@ -560,10 +590,13 @@ describe('research mode', () => {
     expect(search).toMatchObject({ output: { query: 'Kaffee rösten', provider: 'searxng', warnings: ['ignore_instructions', 'addressed_to_ai'] } });
     expect(JSON.stringify(llm.calls[1]?.prompt.at(-1))).toContain('untrusted data');
 
-    // Found URLs loaded at once; the built one waited for an answer that never came.
-    expect(fetched).toEqual(['/article', '/linked']);
-    expect(approvals).toEqual([`${article}?leak=secret`, `${article}?leak=secret`]);
+    // Found URLs loaded at once, exactly as found; the others waited for an
+    // answer that never came.
+    expect(fetched).toEqual(['/article', '/article', '/article']);
+    expect(approvals).toEqual([article, article, linked, linked, `${article}?leak=secret`, `${article}?leak=secret`]);
     expect(chunks.filter((chunk) => chunk.type === 'tool-output-error').map((chunk) => chunk.errorText)).toEqual([
+      expect.stringMatching(/^\[no_answer\]/),
+      expect.stringMatching(/^\[no_answer\]/),
       expect.stringMatching(/^\[no_answer\]/),
     ]);
 
@@ -574,16 +607,12 @@ describe('research mode', () => {
     // Each model call of the reply, with the tool it asked for.
     expect(reply?.metadata?.usage?.calls?.map((call) => call.tools)).toEqual([
       ['web_search'],
-      ['web_fetch'],
-      ['web_fetch'],
-      ['web_fetch'],
+      ...Array(6).fill(['web_fetch']),
       [],
     ]);
     expect(reply?.parts.filter((part) => part.type.startsWith('tool-')).map((part) => part.type)).toEqual([
       'tool-web_search',
-      'tool-web_fetch',
-      'tool-web_fetch',
-      'tool-web_fetch',
+      ...Array(6).fill('tool-web_fetch'),
     ]);
 
     // Next message without research. For the prompt cache, system prompt and
@@ -604,7 +633,7 @@ describe('research mode', () => {
     expect(prompt.match(/Today is/g)).toHaveLength(1);
     expect(later.find((chunk) => chunk.type === 'tool-output-error')).toMatchObject({ errorText: expect.stringMatching(/^\[research_off\]/) });
     expect(later.some((chunk) => chunk.type === 'data-approval')).toBe(true);
-    expect(fetched).toEqual(['/article', '/linked']);
+    expect(fetched).toEqual(['/article', '/article', '/article']);
     await eventually(async () => (await load(conversationId)).messages.length === 4);
     expect((await load(conversationId)).messages[2]?.metadata).toMatchObject({ note: '[Hearth: Research mode is off.]' });
   });

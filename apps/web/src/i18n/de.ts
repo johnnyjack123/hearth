@@ -515,7 +515,7 @@ export const de = {
       title: 'Das Modell möchte eine Seite von {host} laden',
       body: 'Du hast diese Adresse im Chat nicht genannt. Prüfe sie: In einer Adresse können Inhalte aus dem Chat stecken, und eine Seite kann versuchen, dem Modell Anweisungen zu geben.',
       researchBody:
-        'Diese Adresse stand in keinem Suchergebnis und auf keiner gelesenen Seite. Das Modell hat sie selbst gebildet oder aus seinem Wissen. Prüfe sie: In einer selbst gebauten Adresse können Inhalte aus dem Chat stecken.',
+        'Ohne Rückfrage lädt die Recherche nur Suchtreffer, höchstens drei je Host und Antwort. Diese Adresse ist kein Treffer (Links auf gelesenen Seiten zählen nicht), oder der Host war schon dreimal dran. Prüfe sie: In einer Adresse, die das Modell gebildet oder von einer Seite übernommen hat, können Inhalte aus dem Chat stecken.',
       similar: 'Ähnlichste gefundene Adresse',
       once: 'Einmal erlauben',
       session: 'Host für diesen Chat erlauben',

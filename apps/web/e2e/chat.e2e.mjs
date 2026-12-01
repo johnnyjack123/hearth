@@ -514,7 +514,7 @@ try {
   });
 
   let researchPath = '';
-  await step('research mode searches and reads found pages without asking', async () => {
+  await step('research mode reads found pages without asking, links on them with a question', async () => {
     // The admin sets up SearXNG; the mock LLM stands in for it.
     await page.goto(BASE, { waitUntil: 'networkidle0' });
     await openOptions();
@@ -581,6 +581,12 @@ try {
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => location.pathname.startsWith('/c/'), { timeout: 10_000 });
     researchPath = new URL(page.url()).pathname;
+    // The found page loads without a question; the handbook it links to
+    // asks: a page could list a link for every letter of the chat.
+    await page.waitForSelector(text('Das Modell möchte eine Seite von 127.0.0.1 laden'), { timeout: 20_000 });
+    await page.waitForSelector(text('http://127.0.0.1:8091/handbuch'));
+    await page.waitForSelector(text('Links auf gelesenen Seiten zählen nicht'));
+    await page.click(text('Host für diesen Chat erlauben'));
     await page.waitForSelector(text('Laut der Recherche röstet man Kaffee'), { timeout: 20_000 });
     // A reply with search, page and tool cards growing as it streams stays
     // followed to its end.
@@ -592,9 +598,12 @@ try {
     // The test page tries to talk to the model; with an OpenRouter key Jev
     // judges that right away (the mock calls it a false alarm).
     await page.waitForSelector(text('Jev: 0 % Gefahr, wahrscheinlich Fehlalarm.'), { timeout: 5_000 });
-    // The found page loaded without a question.
-    if (await page.$(text('Das Modell möchte eine Seite'))) {
-      throw new Error('a found page asked for approval');
+    // Only the handbook asked, once; the grep that followed used the answer.
+    const asked = await page.$$eval('*', (elements) =>
+      elements.filter((element) => element.childElementCount === 0 && element.textContent?.startsWith('Das Modell möchte eine Seite')).length,
+    );
+    if (asked !== 1) {
+      throw new Error(`expected one approval card in the research reply, saw ${asked}`);
     }
     await page.waitForSelector(text('Websuche: „Kaffee rösten“'));
     await page.waitForSelector(`section[aria-label="Quellen"] ${text('Kaffee-Testseite')}`, { timeout: 5_000 });

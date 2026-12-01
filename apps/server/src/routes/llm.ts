@@ -192,8 +192,10 @@ export function llmRoutes(deps: AppDeps) {
       }
       const request = pageRequestSchema.strict().parse(await c.req.json());
       const helpers = await loadHelpers(db, secretBox, c.get('owner').id, null, deps.helpers);
+      // A research hit the server let through loads as its search found it.
+      const target = deps.hub.researchHit(c.get('device').id, projectOf(c), url) ?? url;
       try {
-        return c.json(await agentFetch(url, approvedHost, request, { config: webFetchConfig, helpers, signal: c.req.raw.signal }));
+        return c.json(await agentFetch(target, approvedHost, request, { config: webFetchConfig, helpers, signal: c.req.raw.signal }));
       } catch (error) {
         if (error instanceof WebFetchError) {
           return c.json({ error: error.message }, 422);
