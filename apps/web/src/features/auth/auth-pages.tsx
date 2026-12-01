@@ -20,6 +20,7 @@ const AUTH_ERRORS: Record<string, MessageKey> = {
   BANNED_USER: 'auth.banned',
   SETUP_CODE_INVALID: 'auth.setupCodeInvalid',
   TOO_MANY_REQUESTS: 'auth.tooManyRequests',
+  ACCOUNT_SIGN_IN_PAUSED: 'auth.accountPaused',
   INVALID_CODE: 'auth.twoFactor.invalidCode',
   INVALID_BACKUP_CODE: 'auth.twoFactor.invalidBackupCode',
   ACCOUNT_TEMPORARILY_LOCKED: 'auth.twoFactor.locked',

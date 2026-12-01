@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { PairingInfo, PairingStart } from '@hearth/shared';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../src/config.ts';
 import { parseTrustedProxies, rateKey, resolveClientIp } from '../src/http/client-ip.ts';
 import { RateLimiter } from '../src/http/rate-limit.ts';
@@ -145,6 +145,36 @@ describe.each(DIALECTS)('server on the internet (%s)', (kind) => {
     expect(response.status).toBe(413);
     const pairing = await server.request('POST', '/api/pairing', { body: { name: 'x'.repeat(10 * 1024) }, headers: CLI });
     expect(pairing.status).toBe(413);
+  });
+
+  it('pauses sign-in for an account after ten wrong passwords from anywhere, 15 minutes at most (security review 1.12., finding 31)', async () => {
+    await server.signUp('owner@example.com');
+    const signIn = (email: string, password: string, peer: string) =>
+      server.request('POST', '/api/auth/sign-in/email', { body: { email, password }, peer });
+    // The owner signed in from home before.
+    expect((await signIn('owner@example.com', 'correct-horse-battery', '198.51.100.7')).status).toBe(200);
+    // Ten guesses, each from another network.
+    for (let index = 0; index < 10; index += 1) {
+      expect((await signIn('Owner@Example.com', 'wrong-password', `2001:db8:${index}::1`)).status).toBe(401);
+    }
+    const paused = await signIn('owner@example.com', 'correct-horse-battery', '2001:db8:99::1');
+    expect(paused.status).toBe(429);
+    expect(await paused.json()).toMatchObject({ code: 'ACCOUNT_SIGN_IN_PAUSED' });
+    // Accounts that do not exist answer the same, so the pause reveals nothing.
+    for (let index = 0; index < 10; index += 1) {
+      expect((await signIn('nobody@example.com', 'wrong-password', `2001:db8:${index}::1`)).status).toBe(401);
+    }
+    expect(await (await signIn('nobody@example.com', 'x', '2001:db8:99::1')).json()).toMatchObject({ code: 'ACCOUNT_SIGN_IN_PAUSED' });
+    // The owner keeps getting in from where they signed in before.
+    expect((await signIn('owner@example.com', 'correct-horse-battery', '198.51.100.7')).status).toBe(200);
+    // Elsewhere, after 15 minutes at most.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 15 * 60_000 + 1_000);
+      expect((await signIn('owner@example.com', 'correct-horse-battery', '2001:db8:99::1')).status).toBe(200);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('limits every request body before a route reads it (security review 1.12., finding 28)', async () => {

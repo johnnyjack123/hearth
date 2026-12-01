@@ -69,6 +69,7 @@ export const en: Messages = {
     setupCodeHint: "It is in the server's log (docker compose logs server). This way nobody else can claim a fresh server.",
     setupCodeInvalid: "The setup code is wrong. It is in the server's log.",
     tooManyRequests: 'Too many attempts. Wait a minute, then try again.',
+    accountPaused: 'Too many wrong passwords for this account. Signing in works again within 15 minutes, and right away from places you signed in from before.',
     twoFactor: {
       title: 'Verification code',
       subtitle: 'Enter the six-digit code from your authenticator app.',

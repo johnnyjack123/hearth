@@ -14,6 +14,33 @@ export const SETUP_CODE_HEADER = 'x-hearth-setup-code';
 /** Sign-up and sign-in forms are small; nothing else of Better Auth takes more. */
 const MAX_AUTH_BODY = 64 * 1024;
 
+/**
+ * Wrong passwords per account, from any address, before its sign-in pauses
+ * (security review 1.12., finding 31: the limit per address alone let a
+ * guesser with many addresses go on). The pause ends at the latest 15
+ * minutes after the first wrong one, and addresses the account signed in
+ * from before are let through, so a guesser cannot keep the owner out.
+ */
+const MAX_SIGN_IN_FAILURES = 10;
+const SIGN_IN_PAUSE_MS = 15 * 60_000;
+/** Addresses remembered per account. */
+const MAX_KNOWN_ADDRESSES = 20;
+
+/**
+ * The account a sign-in names, as Better Auth compares it.
+ *
+ * @param request - The sign-in request; read from a copy.
+ * @returns The e-mail address in lower case, or null without one.
+ */
+async function signInEmail(request: Request): Promise<string | null> {
+  try {
+    const body = (await request.clone().json()) as { email?: unknown } | null;
+    return typeof body?.email === 'string' ? body.email.trim().toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
 function digest(code: string): Buffer {
   return createHash('sha256').update(code.toUpperCase().replace(/[\s-]/g, '')).digest();
 }
@@ -62,6 +89,40 @@ export function authRoutes(deps: AppDeps) {
   // Wrong setup codes per address; the code has 40 bits, this only keeps
   // the log quiet.
   const wrongCodes = new RateLimiter(10, 10 * 60_000);
+  // Counted by account whether it exists or not, so a pause reveals nothing.
+  const wrongPasswords = new RateLimiter(MAX_SIGN_IN_FAILURES, SIGN_IN_PAUSE_MS);
+  const knownAddresses = new Map<string, string[]>();
+
+  const signInGuard = createMiddleware<AppEnv>(async (c, next) => {
+    const email = await signInEmail(c.req.raw);
+    if (email === null) {
+      await next();
+      return;
+    }
+    const address = rateKey(c.get('clientIp'));
+    if (wrongPasswords.wait(email) > 0 && !knownAddresses.get(email)?.includes(address)) {
+      return c.json(
+        { code: 'ACCOUNT_SIGN_IN_PAUSED', message: 'Too many wrong passwords for this account; try again in 15 minutes' },
+        429,
+      );
+    }
+    await next();
+    if (c.res.status === 401) {
+      wrongPasswords.take(email);
+    } else if (c.res.ok) {
+      const known = (knownAddresses.get(email) ?? []).filter((entry) => entry !== address);
+      known.push(address);
+      knownAddresses.delete(email);
+      knownAddresses.set(email, known.slice(-MAX_KNOWN_ADDRESSES));
+      // Bounded like the limiter: the oldest accounts go first.
+      for (const key of knownAddresses.keys()) {
+        if (knownAddresses.size <= 10_000) {
+          break;
+        }
+        knownAddresses.delete(key);
+      }
+    }
+  });
 
   const signUpGuard = createMiddleware<AppEnv>(async (c, next) => {
     if ((await countUsers(db)) === 0) {
@@ -86,5 +147,6 @@ export function authRoutes(deps: AppDeps) {
       }),
     )
     .post('/sign-up/email', signUpGuard)
+    .post('/sign-in/email', signInGuard)
     .on(['GET', 'POST'], '/*', (c) => deps.auth.handler(withClientIp(c.req.raw, c.get('clientIp'))));
 }

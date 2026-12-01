@@ -67,6 +67,7 @@ export const de = {
     setupCodeHint: 'Steht im Protokoll des Servers (docker compose logs server). So kann niemand sonst einen frischen Server übernehmen.',
     setupCodeInvalid: 'Der Einrichtungscode stimmt nicht. Er steht im Protokoll des Servers.',
     tooManyRequests: 'Zu viele Versuche. Warte eine Minute und versuch es dann noch einmal.',
+    accountPaused: 'Zu viele falsche Passwörter für dieses Konto. Die Anmeldung geht in spätestens 15 Minuten wieder, von Orten, an denen du dich schon angemeldet hast, auch jetzt.',
     twoFactor: {
       title: 'Bestätigungscode',
       subtitle: 'Gib den sechsstelligen Code aus deiner Authenticator-App ein.',
