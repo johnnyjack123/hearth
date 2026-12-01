@@ -511,6 +511,7 @@ export const en: Messages = {
       http_error: 'The page’s server answered with HTTP {detail}.',
       unsupported_type: 'The server does not read this content type ({detail}).',
       unsupported_encoding: 'Unknown encoding ({detail}).',
+      too_complex: 'The page was too complex to convert and was skipped.',
       network: 'The page could not be reached.',
     },
     approval: {

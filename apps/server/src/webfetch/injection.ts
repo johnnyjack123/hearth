@@ -37,6 +37,69 @@ const RULES: readonly [id: WebFetchWarning, pattern: RegExp][] = [
 /** Regular expressions of {@link RULES}, for the test that compares them with the pi guard. */
 export const RULE_SOURCES: readonly string[] = RULES.map(([, pattern]) => pattern.source);
 
+// The words of the `html_comment` rule. That rule runs as `commentMatches`
+// here: as a regular expression it tries 400 × 400 steps at every `<!--`
+// that has no end, and a page of a few kilobytes of `<!--ai` blocked the
+// server for seconds (security review 1.12., finding 26).
+const COMMENT_WORD = /\b(ai|llm|assistant|agent|claude|gpt|deepseek|language model)\b/gi;
+/** How far the word may be from either end of the comment, as in the rule. */
+const COMMENT_REACH = 400;
+
+/**
+ * The matches of the `html_comment` rule, found in linear time: each
+ * comment ends at the first `-->`, and it counts if one of the words starts
+ * within 400 characters of its start and ends within 400 of its end. Same
+ * results as the rule's regular expression, which the pi guard runs.
+ *
+ * @param text - The text to scan.
+ * @returns Start and end of each match, at most `MAX_MATCHES`.
+ */
+function commentMatches(text: string): { start: number; end: number }[] {
+  const words = Array.from(text.matchAll(COMMENT_WORD), (match) => ({
+    start: match.index,
+    end: match.index + match[0].length,
+  }));
+  const found: { start: number; end: number }[] = [];
+  let close = -1;
+  let next = 0;
+  let from = 0;
+  while (found.length < MAX_MATCHES) {
+    const open = text.indexOf('<!--', from);
+    if (open < 0) {
+      break;
+    }
+    const body = open + 4;
+    // One search for the end serves every start before it.
+    if (close < body) {
+      close = text.indexOf('-->', body);
+      if (close < 0) {
+        break;
+      }
+    }
+    while (next < words.length && (words[next]?.start ?? 0) < body) {
+      next += 1;
+    }
+    let match: { start: number; end: number } | null = null;
+    for (let index = next; index < words.length; index += 1) {
+      const word = words[index] as { start: number; end: number };
+      if (word.start - body > COMMENT_REACH || word.end > close) {
+        break;
+      }
+      if (close - word.end <= COMMENT_REACH) {
+        match = { start: open, end: close + 3 };
+        break;
+      }
+    }
+    if (match) {
+      found.push(match);
+      from = match.end;
+    } else {
+      from = open + 1;
+    }
+  }
+  return found;
+}
+
 // Tag characters spell out text no one sees ("ASCII smuggling").
 const TAGS = /[\u{E0000}-\u{E007F}]+/gu;
 const BIDI = /[\u{202A}-\u{202E}\u{2066}-\u{2069}]/gu;
@@ -163,9 +226,14 @@ function* matches(text: string): Generator<Match> {
   const visible = visibleText(text);
   const scanned = visible?.text ?? text;
   for (const [kind, pattern] of RULES) {
-    for (const match of take(scanned.matchAll(new RegExp(pattern.source, `${pattern.flags}g`)), MAX_MATCHES)) {
-      const from = match.index;
-      const to = from + match[0].length;
+    const found =
+      kind === 'html_comment'
+        ? commentMatches(scanned)
+        : Array.from(take(scanned.matchAll(new RegExp(pattern.source, `${pattern.flags}g`)), MAX_MATCHES), (match) => ({
+            start: match.index,
+            end: match.index + match[0].length,
+          }));
+    for (const { start: from, end: to } of found) {
       const start = visible ? (visible.origin[from] ?? from) : from;
       const end = visible ? (visible.origin[to - 1] ?? to - 1) + 1 : to;
       yield { kind, start, end };

@@ -510,6 +510,7 @@ export const de = {
       http_error: 'Der Server der Seite antwortete mit HTTP {detail}.',
       unsupported_type: 'Diesen Inhaltstyp liest der Server nicht ({detail}).',
       unsupported_encoding: 'Unbekannte Kodierung ({detail}).',
+      too_complex: 'Die Seite war zu aufwendig umzuwandeln und wurde übersprungen.',
       network: 'Die Seite war nicht erreichbar.',
     },
     approval: {

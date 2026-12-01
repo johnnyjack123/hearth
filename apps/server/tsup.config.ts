@@ -1,7 +1,8 @@
 import { defineConfig } from 'tsup';
 
 export default defineConfig({
-  entry: ['src/index.ts'],
+  // The page converter runs in a worker of its own (`src/webfetch/converter.ts`).
+  entry: { index: 'src/index.ts', 'convert-worker': 'src/webfetch/convert-worker.ts' },
   format: ['esm'],
   platform: 'node',
   target: 'node22',

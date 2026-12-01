@@ -10,7 +10,8 @@ import { z } from 'zod';
 import type { ChatMessage } from '../services/conversations.ts';
 import { isPublicAddress } from './address.ts';
 import type { FetchApprovals } from './approvals.ts';
-import { decodeBody, htmlTitle, pageToMarkdown, tidy, truncate } from './convert.ts';
+import { decodeBody, htmlTitle, tidy, truncate } from './convert.ts';
+import { sharedConverter } from './converter.ts';
 import { WebFetchError } from './errors.ts';
 import { type FetchPolicy, fetchPage, systemResolve } from './fetch.ts';
 import { findInjections, WARNING_TEXT, warningKinds } from './injection.ts';
@@ -252,7 +253,8 @@ export interface LoadPageOptions {
  * @param request - See {@link pageRequestSchema}.
  * @param options - See {@link LoadPageOptions}.
  * @returns The tool output; {@link modelText} makes the model's text of it.
- * @throws {WebFetchError} As `fetchPage`.
+ * @throws {WebFetchError} As `fetchPage`, and `too_complex` for a page
+ *   that takes too long to convert.
  */
 export async function loadPage(start: URL, request: PageRequest, options: LoadPageOptions): Promise<WebFetchOutput> {
   const { config, helpers, signal } = options;
@@ -262,7 +264,8 @@ export async function loadPage(start: URL, request: PageRequest, options: LoadPa
   });
   const isHtml = page.contentType === 'text/html' || page.contentType === 'application/xhtml+xml';
   const raw = decodeBody(page.body, page.charset, isHtml);
-  const converted = isHtml ? pageToMarkdown(raw, page.url, request.fullPage === true) : { markdown: raw, mainContent: false };
+  // In a worker: hostile markup can take the libraries minutes.
+  const converted = isHtml ? await sharedConverter().convert(raw, page.url, request.fullPage === true) : { markdown: raw, mainContent: false };
   const readable = tidy(converted.markdown);
   const focus = request.focus?.trim() || null;
   const pattern = request.grep && grepMatcher(request.grep) ? request.grep.trim() : null;
