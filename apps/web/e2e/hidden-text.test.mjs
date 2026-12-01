@@ -5,7 +5,7 @@
 // invisible characters itself (source.test.ts checks that).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { commandLines, hasHiddenCharacters, revealHidden } from '../src/features/chat/hidden-text.ts';
+import { commandLines, hasHiddenCharacters, revealedString, revealHidden } from '../src/features/chat/hidden-text.ts';
 
 const char = (code) => String.fromCodePoint(code);
 
@@ -43,4 +43,10 @@ test('hidden characters are revealed as code points, tag runs as their text', ()
   assert.deepEqual(revealHidden(['S', 'E', 'N', 'D'].map((letter) => char(0xe0000 + letter.charCodeAt(0))).join('')), [{ type: 'tags', text: 'SEND' }]);
   // Line breaks stay line breaks where the caller keeps them.
   assert.deepEqual(revealHidden('a\nb', { keep: '\n\t' }), [{ type: 'text', text: 'a\nb' }]);
+});
+
+test('names and memories in sentences show their hidden characters (security review 1.12., hint 61)', () => {
+  assert.equal(revealedString(`hearth auf PC${char(0x202e)}gpj.exe`), 'hearth auf PC<U+202E>gpj.exe');
+  assert.equal(revealedString(`Antworte knapp.${char(0xe0053)}${char(0xe0045)}`), 'Antworte knapp.<hidden: "SE">');
+  assert.equal(revealedString('Nutzt pnpm.'), 'Nutzt pnpm.');
 });

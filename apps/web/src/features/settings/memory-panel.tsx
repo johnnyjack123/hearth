@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input.tsx';
 import { api, errorMessage } from '@/lib/api.ts';
 import { usePreferences } from '@/lib/preferences.tsx';
 import { queryKeys, useMemories } from '@/lib/queries.ts';
+import { RevealedText } from '../chat/injection-findings.tsx';
 import { Section } from '../shell/page.tsx';
 
 /**
@@ -137,7 +138,9 @@ function MemoryRow({ memory, date, onChanged }: { memory: Memory; date: string; 
             </Button>
           </form>
         ) : (
-          <p className="break-words text-sm text-foreground">{memory.text}</p>
+          <p className="break-words text-sm text-foreground">
+            <RevealedText text={memory.text} />
+          </p>
         )}
         <p className="text-xs text-muted-foreground">
           {memory.pending ? <span className="font-medium text-foreground">{t('memory.pending')} · </span> : null}

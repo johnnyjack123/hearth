@@ -51,6 +51,20 @@ export function revealHidden(text: string, options: { keep?: string } = {}): Rev
 }
 
 /**
+ * Text with invisible characters written out, for places that show plain
+ * strings (a translated sentence with a name in it): each one as
+ * `<U+XXXX>`, a run of tag characters as `<hidden: "…">`.
+ *
+ * @param text - A name or memory from a device or a model.
+ * @returns The text, safe to show as it is.
+ */
+export function revealedString(text: string): string {
+  return revealHidden(text)
+    .map((part) => (part.type === 'text' ? part.text : part.type === 'tags' ? `<hidden: "${part.text}">` : `<${part.code}>`))
+    .join('');
+}
+
+/**
  * Whether a command or path has characters a person cannot see as they
  * are. Line breaks and tabs do not count: a command shows its lines.
  *
