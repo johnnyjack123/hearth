@@ -72,6 +72,7 @@ Persönliches (Server des Nutzers, Hostnamen, Rechner, Vorlieben) steht in der n
 - **17.11.:** Repo öffentlich (Wunsch des Nutzers): Im privaten Repo waren die Actions-Minuten aufgebraucht, GitHub startete am 14.11. keine Jobs mehr („spending limit“). Vorher die ganze Historie auf Keys, Tokens, die öffentliche Domain und Namen durchsucht (nur zwei Testschlüssel). Alte Stände der umgeschriebenen Historie bleiben über die Activity-Ansicht erreichbar; der Nutzer nimmt das hin. Doku für neue Agenten auf Stand gebracht (PROGRESS.md neu, ROADMAP „Vorgemerkt“).
 - **Phase 6, ab 21.11. (Wunsch des Nutzers): Direktmodus, Desktop-App, macOS und Linux.** Konzept in `docs/security/concept.md`, Schritte in ROADMAP Phase 6. Entscheidungen: Im Direktmodus ruft der Server das Modell (wie in normalen Chats) und `hearth` führt die Werkzeuge als Proxy aus; Projektordner frei, alles außerhalb und jeder Befehl nur mit Freigabe am Rechner, im Browser nur mit Opt-in je Projekt. Die Desktop-App wird mit egui gebaut (revidiert „Keine Desktop-App“ vom 23.10.). Getestet wird Linux auf dem Laptop des Nutzers (`CLAUDE.local.md`), macOS nur in GitHub Actions. Stand 21.11.: Schritt 1 (Unix-Build, Workflow `unix.yml`), 2 (Proxy-Kern) und 3 (Tunnel-Protokoll 11, Server, Web, `hearth host`) gebaut; siehe Stolpersteine „Direktmodus“ und „Unix-Client“. Schritt 5 (Desktop-App `hearth-app` mit egui) im ersten Stand gebaut, siehe Stolpersteine „Desktop-App“; als Nächstes Tray unter macOS und Linux, Sandbox unter Linux/macOS (Schritt 6) und Pakete (Schritt 7).
 - **21.11. (Wunsch des Nutzers):** Standardmodell für neue Chats (Einstellungen → Chat, Zeile `defaultModel` in `userSetting`, `GET/PUT /api/features/default-model`). Neue Chats nehmen es vor der letzten Wahl des Browsers, solange der Zugang das Modell anbietet (`pickModel` in `model-selection.ts`); Chats mit Modell behalten ihres. Fehlt der Zugang, liefert der Server `null`.
+- **1.12. (Meldung und Wünsche des Nutzers, Release v0.4.1):** Recherche-Antworten enden immer mit Text (der letzte Schritt läuft ohne Werkzeuge), Sicherheitsprüfung durch einen frischen Agenten bei jedem Versionssprung (Abschnitt „Sicherheitsprüfungen bei Versionssprüngen“), Versionsplan in ROADMAP.md.
 - **26.11. (Wünsche des Nutzers):** Offline lesen (Service Worker, nur über HTTPS) und Entwürfe je Chat im Browser. Siehe Stolpersteine „Offline lesen und Entwürfe“. Direktmodus auf dem Linux-Laptop geprüft (`smoke-host.sh` grün).
 - **24./25.11. (Wünsche des Nutzers): Rechte des Direktmodus.** Geheimnisse nie lesbar (auch nicht per Befehl, der sie nennt), Systemordner, hearths Ordner und Startdateien gesperrt, Jev bewertet jeden Befehl vor der Freigabe, Chat-Freigaben sichtbar und zurücknehmbar, Übersicht „Was darf der Agent?“ in App, Popover und CLI. Tunnel-Protokoll 12. Siehe Stolpersteine „Direktmodus“.
 - **21.11. abends (Release v0.4.0, Wunsch des Nutzers):** Standardmodell für neue Chats, Direktmodus, Desktop-App `hearth-app`, Sandbox unter Linux, erstmals Pakete für Linux und macOS (`install.sh`). Der Nutzer testet mit dem Release; Korrekturen kommen als 0.4.x.
@@ -98,6 +99,21 @@ Persönliches (Server des Nutzers, Hostnamen, Rechner, Vorlieben) steht in der n
 - **Neue Erkenntnisse und Stolpersteine hier unten eintragen**, Details in `docs/`.
 - Große Downloads vorher kurz ansprechen (Grund in `CLAUDE.local.md`).
 - Vor „fertig“: Typecheck, Tests **und** ein echter Lauf. UI-Änderungen mit dem E2E-Ablauf prüfen (siehe unten), nicht nur mit Typecheck.
+
+## Sicherheitsprüfungen bei Versionssprüngen
+
+Wunsch des Nutzers (1.12.): Bei jedem Versionssprung prüft ein **frischer Agent** ohne den Verlauf der Entwicklung, damit sich nichts einschleicht. Protokoll: [`docs/security/AUDITS.md`](docs/security/AUDITS.md), Auftrag: [`docs/security/audit-brief.md`](docs/security/audit-brief.md).
+
+- **Wann:**
+  - Vor jedem Release, das die Minor- oder Major-Version erhöht (0.4.x → 0.5.0, 0.x → 1.0), und vor `v1.0.0-rc.1`. Patch-Releases ohne eigene Prüfung; ihr Diff geht in die nächste ein.
+  - **Art Diff** bei Minor-Sprüngen: `Diff seit <Basis>`, Basis ist der Stand der letzten Zeile in `AUDITS.md`.
+  - **Art vollständig** bei Major-Sprüngen und vor dem RC. Außerdem, wenn seit der letzten vollständigen Prüfung drei Minor-Versionen vergangen sind (steht eine vollständige ohnehin direkt bevor, zählt die) oder eine neue Vertrauensgrenze dazukam (neuer privilegierter Prozess, neue Nachrichten von Fremden, neuer Weg auf den Rechner des Nutzers). Grund: Eine Lücke entsteht oft im Zusammenspiel, etwa wenn neuer Code alte Funktionen mit Eingaben aufruft, für die sie nie gedacht waren. Im Diff ist dann nur der harmlose Teil zu sehen.
+- **Wie:** Werkzeug `Agent`, Typ `general-purpose`, im Hintergrund. **Kein Fork**, der erbte den Verlauf und wäre befangen. Der Auftrag nennt nur: „Lies `docs/security/audit-brief.md` und folge ihm“, dazu Art, Stand, Bericht (`.security/review-<datum>.md`) und eine Ablage außerhalb des Repos. Keine eigenen Vermutungen, Ergebnisse oder Hinweise, wo es sicher sei. Neue Prüfung in `AUDITS.md` als „läuft“ eintragen.
+- **Danach:**
+  - Kritische, hohe und mittlere Funde vor dem Release beheben, jeweils mit Test.
+  - Niedrige nach Aufwand. Was bleibt, entscheidet der Nutzer.
+  - Behebungen kritischer oder hoher Funde prüft ein zweiter frischer Agent (Art `Diff seit <Commit vor den Behebungen>`).
+- **Veröffentlichen erst nach der Behebung:** Das Repo ist öffentlich. Der Bericht bleibt in `.security/` (in `.gitignore`), bis das Release mit den Behebungen draußen ist und der Server des Nutzers das neue Image hat. Dann kommt er nach `docs/security/review-<datum>.md`, oben mit einer Tabelle „Stand der Behebung“ wie in den älteren Berichten. Danach `AUDITS.md` mit Ergebnis und Basis ergänzen.
 
 ## Befehle
 

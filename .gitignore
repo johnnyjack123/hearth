@@ -52,3 +52,6 @@ apps/web/e2e/.output/
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Security reports with open findings (published after the fixes)
+.security/
