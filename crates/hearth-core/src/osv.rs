@@ -70,10 +70,14 @@ pub fn malicious(dependencies: &[Dependency]) -> Result<Vec<Finding>> {
             .entry((dependency.ecosystem, dependency.name.as_str()))
             .or_insert(dependency);
     }
+    let total = packages.len();
     let packages: Vec<&Dependency> = packages.into_values().take(MAX_PACKAGES).collect();
     if packages.is_empty() {
         return Ok(Vec::new());
     }
+    // Padding with harmless packages must not push the bad one out unseen
+    // (review of 1.12., finding 3).
+    let mut incomplete = total > MAX_PACKAGES;
     let agent = agent();
     let queries: Vec<Value> = packages
         .iter()
@@ -100,6 +104,7 @@ pub fn malicious(dependencies: &[Dependency]) -> Result<Vec<Finding>> {
         let mut malware = Vec::new();
         for id in ids {
             if fetched >= MAX_ADVISORIES {
+                incomplete = true;
                 break;
             }
             fetched += 1;
@@ -136,6 +141,19 @@ pub fn malicious(dependencies: &[Dependency]) -> Result<Vec<Finding>> {
                 excerpt: Some(excerpt(&dependency.text)),
             });
         }
+    }
+    if incomplete {
+        findings.push(Finding {
+            severity: Severity::Medium,
+            rule: "osv-incomplete",
+            path: String::new(),
+            line: None,
+            message: tr!(
+                "OSV hat nicht alle neuen Abhängigkeiten geprüft (höchstens {MAX_PACKAGES} Pakete                  und {MAX_ADVISORIES} Meldungen)",
+                "OSV did not check all new dependencies (at most {MAX_PACKAGES} packages and                  {MAX_ADVISORIES} advisories)"
+            ),
+            excerpt: None,
+        });
     }
     Ok(findings)
 }

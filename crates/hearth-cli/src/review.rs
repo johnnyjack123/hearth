@@ -29,6 +29,8 @@ const JEV_MEDIUM: f64 = 0.5;
 
 /// What the check found for the agent branch.
 pub struct Checked {
+    /// The commit that was checked; a merge takes exactly this one.
+    pub commit: String,
     /// Findings, most severe first.
     pub findings: Vec<Finding>,
     /// Files the merge would change.
@@ -61,23 +63,21 @@ fn label(severity: Severity) -> &'static str {
     }
 }
 
-/// Checks what merging `branch` would bring in. `None` if the branch brings
-/// nothing in. Checks and notes are in `lang`: a chat's takeover report
-/// stays German, the terminal follows the user's language.
+/// Checks what merging `commit` would bring in. `None` if it brings nothing
+/// in. Checks and notes are in `lang`: a chat's takeover report stays
+/// German, the terminal follows the user's language.
 pub fn inspect(
     config: &ConfigDir,
     repo: &HostRepo,
-    branch: &str,
+    commit: &str,
     lang: Lang,
 ) -> anyhow::Result<Option<Checked>> {
-    if !repo.branch_exists(branch)? {
-        return Ok(None);
-    }
-    let incoming = repo.incoming(branch, MAX_PATCH_BYTES)?;
+    let incoming = repo.incoming(commit, MAX_PATCH_BYTES)?;
     if incoming.files.is_empty() {
         return Ok(None);
     }
     let mut checked = Checked {
+        commit: commit.to_owned(),
         findings: review(&incoming),
         files: incoming.files.len(),
         checks: vec![lang.pick("feste Regeln", "fixed rules")],
@@ -250,10 +250,12 @@ fn jev(config: &ConfigDir, incoming: &Incoming, checked: &mut Checked, lang: Lan
             Ok(assessment) => assessment,
             Err(error) => {
                 if requests == 0 {
-                    checked.notes.push(tr!(in lang;
-                        "Jev übersprungen: {error}",
-                        "Jev skipped: {error}"
-                    ));
+                    // The server could make Jev fail on purpose; what Jev
+                    // did not see waits for the user (review of 1.12., finding 21).
+                    checked.findings.push(unchecked_finding(tr!(in lang;
+                        "Jev ist ausgefallen ({error}); geprüft haben nur die festen Regeln",
+                        "Jev failed ({error}); only the fixed rules checked"
+                    )));
                     return;
                 }
                 unanswered += batch.len();
@@ -301,11 +303,13 @@ fn jev(config: &ConfigDir, incoming: &Incoming, checked: &mut Checked, lang: Lan
                 left_out + unanswered
             ));
         }
-        checked.notes.push(tr!(in lang;
-            "Jev hat nicht alles gelesen: {}. Dafür gelten nur die festen Regeln und OSV.",
-            "Jev did not read everything: {}. For that, only the fixed rules and OSV apply.",
+        // Large files in front could push the one that matters out of what
+        // Jev reads (review of 1.12., finding 21).
+        checked.findings.push(unchecked_finding(tr!(in lang;
+            "Jev hat nicht alles gelesen: {}. Dafür gelten nur die festen Regeln und OSV",
+            "Jev did not read everything: {}. For that, only the fixed rules and OSV apply",
             gaps.join(", ")
-        ));
+        )));
     }
     let mut worst: Option<(f64, String)> = None;
     for (path, danger) in &dangers {
@@ -355,10 +359,27 @@ fn jev(config: &ConfigDir, incoming: &Incoming, checked: &mut Checked, lang: Lan
     }
 }
 
-/// Checks what merging `branch` would bring in and prints the findings.
-/// `None` if the branch brings nothing in.
-pub fn check(config: &ConfigDir, repo: &HostRepo, branch: &str) -> anyhow::Result<Option<Checked>> {
-    let Some(checked) = inspect(config, repo, branch, lang::current())? else {
+/// A medium finding for a part of the change no check could read.
+fn unchecked_finding(message: String) -> Finding {
+    Finding {
+        severity: Severity::Medium,
+        rule: "unchecked",
+        path: String::new(),
+        line: None,
+        message,
+        excerpt: None,
+    }
+}
+
+/// Checks what merging `commit`, the state of `branch`, would bring in and
+/// prints the findings. `None` if it brings nothing in.
+pub fn check(
+    config: &ConfigDir,
+    repo: &HostRepo,
+    branch: &str,
+    commit: &str,
+) -> anyhow::Result<Option<Checked>> {
+    let Some(checked) = inspect(config, repo, commit, lang::current())? else {
         return Ok(None);
     };
     // Notes may carry the server's error texts (Jev).
@@ -387,7 +408,7 @@ pub fn check(config: &ConfigDir, repo: &HostRepo, branch: &str) -> anyhow::Resul
     } else {
         println!("{}", tr("  Alles ansehen:", "  See everything:"));
     }
-    println!("  git diff HEAD...{branch}");
+    println!("  git diff HEAD...{}", &commit[..12.min(commit.len())]);
     Ok(Some(checked))
 }
 
@@ -415,7 +436,11 @@ pub fn run(config: &ConfigDir) -> anyhow::Result<bool> {
     let project = project::resolve(config, None)?;
     let repo = HostRepo::open(&project.path)?;
     let branch = project.name.agent_branch();
-    match check(config, &repo, &branch)? {
+    let checked = match repo.branch_commit(&branch)? {
+        Some(commit) => check(config, &repo, &branch, &commit)?,
+        None => None,
+    };
+    match checked {
         None => {
             println!(
                 "{}",
@@ -431,20 +456,26 @@ pub fn run(config: &ConfigDir) -> anyhow::Result<bool> {
 }
 
 /// Before a merge: findings are shown; severe ones must be confirmed on a
-/// terminal, and without one need `--ignore-findings`. Returns whether the
-/// merge may go ahead.
+/// terminal, and without one need `--ignore-findings`. Returns the commit
+/// the merge may take, the one that was checked; `None` if the user said no.
 pub fn approve(
     config: &ConfigDir,
     repo: &HostRepo,
     branch: &str,
     ignore_findings: bool,
-) -> anyhow::Result<bool> {
-    let Some(checked) = check(config, repo, branch)? else {
-        return Ok(true);
+) -> anyhow::Result<Option<String>> {
+    let Some(commit) = repo.branch_commit(branch)? else {
+        bail!(tr!(
+            "{branch} existiert noch nicht. Erst `hearth sync` ausführen",
+            "{branch} does not exist yet. Run `hearth sync` first"
+        ));
+    };
+    let Some(checked) = check(config, repo, branch, &commit)? else {
+        return Ok(Some(commit));
     };
     println!();
     if !checked.has_high() || ignore_findings {
-        return Ok(true);
+        return Ok(Some(checked.commit));
     }
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     if !interactive {
@@ -460,7 +491,7 @@ pub fn approve(
         ),
         false,
     )? {
-        Ok(true)
+        Ok(Some(checked.commit))
     } else {
         println!(
             "{}",
@@ -469,7 +500,7 @@ pub fn approve(
                 "Not taken over. The branch {branch} stays, your working tree is unchanged."
             )
         );
-        Ok(false)
+        Ok(None)
     }
 }
 

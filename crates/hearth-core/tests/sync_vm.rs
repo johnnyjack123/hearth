@@ -171,7 +171,8 @@ fn sync_round_trip_through_the_vm() {
         "hearth agent"
     );
     assert_eq!(
-        host.merge(&branch).unwrap(),
+        host.merge(&branch, &host.branch_commit(&branch).unwrap().unwrap())
+            .unwrap(),
         MergeOutcome::FastForward { commits: 1 }
     );
     assert_eq!(
@@ -212,7 +213,8 @@ fn sync_round_trip_through_the_vm() {
         "{pulled:?}"
     );
     assert_eq!(
-        host.merge(&branch).unwrap(),
+        host.merge(&branch, &host.branch_commit(&branch).unwrap().unwrap())
+            .unwrap(),
         MergeOutcome::Merged { commits: 1 }
     );
     assert_eq!(

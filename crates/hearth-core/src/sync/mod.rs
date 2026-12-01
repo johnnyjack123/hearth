@@ -18,7 +18,7 @@ mod host;
 
 pub use bundle::BundleHeader;
 pub use host::{
-    HostRepo, ImportOutcome, Incoming, IncomingFile, MergeOutcome, file_list, find_git,
+    FileTexts, HostRepo, ImportOutcome, Incoming, IncomingFile, MergeOutcome, file_list, find_git,
 };
 
 use crate::lang::tr;

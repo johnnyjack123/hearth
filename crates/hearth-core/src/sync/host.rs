@@ -97,7 +97,29 @@ pub struct IncomingFile {
     /// Added lines with their line number in the new file. For a symlink
     /// the one line is its target.
     pub added: Vec<(u32, String)>,
+    /// Object id of the old content (zeros for new files).
+    pub old_blob: String,
+    /// Object id of the new content (zeros for deleted files).
+    pub new_blob: String,
+    /// Whole old and new text of manifests whose meaning spans lines
+    /// (`package.json`), for checks that must not depend on line breaks.
+    pub texts: Option<FileTexts>,
 }
+
+/// Old and new content of a file, for structured checks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileTexts {
+    /// Before the merge; `None` for a new file.
+    pub old: Option<String>,
+    /// After the merge.
+    pub new: String,
+}
+
+/// Files whose whole text the review reads (see [`IncomingFile::texts`]).
+const STRUCTURED_FILES: &[&str] = &["package.json"];
+
+/// Largest file read whole for a structured check.
+const MAX_STRUCTURED_BYTES: u64 = 1 << 20;
 
 /// Parses `git diff --raw -z --no-renames`.
 fn parse_raw_diff(raw: &str) -> Vec<IncomingFile> {
@@ -119,6 +141,8 @@ fn parse_raw_diff(raw: &str) -> Vec<IncomingFile> {
             status: fields[4].chars().next().unwrap_or('M'),
             old_mode: fields[0].to_owned(),
             new_mode: fields[1].to_owned(),
+            old_blob: fields[2].to_owned(),
+            new_blob: fields[3].to_owned(),
             ..IncomingFile::default()
         });
     }
@@ -161,42 +185,101 @@ fn unquote(path: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// Adds the added lines and binary flags of a `-U0` patch to `files`.
+/// Marks the files `git diff --numstat -z` reports as binary (`-\t-\t`).
+/// Read from there, not from "Binary files a/x and b/y differ" in the
+/// patch: a file named `p and b/Makefile` made that line name the wrong file
+/// (review of 1.12., finding 2).
+fn apply_numstat(files: &mut [IncomingFile], numstat: &str) {
+    for record in numstat.split('\0') {
+        let mut fields = record.splitn(3, '\t');
+        let (Some(added), Some(removed), Some(path)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if added == "-"
+            && removed == "-"
+            && let Some(file) = files.iter_mut().find(|file| file.path == path)
+        {
+            file.binary = true;
+        }
+    }
+}
+
+/// Line counts of a hunk header `@@ -a,b +c,d @@`: where the new lines
+/// start, how many lines go and how many come. A missing count is 1.
+fn hunk_range(header: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = header.split(' ');
+    let old = parts.next()?.strip_prefix('-')?;
+    let new = parts.next()?.strip_prefix('+')?;
+    let count = |range: &str| -> Option<(u32, u32)> {
+        match range.split_once(',') {
+            Some((start, count)) => Some((start.parse().ok()?, count.parse().ok()?)),
+            None => Some((range.parse().ok()?, 1)),
+        }
+    };
+    let (_, removed) = count(old)?;
+    let (start, added) = count(new)?;
+    Some((start, removed, added))
+}
+
+/// Adds the added lines of a `-U0` patch to `files`. Inside a hunk every
+/// line is content, however it looks: the hunk header says how many lines
+/// follow. An added line `++ b/x` reads as `+++ b/x` and used to switch the
+/// rest of the file off (review of 1.12., finding 2).
 fn apply_patch(files: &mut [IncomingFile], patch: &str) {
     let mut current: Option<usize> = None;
     let mut line_no = 0u32;
+    let mut removed_left = 0u32;
+    let mut added_left = 0u32;
     let find = |files: &[IncomingFile], path: &str| files.iter().position(|f| f.path == path);
     for line in patch.lines() {
+        if removed_left > 0 || added_left > 0 {
+            if added_left > 0
+                && let Some(text) = line.strip_prefix('+')
+            {
+                added_left -= 1;
+                if let Some(index) = current {
+                    files[index].added.push((line_no, text.to_owned()));
+                }
+                line_no += 1;
+                continue;
+            }
+            if removed_left > 0 && line.starts_with('-') {
+                removed_left -= 1;
+                continue;
+            }
+            if line.starts_with('\\') {
+                // "\ No newline at end of file"
+                continue;
+            }
+            // Not what the header announced: the patch is cut off or odd.
+            removed_left = 0;
+            added_left = 0;
+        }
         if line.starts_with("diff --git ") {
             current = None;
         } else if let Some(path) = line.strip_prefix("+++ ") {
             // git appends a tab when the name contains a space.
             let path = unquote(path.trim_end_matches('\t'));
             current = path.strip_prefix("b/").and_then(|p| find(files, p));
-        } else if let Some(rest) = line.strip_prefix("Binary files ") {
-            // "Binary files a/x and b/y differ" (or /dev/null on one side).
-            if let Some(path) = rest
-                .rsplit_once(" and ")
-                .and_then(|(_, new)| new.strip_suffix(" differ"))
-                .map(unquote)
-                .and_then(|p| p.strip_prefix("b/").map(str::to_owned))
-                && let Some(index) = find(files, &path)
-            {
-                files[index].binary = true;
-            }
         } else if let Some(hunk) = line.strip_prefix("@@ ") {
-            // "@@ -a,b +c,d @@": the new file's lines start at c.
-            line_no = hunk
-                .split(' ')
-                .find_map(|part| part.strip_prefix('+'))
-                .and_then(|range| range.split(',').next())
-                .and_then(|start| start.parse().ok())
-                .unwrap_or(0);
-        } else if let (Some(index), Some(text)) = (current, line.strip_prefix('+')) {
-            files[index].added.push((line_no, text.to_owned()));
-            line_no += 1;
+            match hunk_range(hunk) {
+                Some((start, removed, added)) => {
+                    line_no = start;
+                    removed_left = removed;
+                    added_left = added;
+                }
+                None => current = None,
+            }
         }
     }
+}
+
+/// Whether `rev` is a full object id. Checks and merges name commits this
+/// way, never by branch: a branch can move between the two.
+fn is_object_id(rev: &str) -> bool {
+    matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 impl HostRepo {
@@ -366,13 +449,23 @@ impl HostRepo {
         })
     }
 
-    /// Merges `branch` into the current branch.
+    /// Merges `commit`, the state of `branch` that was checked, into the
+    /// current branch. Whatever reached `branch` after the check stays out:
+    /// merging the branch by name took in commits nobody checked (review of
+    /// 1.12., finding 4).
     ///
     /// Refuses (with [`Error::Sync`]) on a detached HEAD, a merge or rebase in
     /// progress, or uncommitted changes to tracked files; the user's work is
     /// never touched. Conflicts are detected with a dry run (`merge-tree`)
     /// first, so a conflicting merge leaves the repository as it was.
-    pub fn merge(&self, branch: &str) -> Result<MergeOutcome> {
+    pub fn merge(&self, branch: &str, commit: &str) -> Result<MergeOutcome> {
+        if !is_object_id(commit) {
+            return Err(Error::Sync(tr!(
+                "Ungültiger Commit für den Merge: {}",
+                "Invalid commit for the merge: {}",
+                super::sanitize(commit)
+            )));
+        }
         let current = self
             .run(
                 "symbolic-ref",
@@ -400,6 +493,12 @@ impl HostRepo {
             return Err(Error::Sync(tr!(
                 "{branch} existiert noch nicht. Erst `hearth sync` ausführen",
                 "{branch} does not exist yet. Run `hearth sync` first"
+            )));
+        }
+        if !self.is_ancestor(commit, &reference)? {
+            return Err(Error::Sync(tr!(
+                "Der geprüfte Stand gehört nicht mehr zu {branch}. Bitte erneut prüfen",
+                "The checked state is no longer part of {branch}. Please check again"
             )));
         }
         for pending in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"] {
@@ -439,12 +538,12 @@ impl HostRepo {
             )));
         }
 
-        if self.is_ancestor(&reference, "HEAD")? {
+        if self.is_ancestor(commit, "HEAD")? {
             return Ok(MergeOutcome::UpToDate);
         }
-        let commits = self.count(&[&format!("HEAD..{reference}")])?;
-        if self.is_ancestor("HEAD", &reference)? {
-            self.run_unfiltered("merge", &["merge", "--quiet", "--ff-only", &reference])?;
+        let commits = self.count(&[&format!("HEAD..{commit}")])?;
+        if self.is_ancestor("HEAD", commit)? {
+            self.run_unfiltered("merge", &["merge", "--quiet", "--ff-only", commit])?;
             return Ok(MergeOutcome::FastForward { commits });
         }
 
@@ -454,11 +553,15 @@ impl HostRepo {
             "--name-only",
             "--no-messages",
             "HEAD",
-            &reference,
+            commit,
         ])?;
         match dry_run.status.code() {
             Some(0) => {
-                self.run_unfiltered("merge", &["merge", "--quiet", "--no-edit", branch])?;
+                let message = format!("Merge branch '{branch}'");
+                self.run_unfiltered(
+                    "merge",
+                    &["merge", "--quiet", "--no-edit", "-m", &message, commit],
+                )?;
                 Ok(MergeOutcome::Merged { commits })
             }
             // Exit code 1: conflicts. Line 1 is the tree id, then file names.
@@ -532,29 +635,66 @@ impl HostRepo {
         Ok(())
     }
 
-    /// What merging `branch` would bring in: everything changed on it since
+    /// What merging `commit` would bring in: everything changed in it since
     /// its merge base with HEAD, with the added lines of text files. At most
     /// `max_patch_bytes` of patch are read. Diff drivers and textconv stay
     /// off, so a `.gitattributes` from the agent cannot choose programs to
     /// run here. Attributes come from the empty tree: an agent's
     /// `* -diff`, once merged, made every later diff "binary" and the
-    /// review blind (security review H2).
-    pub fn incoming(&self, branch: &str, max_patch_bytes: usize) -> Result<Incoming> {
-        let range = format!("HEAD...refs/heads/{branch}");
+    /// review blind (security review H2). Prefixes are fixed: the user's
+    /// `diff.noprefix` left every added line unassigned (review of 1.12.,
+    /// finding 20).
+    ///
+    /// `commit` is a full object id, the one a merge takes afterwards.
+    pub fn incoming(&self, commit: &str, max_patch_bytes: usize) -> Result<Incoming> {
+        if !is_object_id(commit) {
+            return Err(Error::Sync(tr!(
+                "Ungültiger Commit für die Prüfung: {}",
+                "Invalid commit for the check: {}",
+                super::sanitize(commit)
+            )));
+        }
+        let range = format!("HEAD...{commit}");
         let common = [
             "--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904",
             "-c",
             "core.quotePath=false",
+            "-c",
+            "diff.noprefix=false",
+            "-c",
+            "diff.mnemonicPrefix=false",
             "diff",
             "--no-color",
             "--no-ext-diff",
             "--no-textconv",
             "--no-renames",
+            "--no-relative",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
         ];
         let mut raw_args = common.to_vec();
         raw_args.extend(["--raw", "-z", "--abbrev=40", &range]);
         let raw = self.run("diff --raw", &raw_args)?;
         let mut files = parse_raw_diff(&raw);
+        let mut numstat_args = common.to_vec();
+        numstat_args.extend(["--numstat", "-z", &range]);
+        apply_numstat(&mut files, &self.run("diff --numstat", &numstat_args)?);
+        for file in &mut files {
+            let name = file.path.rsplit('/').next().unwrap_or(&file.path);
+            if file.status == 'D'
+                || file.binary
+                || !STRUCTURED_FILES
+                    .iter()
+                    .any(|known| name.eq_ignore_ascii_case(known))
+            {
+                continue;
+            }
+            let Some(new) = self.blob_text(&file.new_blob) else {
+                continue;
+            };
+            let old = self.blob_text(&file.old_blob);
+            file.texts = Some(FileTexts { old, new });
+        }
 
         let mut patch_args = common.to_vec();
         patch_args.extend(["-U0", &range]);
@@ -586,6 +726,19 @@ impl HostRepo {
             truncated,
             hook_dirs: self.hook_dirs(),
         })
+    }
+
+    /// The text of a blob up to [`MAX_STRUCTURED_BYTES`]; `None` for the
+    /// empty id of a new file, a larger blob or one that cannot be read.
+    fn blob_text(&self, blob: &str) -> Option<String> {
+        if !is_object_id(blob) || blob.bytes().all(|b| b == b'0') {
+            return None;
+        }
+        let size = self.run("cat-file", &["cat-file", "-s", blob]).ok()?;
+        if size.trim().parse::<u64>().ok()? > MAX_STRUCTURED_BYTES {
+            return None;
+        }
+        self.run("cat-file", &["cat-file", "blob", blob]).ok()
     }
 
     /// The repository's own hook folders inside it (`core.hooksPath` from
