@@ -27,6 +27,9 @@ export function documentConverter(deps: AppDeps): DocumentConverter | null {
  * @param deps - Application dependencies.
  * @returns The router.
  */
+/** What the uploads of one account may take on the server's disk. */
+const MAX_USER_FILE_BYTES = 1024 * 1024 * 1024;
+
 export function fileRoutes(deps: AppDeps) {
   const store = fileStore(deps.database.db, deps.config.dataDir);
   const converter = documentConverter(deps);
@@ -48,6 +51,16 @@ export function fileRoutes(deps: AppDeps) {
           const bytes = new Uint8Array(await c.req.arrayBuffer());
           if (bytes.length === 0) {
             throw new HttpError(422, 'file_empty', 'The file is empty');
+          }
+          // Files without end would fill the server's disk for every
+          // account (security review 1.12., finding 37).
+          const used = await deps.database.db
+            .selectFrom('file')
+            .select((eb) => eb.fn.sum<number | string | null>('size').as('bytes'))
+            .where('userId', '=', user.id)
+            .executeTakeFirst();
+          if (Number(used?.bytes ?? 0) + bytes.length > MAX_USER_FILE_BYTES) {
+            throw new HttpError(413, 'file_quota', `Uploads of an account may take at most ${MAX_USER_FILE_BYTES} bytes`);
           }
           const detected = detectFile(name, bytes);
           if (!detected) {

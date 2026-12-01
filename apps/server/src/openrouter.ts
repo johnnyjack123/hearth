@@ -37,6 +37,25 @@ const STICKY_MS = 30 * 60_000;
 const MAX_STICKY = 5_000;
 
 /**
+ * Models whose endpoint lists are kept. Every new model id loaded one, so
+ * requests with made-up ids filled the memory (security review 1.12.,
+ * finding 37); the least recently loaded go first.
+ */
+const MAX_LISTS = 500;
+
+/** Sets a key as the newest of a map and drops the oldest beyond `max`. */
+function remember<V>(map: Map<string, V>, key: string, value: V, max: number): void {
+  map.delete(key);
+  map.set(key, value);
+  for (const oldest of map.keys()) {
+    if (map.size <= max) {
+      break;
+    }
+    map.delete(oldest);
+  }
+}
+
+/**
  * The call prices are compared on: most input from the cache (agent chats
  * read ~99 % of it from there, 31.10.), output a few percent of the input.
  * Comparing list prices alone would favor hosts without a cache, which
@@ -466,12 +485,12 @@ export class OpenRouterRouting {
     if (!loading) {
       loading = this.load(modelId)
         .then((raw) => {
-          this.#lists.set(modelId, { loadedAt: this.now(), raw });
+          remember(this.#lists, modelId, { loadedAt: this.now(), raw }, MAX_LISTS);
           this.#failed.delete(modelId);
           return raw;
         })
         .catch((error: unknown) => {
-          this.#failed.set(modelId, this.now());
+          remember(this.#failed, modelId, this.now(), MAX_LISTS);
           console.warn(`[openrouter] endpoints of ${modelId} not loaded:`, error instanceof Error ? error.message : error);
           return cached?.raw ?? null;
         })

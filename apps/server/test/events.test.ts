@@ -107,6 +107,23 @@ describe('live events', () => {
   it('needs a session', async () => {
     expect((await server.request('GET', '/api/events')).status).toBe(401);
   });
+
+  it('keeps ten connections per user at most (security review 1.12., finding 37)', async () => {
+    const open = [];
+    for (let index = 0; index < 10; index += 1) {
+      const response = await server.request('GET', '/api/events', { cookie });
+      expect(response.status).toBe(200);
+      open.push(listen(response));
+    }
+    expect((await server.request('GET', '/api/events', { cookie })).status).toBe(429);
+    const alice = await userId(server, cookie);
+    await open.pop()?.stop();
+    await eventually(async () => events.connections(alice) === 9);
+    const again = await server.request('GET', '/api/events', { cookie });
+    expect(again.status).toBe(200);
+    open.push(listen(again));
+    await Promise.all(open.map((connection) => connection.stop()));
+  });
 });
 
 async function userId(server: TestServer, cookie: string): Promise<string> {

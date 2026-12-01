@@ -110,6 +110,23 @@ describe('cheapest OpenRouter host', () => {
     expect(asked).toHaveLength(2);
   });
 
+  it('keeps the lists of a bounded number of models (security review 1.12., finding 37)', async () => {
+    const loaded: string[] = [];
+    const routing = new OpenRouterRouting(async (model) => {
+      loaded.push(model);
+      return ENDPOINTS;
+    }, () => SATURDAY.getTime());
+    for (let index = 0; index < 600; index += 1) {
+      await routing.order(`vendor/model-${index}`, { noFourBit: false });
+    }
+    expect(loaded).toHaveLength(600);
+    // The newest stay; the oldest were let go and load anew.
+    await routing.order('vendor/model-599', { noFourBit: false });
+    expect(loaded).toHaveLength(600);
+    await routing.order('vendor/model-0', { noFourBit: false });
+    expect(loaded).toHaveLength(601);
+  });
+
   it('keeps a conversation with the host of its last call while that host is eligible', async () => {
     let now = SATURDAY.getTime();
     const named = { data: { endpoints: ENDPOINTS.data.endpoints.map((endpoint) => ({ ...endpoint, provider_name: endpoint.tag.split('/')[0] })) } };

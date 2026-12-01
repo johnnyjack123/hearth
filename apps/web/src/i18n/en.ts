@@ -42,6 +42,7 @@ export const en: Messages = {
     too_many_apps: 'No more own programs possible. Delete one first.',
     too_many_devices: 'No more computers possible (20 at most). Remove one under Settings → Devices first.',
     file_too_large: 'The file is too large; 20 MB at most.',
+    file_quota: 'Your files take 1 GB on the server already. Delete chats with large files first.',
     file_unsupported: 'This kind of file does not work. Possible are images (PNG, JPEG, GIF, WebP), PDF, Word, Excel, PowerPoint, EPUB, HTML and text files.',
     file_empty: 'The file is empty.',
     memory_full: 'The memory is full (at most 50 entries). Delete something in the settings first.',

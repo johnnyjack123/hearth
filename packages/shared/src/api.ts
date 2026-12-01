@@ -24,6 +24,7 @@ export type ApiErrorCode =
   | 'too_many_apps'
   | 'too_many_devices'
   | 'file_too_large'
+  | 'file_quota'
   | 'file_unsupported'
   | 'file_empty'
   | 'converter_unavailable'

@@ -113,6 +113,30 @@ describe('files in chats', () => {
     return ((await (await server.request('POST', '/api/conversations', { cookie, body: {} })).json()) as ConversationSummary).id;
   }
 
+  it('keeps a user within 1 GiB of uploads (security review 1.12., finding 37)', async () => {
+    const userId = (await server.database.db.selectFrom('user').select('id').executeTakeFirstOrThrow()).id;
+    await server.database.db
+      .insertInto('file')
+      .values({
+        id: '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b',
+        userId,
+        conversationId: null,
+        name: 'gross.bin',
+        mediaType: 'text/plain',
+        kind: 'text',
+        size: 1024 * 1024 * 1024 - 2,
+        text: null,
+        truncated: 0,
+        createdAt: Date.now(),
+      })
+      .execute();
+    const full = await upload('notiz.txt', new TextEncoder().encode('Hallo'));
+    expect(full.status).toBe(413);
+    expect(((await full.json()) as { error: { code: string } }).error.code).toBe('file_quota');
+    // Others are not affected.
+    expect((await upload('notiz.txt', new TextEncoder().encode('Hallo'), await server.signUp('bob@example.com'))).status).toBe(201);
+  });
+
   it('takes images, documents and text files, and refuses the rest', async () => {
     const image = await uploaded('foto.png', PNG);
     expect(image).toMatchObject({ name: 'foto.png', kind: 'image', mediaType: 'image/png', size: PNG.length });

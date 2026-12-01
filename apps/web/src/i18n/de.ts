@@ -40,6 +40,7 @@ export const de = {
     too_many_apps: 'Mehr eigene Programme gehen nicht. Lösch erst eines.',
     too_many_devices: 'Mehr Rechner gehen nicht (höchstens 20). Entferne erst einen unter Einstellungen → Geräte.',
     file_too_large: 'Die Datei ist zu groß, höchstens 20 MB gehen.',
+    file_quota: 'Deine Dateien belegen schon 1 GB auf dem Server. Lösch erst Chats mit großen Dateien.',
     file_unsupported: 'Diese Art Datei geht nicht. Möglich sind Bilder (PNG, JPEG, GIF, WebP), PDF, Word, Excel, PowerPoint, EPUB, HTML und Textdateien.',
     file_empty: 'Die Datei ist leer.',
     memory_full: 'Das Gedächtnis ist voll (höchstens 50 Einträge). Lösche zuerst etwas in den Einstellungen.',
