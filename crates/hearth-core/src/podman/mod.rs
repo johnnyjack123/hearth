@@ -698,11 +698,52 @@ impl Provider for PodmanProvider {
                 .to_owned(),
             ));
         }
-        let output = self.output(&args::exec(exec)?)?;
+        // What runs in the container decides how much it prints: a
+        // `core.fsmonitor` of the agent flooded the output of the sync
+        // scripts (review of 1.12., finding 49). The rest is read and
+        // dropped, so the process does not block on a full pipe.
+        let mut cmd = self.command()?;
+        cmd.args(args::exec(exec)?)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().map_err(|source| Error::Spawn {
+            program: self.podman.clone(),
+            source,
+        })?;
+        let bounded = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+            std::thread::spawn(move || {
+                let mut kept = Vec::new();
+                if let Some(mut pipe) = pipe {
+                    let _ = std::io::Read::read_to_end(
+                        &mut std::io::Read::take(&mut pipe, MAX_EXEC_OUTPUT),
+                        &mut kept,
+                    );
+                    let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+                }
+                String::from_utf8_lossy(&kept).into_owned()
+            })
+        };
+        let stdout = bounded(
+            child
+                .stdout
+                .take()
+                .map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
+        );
+        let stderr = bounded(
+            child
+                .stderr
+                .take()
+                .map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
+        );
+        let status = child.wait().map_err(|source| Error::Spawn {
+            program: self.podman.clone(),
+            source,
+        })?;
         Ok(ExecOutput {
-            code: output.status.code().unwrap_or(137),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            code: status.code().unwrap_or(137),
+            stdout: stdout.join().unwrap_or_default(),
+            stderr: stderr.join().unwrap_or_default(),
         })
     }
 
@@ -887,6 +928,9 @@ fn creating(path: &Path) -> String {
 fn writing(path: &Path) -> String {
     tr!("{} schreiben", "writing {}", path.display())
 }
+
+/// Bytes kept of each stream of [`Provider::exec_output`].
+const MAX_EXEC_OUTPUT: u64 = 8 << 20;
 
 fn command_error(action: &str, output: &Output) -> Error {
     Error::Command {
