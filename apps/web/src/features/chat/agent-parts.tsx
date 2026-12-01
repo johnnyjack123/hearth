@@ -374,7 +374,7 @@ export function ApprovalCard({
   }
 
   return (
-    <Card ref={ref} className="flex scroll-mb-4 flex-col gap-3 p-4">
+    <Card ref={ref} className="relative z-10 flex scroll-mb-4 flex-col gap-3 p-4">
       <div className="flex items-start gap-3">
         <Globe className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
         <div className="flex min-w-0 flex-col gap-1">

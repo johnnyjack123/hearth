@@ -211,7 +211,7 @@ export function InjectionWarning({
   const [open, setOpen] = useState(false);
   const [inspecting, setInspecting] = useState(false);
   return (
-    <div role="note" className="flex flex-col gap-1 border-t border-border bg-warning px-3 py-2 text-warning-foreground last:rounded-b-lg">
+    <div role="note" className="relative z-10 flex flex-col gap-1 border-t border-border bg-warning px-3 py-2 text-warning-foreground last:rounded-b-lg">
       <div className="flex items-start gap-2">
         <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
         <span className="min-w-0 break-words">

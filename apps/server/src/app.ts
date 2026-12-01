@@ -101,6 +101,12 @@ export function createApp(given: AppDeps, options: CreateAppOptions = {}) {
       fontSrc: ["'self'", 'data:'],
       connectSrc: ["'self'"],
       frameAncestors: ["'none'"],
+      // `default-src` does not cover these: a form in model output (a
+      // Mermaid label) could post the chat elsewhere, a `<base>` move
+      // relative links (security review 1.12., finding 34).
+      formAction: ["'none'"],
+      baseUri: ["'none'"],
+      objectSrc: ["'none'"],
     },
   });
   // Uploaded files are the users' own bytes: nothing in them may run, also

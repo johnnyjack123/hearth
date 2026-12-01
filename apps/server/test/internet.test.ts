@@ -293,5 +293,10 @@ describe.each(DIALECTS)('server on the internet (%s)', (kind) => {
     // The app keeps its own policy.
     const settings = await server.request('GET', '/api/settings');
     expect(settings.headers.get('content-security-policy')).toMatch(/script-src 'self'/);
+    // A form in model output (a Mermaid label) cannot send anything anywhere
+    // (security review 1.12., finding 34).
+    for (const directive of ["form-action 'none'", "base-uri 'none'", "object-src 'none'"]) {
+      expect(settings.headers.get('content-security-policy')).toContain(directive);
+    }
   });
 });

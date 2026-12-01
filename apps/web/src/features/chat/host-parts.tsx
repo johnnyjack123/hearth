@@ -189,7 +189,7 @@ export function HostApprovalCard({
   const lines = detail.split('\n');
   const hidden = hasHiddenCharacters(detail) || (request.kind !== 'command' && lines.length > 1);
   return (
-    <Card ref={ref} className="flex scroll-mb-4 flex-col gap-3 p-4" data-host-approval={approval.state}>
+    <Card ref={ref} className="relative z-10 flex scroll-mb-4 flex-col gap-3 p-4" data-host-approval={approval.state}>
       <div className="flex items-start gap-3">
         <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">

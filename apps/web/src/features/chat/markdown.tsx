@@ -1,14 +1,23 @@
 import { code } from '@streamdown/code';
 import { math } from '@streamdown/math';
-import { mermaid } from '@streamdown/mermaid';
+import { createMermaidPlugin } from '@streamdown/mermaid';
 import { type ComponentProps, useMemo } from 'react';
 import { type Components, defaultRehypePlugins, type ExtraProps, Streamdown } from 'streamdown';
 import { useT } from '@/lib/preferences.tsx';
 import { type KnownSource, pageKey, rehypeSourceBadges, SOURCE_BADGE_TAG } from './citations.ts';
 import { normalizeMath } from './math.ts';
+import { MERMAID_CONFIG } from './mermaid-config.ts';
 import { SourceBadge, SourcesContext } from './source-badge.tsx';
 
-const plugins = { code, math, mermaid };
+// KaTeX takes sizes as written: `\rule{100000em}{100000em}` draws a box
+// over the whole page. Capped at 10 em (security review 1.12., finding 33).
+const [rehypeKatex, katexOptions] = math.rehypePlugin as unknown as [unknown, Record<string, unknown>];
+const boundedMath: typeof math = {
+  ...math,
+  rehypePlugin: [rehypeKatex, { ...katexOptions, maxSize: 10, maxExpand: 100 }] as typeof math.rehypePlugin,
+};
+
+const plugins = { code, math: boundedMath, mermaid: createMermaidPlugin({ config: MERMAID_CONFIG }) };
 
 /**
  * A real link instead of Streamdown's button with a confirmation dialog: it
@@ -101,7 +110,10 @@ export function Markdown({
         isAnimating={animating}
         animated
         translations={translations}
-        className="min-w-0 text-base leading-7 text-foreground"
+        // A formula moved out of its line (`\raisebox`, `\smash`) is drawn
+        // only within the text: outside, it could cover the command of an
+        // approval card or a warning below (security review 1.12., finding 33).
+        className="isolate min-w-0 overflow-y-clip text-base leading-7 text-foreground"
       >
         {markdown}
       </Streamdown>
