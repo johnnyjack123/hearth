@@ -135,10 +135,12 @@ pub fn approvals(app: &mut HearthApp, ui: &mut egui::Ui) {
                     answer = Some(Decision::Once);
                 }
                 if item.chat_wide {
+                    // A command allowed for the chat asks again once the
+                    // model writes: it would run what was just written.
                     let label = if matches!(item.request, Request::Command { .. }) {
                         tr(
-                            "Diesen Befehl im Chat erlauben",
-                            "Allow this command in the chat",
+                            "Im Chat erlauben, bis das Modell etwas schreibt",
+                            "Allow in the chat until the model writes something",
                         )
                     } else {
                         tr("Im Chat erlauben", "Allow in the chat")

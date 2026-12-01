@@ -455,6 +455,14 @@ impl Broker {
         lock(&self.running).insert(key.clone(), Arc::clone(&cancel));
         let output = session.execute(&tool, &cancel);
         lock(&self.running).remove(&key);
+        if matches!(tool, ToolCall::Write { .. } | ToolCall::Edit { .. }) && !output.is_error {
+            let dropped = lock(&self.chats)
+                .get_mut(&call.session)
+                .is_some_and(|chat| chat.session.wrote());
+            if dropped {
+                self.publish_grants(&call.session);
+            }
+        }
         let mut entry = audit::Entry::now(&call.session, tool.name(), &target, decision, by);
         entry.exit = output.exit_code;
         entry.error = output.is_error;

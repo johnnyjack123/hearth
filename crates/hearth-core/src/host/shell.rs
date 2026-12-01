@@ -13,6 +13,14 @@ use std::time::{Duration, Instant};
 /// Bytes of output kept: the start and the end, the middle is dropped.
 pub const MAX_OUTPUT: usize = 60_000;
 
+/// Variable that carries the command to bash. On the command line, Git
+/// Bash's runtime splits, unquotes and globs it again before bash sees it,
+/// so what ran was not what was approved (review of 1.12., finding 5).
+const COMMAND_VARIABLE: &str = "HEARTH_RUN";
+
+/// What bash runs: the command from the variable, which it removes first.
+const FROM_VARIABLE: &str = "c=$HEARTH_RUN; unset HEARTH_RUN; eval \"$c\"";
+
 /// The shell that runs commands, as the model is told.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shell {
@@ -22,6 +30,9 @@ pub struct Shell {
     pub args: Vec<String>,
     /// Name for the model and the approval, e.g. `bash` or `PowerShell`.
     pub name: String,
+    /// Whether the command goes in [`COMMAND_VARIABLE`] instead of the
+    /// command line (bash); `args` then end with the script reading it.
+    pub from_variable: bool,
 }
 
 impl Shell {
@@ -41,8 +52,9 @@ impl Shell {
             if let Some(program) = git_bash {
                 return Shell {
                     program,
-                    args: vec!["-c".to_owned()],
+                    args: vec!["-c".to_owned(), FROM_VARIABLE.to_owned()],
                     name: "bash (Git Bash on Windows)".to_owned(),
+                    from_variable: true,
                 };
             }
             let system = std::env::var_os("SystemRoot")
@@ -53,6 +65,7 @@ impl Shell {
                     .map(str::to_owned)
                     .to_vec(),
                 name: "Windows PowerShell".to_owned(),
+                from_variable: false,
             }
         }
         #[cfg(not(windows))]
@@ -65,11 +78,13 @@ impl Shell {
                 Some(program) => Shell {
                     program,
                     args: vec!["-c".to_owned()],
+                    from_variable: false,
                     name: "bash".to_owned(),
                 },
                 None => Shell {
                     program: PathBuf::from("/bin/sh"),
                     args: vec!["-c".to_owned()],
+                    from_variable: false,
                     name: "sh".to_owned(),
                 },
             }
@@ -149,9 +164,11 @@ pub fn run(
 ) -> std::io::Result<Outcome> {
     let started = Instant::now();
     let mut process = Command::new(&shell.program);
+    process.args(&shell.args);
+    if !shell.from_variable {
+        process.arg(command);
+    }
     process
-        .args(&shell.args)
-        .arg(command)
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -165,6 +182,13 @@ pub fn run(
             process.env_remove(name);
         }
     }
+    if shell.from_variable {
+        process.env(COMMAND_VARIABLE, command);
+    }
+    // cmd and `npm run` would start a `git.bat` from the project before the
+    // real git (review of 1.12., finding 14).
+    #[cfg(windows)]
+    process.env("NoDefaultCurrentDirectoryInExePath", "1");
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
@@ -179,6 +203,11 @@ pub fn run(
         process.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
     let mut child = process.spawn()?;
+    // Whatever the command leaves running ends with it: a server it started
+    // in the background would otherwise keep running unapproved code
+    // (review of 1.12., finding 15).
+    #[cfg(windows)]
+    let job = job::Job::for_child(&child);
     let output = Arc::new(Mutex::new(Bounded::default()));
     let readers: Vec<_> = [
         child
@@ -211,6 +240,7 @@ pub fn run(
     let (mut timed_out, mut cancelled) = (false, false);
     let status = loop {
         if let Some(status) = child.try_wait()? {
+            end_leftovers(&child);
             break Some(status);
         }
         if cancel.load(Ordering::Relaxed) {
@@ -224,6 +254,8 @@ pub fn run(
         }
         thread::sleep(Duration::from_millis(25));
     };
+    #[cfg(windows)]
+    drop(job);
     // A grandchild may hold the pipes open; it is gone after kill_tree, but
     // a command that left a daemon behind must not hang the call.
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -247,6 +279,73 @@ pub fn run(
         cancelled,
         elapsed: started.elapsed(),
     })
+}
+
+/// Ends what the finished command left running in its group (Unix); on
+/// Windows the job object does it when it is dropped.
+fn end_leftovers(child: &Child) {
+    #[cfg(unix)]
+    if let Ok(group) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: plain syscall on the command's own process group.
+        unsafe {
+            libc::kill(-group, libc::SIGKILL);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = child;
+}
+
+#[cfg(windows)]
+mod job {
+    use std::os::windows::io::AsRawHandle as _;
+    use std::process::Child;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+
+    /// A job object that ends all its processes when it is dropped.
+    pub struct Job(HANDLE);
+
+    impl Job {
+        /// Puts `child` (and what it starts from now on) into a new job.
+        pub fn for_child(child: &Child) -> Option<Job> {
+            // SAFETY: plain Win32 calls with owned, checked handles; the
+            // information struct is zeroed and then filled as documented.
+            unsafe {
+                let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if handle.is_null() {
+                    return None;
+                }
+                let job = Job(handle);
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let set = SetInformationJobObject(
+                    job.0,
+                    JobObjectExtendedLimitInformation,
+                    (&raw const info).cast(),
+                    u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()).ok()?,
+                );
+                if set == 0 || AssignProcessToJobObject(job.0, child.as_raw_handle()) == 0 {
+                    return None;
+                }
+                Some(job)
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: the handle is ours and closed once; closing ends the
+            // processes still in the job (KILL_ON_JOB_CLOSE).
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
 }
 
 /// Ends the command and everything it started.
