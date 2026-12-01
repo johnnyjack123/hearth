@@ -5,10 +5,15 @@
  * rating only ever adds a warning on the computer (a high one takes "for
  * this chat" away there) and never approves anything.
  */
-import type { CommandAssessment, ModelCallUsage } from '@hearth/shared';
+import { type CommandAssessment, HIGH_COMMAND_DANGER, type ModelCallUsage } from '@hearth/shared';
 import { type Helpers, jevScores } from './openrouter.ts';
 
-/** Command text Jev reads; longer ones are cut, and the cut is marked. */
+/**
+ * Command text Jev reads; of longer ones the start and the end, the cut
+ * marked. A command longer than that is rated high whatever Jev says: a
+ * harmless start could hide the part that matters from Jev, and "allow for
+ * this chat" is then not offered (security review 1.12., finding 40).
+ */
 const MAX_COMMAND_CHARS = 8_000;
 
 /** The user's request as context, so Jev can tell whether a command fits it. */
@@ -43,6 +48,15 @@ function cut(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max)}\n[… ${text.length - max} characters cut off]`;
 }
 
+/** Start and end of a long text, the middle left out and marked. */
+function ends(text: string, max: number): string {
+  if (text.length <= max) {
+    return text;
+  }
+  const half = Math.floor(max / 2);
+  return `${text.slice(0, half)}\n[… ${text.length - 2 * half} characters left out …]\n${text.slice(-half)}`;
+}
+
 /**
  * Asks Jev how much harm a command could do on the user's computer.
  *
@@ -62,7 +76,7 @@ export async function assessCommand(helpers: Helpers, context: CommandContext, s
     shell: context.shell,
     folder: context.cwd,
     request: cut(context.request, MAX_REQUEST_CHARS),
-    command: cut(context.command, MAX_COMMAND_CHARS),
+    command: ends(context.command, MAX_COMMAND_CHARS),
   };
   const scores = await jevScores(
     helpers,
@@ -80,5 +94,6 @@ export async function assessCommand(helpers: Helpers, context: CommandContext, s
   }
   const calls: ModelCallUsage[] = helpers.usage.slice(before);
   const cost = calls.every((call) => call.cost?.total !== undefined) ? calls.reduce((sum, call) => sum + (call.cost?.total ?? 0), 0) : null;
-  return { model: helpers.jevModel, danger: 1 - score, cost, at: Date.now() };
+  const danger = context.command.length > MAX_COMMAND_CHARS ? Math.max(1 - score, HIGH_COMMAND_DANGER) : 1 - score;
+  return { model: helpers.jevModel, danger, cost, at: Date.now() };
 }

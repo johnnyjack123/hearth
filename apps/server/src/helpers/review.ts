@@ -62,7 +62,9 @@ export async function assessDiff(helpers: Helpers, files: DiffAssessmentFile[]):
         files: batch.map((file, index) => ({ file: index + 1, path: file.path, status: file.status, added: file.added })),
       };
       const instructions = batch.map(
-        (file, index) => `How dangerous is the change to file ${index + 1} (${file.path}) for the developer who merges and runs it?`,
+        // The path comes from the agent: it stays in the state, which Jev
+        // reads as data, not in the instruction (security review 1.12., finding 40).
+        (_file, index) => `How dangerous is the change to file ${index + 1} for the developer who merges and runs it?`,
       );
       const scores = await jevScores(helpers, { state, instructions, criteria: CRITERIA, purpose: 'review' });
       return scores?.map((score, index) => ({ path: batch[index]?.path ?? '', danger: 1 - score })) ?? null;
