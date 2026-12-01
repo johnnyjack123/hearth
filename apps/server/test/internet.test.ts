@@ -85,7 +85,13 @@ describe('small pieces', () => {
     const fresh = startupNotes(base, 0);
     expect(fresh.join('\n')).toMatch(/ABCD-EFGH/);
     expect(fresh.join('\n')).toMatch(/TRUSTED_PROXIES/);
-    expect(startupNotes({ ...base, trustedProxies: parseTrustedProxies('172.16.0.0/12') }, 3)).toEqual([]);
+    expect(startupNotes({ ...base, trustedProxies: parseTrustedProxies('172.18.0.2') }, 3)).toEqual([]);
+    // A range wider than a /24 or /64 trusts every container of the host
+    // (security review 1.12., finding 38).
+    for (const range of ['172.16.0.0/12', '0.0.0.0/0', 'fd00::/8']) {
+      expect(startupNotes({ ...base, trustedProxies: parseTrustedProxies(range) }, 3).join(' '), range).toMatch(/wide/);
+    }
+    expect(startupNotes({ ...base, trustedProxies: parseTrustedProxies('10.1.2.0/24, fd00::/64') }, 3)).toEqual([]);
   });
 
   it('refuses a stored secret that is too short', () => {

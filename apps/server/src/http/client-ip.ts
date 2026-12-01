@@ -10,6 +10,11 @@ export interface TrustedProxies {
   has(address: string): boolean;
   /** Whether any proxy is configured at all. */
   readonly any: boolean;
+  /**
+   * Entries wider than a /24 (IPv4) or /64 (IPv6): every address in them
+   * may name any client, e.g. every container on a Docker host.
+   */
+  readonly wide: readonly string[];
 }
 
 /**
@@ -26,6 +31,7 @@ export function parseTrustedProxies(list: string | undefined): TrustedProxies {
     .split(',')
     .map((entry) => entry.trim())
     .filter(Boolean);
+  const wide: string[] = [];
   for (const entry of entries) {
     const [address = '', prefix, ...rest] = entry.split('/');
     const family = isIP(address);
@@ -34,9 +40,13 @@ export function parseTrustedProxies(list: string | undefined): TrustedProxies {
       throw new Error(`TRUSTED_PROXIES: "${entry}" is neither an IP address nor a CIDR range (like 172.16.0.0/12)`);
     }
     blocks.addSubnet(address, bits, family === 6 ? 'ipv6' : 'ipv4');
+    if (bits < (family === 6 ? 64 : 24)) {
+      wide.push(entry);
+    }
   }
   return {
     any: entries.length > 0,
+    wide,
     has: (address) => {
       const family = isIP(address);
       return family !== 0 && blocks.check(address, family === 6 ? 'ipv6' : 'ipv4');
