@@ -405,11 +405,17 @@ impl ServerClient {
             }
             _ => tls_config(),
         };
+        let https = url.starts_with("https://");
         let config = Agent::config_builder()
             .tls_config(tls)
             // Error bodies carry the reason; they are read below.
             .http_status_as_error(false)
             .timeout_global(Some(TIMEOUT))
+            // A redirect from the server led the device to localhost or the
+            // home network, and the answer into the sandbox (review of 1.12.,
+            // finding 19): the server's answers count as they are.
+            .max_redirects(0)
+            .https_only(https)
             .build();
         Ok(ServerClient {
             url,

@@ -188,7 +188,6 @@ pub fn ensure_running(
                 name: container.clone(),
                 image: GATEWAY_IMAGE.tag.to_owned(),
                 internal_network: name.network(),
-                alias: GATEWAY_ALIAS.to_owned(),
                 egress_network: EGRESS_NETWORK.to_owned(),
                 labels,
                 command: Vec::new(),

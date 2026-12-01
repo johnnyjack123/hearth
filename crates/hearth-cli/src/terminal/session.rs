@@ -106,8 +106,8 @@ struct Shown {
     /// Whether hearth switched to the alternate screen itself (and switches
     /// back), or drew over the agent's alternate screen (and has it redrawn).
     own_alt: bool,
-    /// When the question appeared; keys before [`ANSWER_GRACE`] has passed
-    /// were typed for the agent.
+    /// When the question appeared or the last key came; keys before
+    /// [`ANSWER_GRACE`] of quiet were typed for the agent.
     since: Instant,
     /// "Always" was pressed once and waits for the second press.
     always_armed: bool,
@@ -213,6 +213,8 @@ pub fn run(
 
 fn pump(mut output: File, screen: &Mutex<Screen>, trace: &Trace) {
     let mut buffer = vec![0u8; 16 * 1024];
+    let mut filter = OutputFilter::default();
+    let mut shown = Vec::with_capacity(buffer.len());
     loop {
         let n = match output.read(&mut buffer) {
             Ok(0) | Err(_) => {
@@ -221,10 +223,13 @@ fn pump(mut output: File, screen: &Mutex<Screen>, trace: &Trace) {
             }
             Ok(n) => n,
         };
-        let chunk = &buffer[..n];
-        trace.log("out", chunk);
+        let raw = &buffer[..n];
+        trace.log("out", raw);
+        shown.clear();
+        filter.feed(raw, &mut shown);
+        let chunk = shown.as_slice();
         let mut screen = lock(screen);
-        screen.alt.feed(chunk);
+        screen.alt.feed(raw);
         if screen.paused {
             screen.held.extend_from_slice(chunk);
         } else {
@@ -233,6 +238,142 @@ fn pump(mut output: File, screen: &Mutex<Screen>, trace: &Trace) {
             let took = started.elapsed();
             if took > Duration::from_millis(50) {
                 trace.log("slow", format!("{} ms", took.as_millis()).as_bytes());
+            }
+        }
+    }
+}
+
+/// Removes escape sequences from the instance that reach beyond the screen:
+/// OSC 52 sets the clipboard (a command pasted into the next shell), OSC 8
+/// makes links that say one thing and open another, OSC 1337 and 5113 send
+/// files, DCS talks to the terminal itself (review of 1.12., finding 25).
+/// Everything else passes unchanged, also across chunks.
+#[derive(Default)]
+pub(crate) struct OutputFilter {
+    state: FilterState,
+    number: Vec<u8>,
+    dropped: usize,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum FilterState {
+    #[default]
+    Text,
+    Esc,
+    OscNumber,
+    Keep,
+    KeepEsc,
+    Drop,
+    DropEsc,
+}
+
+/// OSC numbers that never reach the terminal.
+const BLOCKED_OSC: &[&[u8]] = &[b"52", b"8", b"1337", b"5113"];
+
+/// Bytes a dropped sequence may have before the filter gives up on it and
+/// shows the rest as text (without its start it is harmless text then).
+const MAX_DROPPED: usize = 1 << 20;
+
+const ESC: u8 = 0x1b;
+const BEL: u8 = 0x07;
+
+impl OutputFilter {
+    /// Appends what may be shown of `input` to `out`.
+    pub(crate) fn feed(&mut self, input: &[u8], out: &mut Vec<u8>) {
+        for &byte in input {
+            self.state = self.step(byte, out);
+        }
+    }
+
+    fn step(&mut self, byte: u8, out: &mut Vec<u8>) -> FilterState {
+        use FilterState::*;
+        match self.state {
+            Text if byte == ESC => Esc,
+            Text => {
+                out.push(byte);
+                Text
+            }
+            Esc => match byte {
+                b']' => {
+                    self.number.clear();
+                    OscNumber
+                }
+                b'P' => {
+                    self.dropped = 0;
+                    Drop
+                }
+                ESC => {
+                    out.push(ESC);
+                    Esc
+                }
+                other => {
+                    out.extend_from_slice(&[ESC, other]);
+                    Text
+                }
+            },
+            OscNumber if byte.is_ascii_digit() && self.number.len() < 8 => {
+                self.number.push(byte);
+                OscNumber
+            }
+            OscNumber => {
+                if BLOCKED_OSC.contains(&self.number.as_slice()) {
+                    self.dropped = 0;
+                    match byte {
+                        BEL => Text,
+                        ESC => DropEsc,
+                        _ => Drop,
+                    }
+                } else {
+                    out.extend_from_slice(&[ESC, b']']);
+                    out.extend_from_slice(&self.number);
+                    match byte {
+                        ESC => KeepEsc,
+                        BEL => {
+                            out.push(byte);
+                            Text
+                        }
+                        _ => {
+                            out.push(byte);
+                            Keep
+                        }
+                    }
+                }
+            }
+            Keep => match byte {
+                ESC => KeepEsc,
+                BEL => {
+                    out.push(byte);
+                    Text
+                }
+                _ => {
+                    out.push(byte);
+                    Keep
+                }
+            },
+            KeepEsc => {
+                out.extend_from_slice(&[ESC, byte]);
+                if byte == b'\\' { Text } else { Keep }
+            }
+            Drop | DropEsc if self.dropped >= MAX_DROPPED => {
+                out.push(byte);
+                Text
+            }
+            Drop => {
+                self.dropped += 1;
+                match byte {
+                    ESC => DropEsc,
+                    // BEL ends an OSC, CAN and SUB end any sequence.
+                    BEL | 0x18 | 0x1a => Text,
+                    _ => Drop,
+                }
+            }
+            DropEsc => {
+                self.dropped += 1;
+                match byte {
+                    b'\\' => Text,
+                    ESC => DropEsc,
+                    _ => Drop,
+                }
             }
         }
     }
@@ -349,12 +490,18 @@ impl Session<'_> {
 
     /// Handles a key while a question is shown; true once it was answered.
     fn answer(&mut self, key: char, decisions: &Sender<(u64, Option<Scope>)>) -> bool {
+        // Every key while typing starts the quiet time again: someone typing
+        // on answered the question a second after it appeared (review of
+        // 1.12., finding 24).
+        if let Some(shown) = &mut self.shown
+            && shown.since.elapsed() < ANSWER_GRACE
+        {
+            shown.since = Instant::now();
+            return false;
+        }
         let (Some(shown), Some(approvals)) = (&self.shown, &self.approvals) else {
             return false;
         };
-        if shown.since.elapsed() < ANSWER_GRACE {
-            return false;
-        }
         let key = match key {
             // Esc and Ctrl+C refuse.
             '\x1b' | '\x03' => "n".to_owned(),
@@ -483,5 +630,41 @@ impl Session<'_> {
             thread::sleep(Duration::from_millis(50));
             let _ = self.pty.resize(self.size);
         }
+    }
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::OutputFilter;
+
+    fn shown(chunks: &[&[u8]]) -> Vec<u8> {
+        let mut filter = OutputFilter::default();
+        let mut out = Vec::new();
+        for chunk in chunks {
+            filter.feed(chunk, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn clipboard_links_and_dcs_do_not_reach_the_terminal() {
+        assert_eq!(shown(&[b"a\x1b]52;c;ZWNobyBldmls\x07b"]), b"ab".to_vec());
+        // Split across chunks, ended with ESC \.
+        assert_eq!(
+            shown(&[b"x\x1b]5", b"2;c;Zm9v\x1b", b"\\y"]),
+            b"xy".to_vec()
+        );
+        assert_eq!(
+            shown(&[b"\x1b]8;;https://evil.example\x1b\\click\x1b]8;;\x1b\\"]),
+            b"click".to_vec()
+        );
+        assert_eq!(shown(&[b"1\x1bPq#0;2;0\x1b\\2"]), b"12".to_vec());
+    }
+
+    #[test]
+    fn ordinary_sequences_pass_unchanged() {
+        let colors = b"\x1b[31mred\x1b[0m \x1b[?1049h\x1b]0;title\x07\x1b]0;t2\x1b\\done";
+        assert_eq!(shown(&[colors]), colors.to_vec());
+        assert_eq!(shown(&[b"\xc3\xa4\xe2\x82\xac"]), "ä€".as_bytes().to_vec());
     }
 }

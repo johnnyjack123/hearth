@@ -37,7 +37,11 @@ pub(crate) fn network_create(spec: &NetworkSpec) -> Result<Vec<String>> {
     validate_resource_name(tr("Netz", "network"), &spec.name)?;
     let mut args = vec!["network".to_owned(), "create".to_owned()];
     if spec.internal {
-        args.push("--internal".to_owned());
+        // Without its DNS server too: aardvark-dns forwarded queries for
+        // any name to the host's resolvers, a channel out past the gateway
+        // (review of 1.12., finding 10). Instances find the gateway through
+        // `/etc/hosts`.
+        args.extend(["--internal".to_owned(), "--disable-dns".to_owned()]);
     }
     push_labels(&mut args, &spec.labels)?;
     args.push(spec.name.clone());
@@ -150,7 +154,6 @@ pub(crate) fn gateway_create(spec: &GatewaySpec, ip: &str) -> Result<Vec<String>
     validate_resource_name(tr("Containername", "container name"), &spec.name)?;
     validate_resource_name(tr("Netz", "network"), &spec.internal_network)?;
     validate_resource_name(tr("Netz", "network"), &spec.egress_network)?;
-    validate_resource_name(tr("Netzwerk-Alias", "network alias"), &spec.alias)?;
     validate_image_ref(&spec.image)?;
     if spec.internal_network == spec.egress_network {
         return Err(Error::invalid(
@@ -170,9 +173,8 @@ pub(crate) fn gateway_create(spec: &GatewaySpec, ip: &str) -> Result<Vec<String>
     args.extend([
         "--network".to_owned(),
         format!(
-            "{}:alias={},ip={}",
+            "{}:ip={}",
             spec.internal_network,
-            spec.alias,
             ip.parse::<std::net::Ipv4Addr>()
                 .map_err(|_| Error::invalid(
                     tr("Gateway-Adresse", "gateway address"),
@@ -351,6 +353,24 @@ mod tests {
     const GW: &str = "10.89.0.254";
 
     #[test]
+    fn internal_networks_have_no_dns() {
+        let spec = NetworkSpec {
+            name: "hearth-net-demo".into(),
+            internal: true,
+            ..NetworkSpec::default()
+        };
+        let args = network_create(&spec).unwrap();
+        assert!(args.contains(&"--internal".to_owned()));
+        assert!(args.contains(&"--disable-dns".to_owned()));
+        let outer = network_create(&NetworkSpec {
+            internal: false,
+            ..spec
+        })
+        .unwrap();
+        assert!(!outer.contains(&"--disable-dns".to_owned()));
+    }
+
+    #[test]
     fn instances_have_no_dns_and_find_the_gateway_by_address() {
         let args = container_create(&instance(), GW).unwrap();
         assert!(has_pair(&args, "--dns", "none"));
@@ -479,7 +499,6 @@ mod tests {
             name: "hearth-gw-demo".into(),
             image: "localhost/hearth/gateway:latest".into(),
             internal_network: "hearth-net-demo".into(),
-            alias: "gateway".into(),
             egress_network: "hearth-egress".into(),
             labels: [("io.hearth.project".to_owned(), "demo".to_owned())].into(),
             command: vec![],
@@ -490,7 +509,7 @@ mod tests {
         assert!(has_pair(
             &args,
             "--network",
-            "hearth-net-demo:alias=gateway,ip=10.89.0.254"
+            "hearth-net-demo:ip=10.89.0.254"
         ));
         assert!(has_pair(&args, "--network", "hearth-egress"));
         assert!(has_pair(&args, "--user", "65534:65534"));
@@ -515,7 +534,7 @@ mod tests {
         same.egress_network = same.internal_network.clone();
         assert!(gateway_create(&same, GW).is_err());
         let mut bad = spec;
-        bad.alias = "gateway,x".into();
+        bad.image = "-x".into();
         assert!(gateway_create(&bad, GW).is_err());
     }
 
@@ -564,6 +583,7 @@ mod tests {
                 "network",
                 "create",
                 "--internal",
+                "--disable-dns",
                 "--label",
                 "io.hearth.managed=true",
                 "hearth-net-demo"

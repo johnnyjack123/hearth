@@ -81,8 +81,8 @@ pub trait Provider {
     fn create_container(&self, spec: &ContainerSpec) -> Result<()>;
 
     /// Creates (but does not start) the egress gateway of a project: in the
-    /// internal network under an alias, plus one normal network with a route
-    /// out. Fails unless the first network is internal and the second is not.
+    /// internal network at a fixed address, plus one normal network with a
+    /// route out. Fails unless the first network is internal and the second is not.
     fn create_gateway(&self, spec: &GatewaySpec) -> Result<()>;
 
     /// Starts a created or stopped container. Starting a running one is a no-op.
@@ -246,8 +246,6 @@ pub struct GatewaySpec {
     pub image: String,
     /// Internal network of the project's instances.
     pub internal_network: String,
-    /// Name the instances reach the gateway under (`HTTP_PROXY`).
-    pub alias: String,
     /// Normal network with a route to the outside.
     pub egress_network: String,
     /// Extra labels; the managed label is added automatically.
