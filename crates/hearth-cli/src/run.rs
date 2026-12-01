@@ -178,6 +178,7 @@ fn attach(
         env: all_env,
         interactive: tty || stdin,
         tty,
+        user: None,
     };
     if prepared.project.ask && !terminal::shows_questions(&spec) {
         println!(

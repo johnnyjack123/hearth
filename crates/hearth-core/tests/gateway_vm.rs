@@ -515,6 +515,39 @@ fn llm_hearth_reaches_https_servers() {
     println!("  {}", text.lines().last().unwrap_or_default());
     assert_eq!(last_llm(), (false, Reason::TlsFailed));
 
+    // Internal networks have no DNS server: the gateway finds the test
+    // server by an `/etc/hosts` entry, as root in its container.
+    let address = provider
+        .exec_output(&ExecSpec {
+            container: TLS_SERVER.to_owned(),
+            command: vec![
+                "node".into(),
+                "-e".into(),
+                "console.log(Object.values(require('os').networkInterfaces()).flat()\
+                 .find((i) => i.family === 'IPv4' && !i.internal).address)"
+                    .into(),
+            ],
+            ..ExecSpec::default()
+        })
+        .unwrap()
+        .stdout
+        .trim()
+        .to_owned();
+    assert!(address.parse::<IpAddr>().is_ok(), "{address}");
+    let hosts = provider
+        .exec_output(&ExecSpec {
+            container: name.gateway(),
+            user: Some("0".to_owned()),
+            command: vec![
+                "sh".into(),
+                "-c".into(),
+                format!("echo '{address} {TLS_SERVER}' >> /etc/hosts"),
+            ],
+            ..ExecSpec::default()
+        })
+        .unwrap();
+    assert_eq!(hosts.code, 0, "{}", hosts.stderr);
+
     // A server with its own CA, like Caddy's `tls internal`.
     let own = format!("https://{TLS_SERVER}:8443");
     println!("{own} without its CA:");
@@ -554,15 +587,6 @@ fn llm_hearth_reaches_https_servers() {
     );
 
     // The same server by its address, which the certificate does not name.
-    // Instances have no DNS; the gateway, on the outer network, has.
-    let address = provider
-        .exec_output(&ExecSpec {
-            container: name.gateway(),
-            command: vec!["getent".into(), "hosts".into(), TLS_SERVER.into()],
-            ..ExecSpec::default()
-        })
-        .unwrap();
-    let address = address.stdout.split_whitespace().next().unwrap().to_owned();
     println!("https://{address}:8443 with the CA:");
     control
         .set_llm(Some(&upstream(

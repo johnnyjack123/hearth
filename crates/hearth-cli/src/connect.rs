@@ -1557,6 +1557,7 @@ fn start(
         env: harness.env.clone(),
         interactive: true,
         tty: false,
+        user: None,
     };
     let mut child = crate::progress::step(
         &progress,

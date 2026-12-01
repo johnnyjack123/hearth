@@ -77,14 +77,14 @@ impl Shell {
             match bash {
                 Some(program) => Shell {
                     program,
-                    args: vec!["-c".to_owned()],
-                    from_variable: false,
+                    args: vec!["-c".to_owned(), FROM_VARIABLE.to_owned()],
+                    from_variable: true,
                     name: "bash".to_owned(),
                 },
                 None => Shell {
                     program: PathBuf::from("/bin/sh"),
-                    args: vec!["-c".to_owned()],
-                    from_variable: false,
+                    args: vec!["-c".to_owned(), FROM_VARIABLE.to_owned()],
+                    from_variable: true,
                     name: "sh".to_owned(),
                 },
             }

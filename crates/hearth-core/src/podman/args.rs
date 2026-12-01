@@ -230,6 +230,26 @@ pub(crate) fn exec(spec: &ExecSpec) -> Result<Vec<String>> {
         validate_container_path(tr("Arbeitsverzeichnis", "working directory"), workdir)?;
         args.extend(["--workdir".to_owned(), workdir.clone()]);
     }
+    if let Some(user) = &spec.user {
+        let numeric = |part: &str| {
+            !part.is_empty() && part.len() <= 10 && part.bytes().all(|b| b.is_ascii_digit())
+        };
+        let valid = match user.split_once(':') {
+            Some((uid, gid)) => numeric(uid) && numeric(gid),
+            None => numeric(user),
+        };
+        if !valid {
+            return Err(Error::invalid(
+                tr("Nutzer", "user"),
+                user,
+                tr(
+                    "nur Zahlen (uid oder uid:gid)",
+                    "numbers only (uid or uid:gid)",
+                ),
+            ));
+        }
+        args.extend(["--user".to_owned(), user.clone()]);
+    }
     push_env(&mut args, &spec.env)?;
     // podman stops parsing its own flags at the container name, so the
     // command's arguments are passed through untouched.
@@ -547,7 +567,13 @@ mod tests {
             env: [("TERM".to_owned(), "xterm".to_owned())].into(),
             interactive: true,
             tty: true,
+            user: None,
         };
+        let mut root = spec.clone();
+        root.user = Some("0".into());
+        assert!(exec(&root).unwrap().contains(&"--user".to_owned()));
+        root.user = Some("root; x".into());
+        assert!(exec(&root).is_err());
         assert_eq!(
             exec(&spec).unwrap(),
             [
