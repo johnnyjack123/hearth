@@ -728,7 +728,7 @@ export const de = {
       where: '{shell} in {cwd}',
       id: 'Freigabe {id}',
       once: 'Einmal erlauben',
-      chatCommand: 'Diesen Befehl im Chat erlauben',
+      chatCommand: 'Im Chat erlauben, bis das Modell etwas schreibt',
       chatFolder: 'Im Chat erlauben',
       deny: 'Ablehnen',
       lines: 'Befehl mit {count} Zeilen. Lies alle, bevor du erlaubst.',

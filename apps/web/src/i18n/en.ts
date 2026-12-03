@@ -728,7 +728,7 @@ export const en: Messages = {
       where: '{shell} in {cwd}',
       id: 'Approval {id}',
       once: 'Allow once',
-      chatCommand: 'Allow this command in the chat',
+      chatCommand: 'Allow in the chat until the model writes something',
       chatFolder: 'Allow in the chat',
       deny: 'Deny',
       lines: 'Command with {count} lines. Read all of them before you allow it.',

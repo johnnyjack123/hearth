@@ -1810,7 +1810,7 @@ try {
       await waitForText('Jev: Schadenspotenzial gering (33 %)');
       await new Promise((resolve) => setTimeout(resolve, 300));
       await shot('60-host-approval');
-      await page.click(text('Diesen Befehl im Chat erlauben'));
+      await page.click(text('Im Chat erlauben, bis das Modell etwas schreibt'));
       await waitForText('Erledigt: test result: ok. 3 passed; 0 failed');
       await waitForText('Für diesen Chat erlaubt (im Chat)');
       if (calls.map((call) => call.tool).join(',') !== 'read,shell' || calls[1].input.command !== 'cargo test') {
