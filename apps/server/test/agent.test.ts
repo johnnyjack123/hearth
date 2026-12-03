@@ -846,6 +846,8 @@ data: [DONE]
       expect(bodies[0]?.prompt_cache_key).toMatch(/^hearth-[0-9a-f]{32}$/);
       expect(bodies[1]?.prompt_cache_key).toBe(bodies[0]?.prompt_cache_key);
       expect(bodies[2]?.prompt_cache_key).not.toBe(bodies[0]?.prompt_cache_key);
+      // The agent's DeepSeek calls get the same temperature as chats.
+      expect(bodies[0]?.temperature).toBe(0.3);
       // A model pinned to a host goes there only, whatever the agent asks for.
       await server.request('PUT', '/api/openrouter/hosts', { cookie, body: { model: 'deepseek/deepseek-v4.1-flash-1017', host: 'no-cache' } });
       const pinned = await server.request('POST', `/api/llm/proxy/${credential.id}/chat/completions`, {

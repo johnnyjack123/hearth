@@ -555,6 +555,8 @@ export interface StreamChatOptions {
   title: Promise<TitleCall | null> | null;
   /** Thinking effort for the model calls; empty for the provider's default. */
   effort?: EffortOptions;
+  /** Sampling temperature; undefined for the provider's default (`defaultTemperature`). */
+  temperature?: number;
   /**
    * Set when the chat ran full: the reply starts by summarizing the older
    * turns, keeping this many tokens of the latest ones word for word.
@@ -849,6 +851,7 @@ export async function streamChat(options: StreamChatOptions): Promise<Response> 
         messages: await modelMessagesFor(fresh ?? latestCompaction(messages)),
         ...(hasTools ? { tools, stopWhen: isStepCount(stepLimit) } : {}),
         ...options.effort,
+        ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
         ...(hasTools || hosts
           ? {
               prepareStep: async ({ stepNumber, messages: stepMessages }: { stepNumber: number; messages: ModelMessage[] }) => ({
