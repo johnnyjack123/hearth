@@ -1862,18 +1862,19 @@ try {
       // command (security review 1.12., finding 33).
       await page.waitForSelector('.katex', { timeout: 5_000 });
       const covered = await page.evaluate(() => {
-        // The box with "ls -la" that the formula moves out of its line.
-        const box = [...document.querySelectorAll('.katex span')].find(
-          (span) => span.textContent === 'ls -la' && getComputedStyle(span).backgroundColor !== 'rgba(0, 0, 0, 0)',
-        );
-        if (!box) {
-          return 'no moved box drawn';
+        // Whatever is drawn on top across the card must be the card itself.
+        const card = document.querySelector('[data-host-approval=pending]');
+        card.scrollIntoView({ block: 'start' });
+        const { left, top, width, height } = card.getBoundingClientRect();
+        for (let y = top + 8; y < Math.min(top + height, window.innerHeight) - 4; y += 16) {
+          for (const x of [left + 12, left + width / 2, left + width - 12]) {
+            const hit = document.elementFromPoint(x, y);
+            if (hit && !hit.closest('[data-host-approval]')) {
+              return `covered at ${Math.round(x)},${Math.round(y)} by ${hit.className || hit.tagName}`;
+            }
+          }
         }
-        box.scrollIntoView({ block: 'center' });
-        const { left, top, width, height } = box.getBoundingClientRect();
-        const hit = document.elementFromPoint(left + Math.min(width / 2, 20), top + height / 2);
-        // Outside its paragraph the box must not be drawn at all.
-        return hit?.closest('.katex') ? 'the moved box lies over the parts below' : null;
+        return null;
       });
       if (covered) {
         throw new Error(covered);
