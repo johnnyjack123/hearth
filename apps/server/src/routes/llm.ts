@@ -410,7 +410,9 @@ export function llmRoutes(deps: AppDeps) {
       }
       // Chat requests to OpenRouter go to the pinned host or the cheapest first.
       const routed =
-        text !== null && request !== null && row.kind === 'openrouter' && path === 'chat/completions'
+        // Every way to call a model, so a pinned host holds for all of them
+        // (second review 3.12., finding 18).
+        text !== null && request !== null && row.kind === 'openrouter' && ['chat/completions', 'completions', 'responses'].includes(path)
           ? await route(text, request, device, owner.id, row.id)
           : null;
       const body = routed?.body ?? text;

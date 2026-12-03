@@ -868,6 +868,13 @@ data: [DONE]
       });
       expect(await variant.text()).toContain('[DONE]');
       expect(bodies[4]?.provider).toEqual({ order: ['no-cache'], allow_fallbacks: false });
+      // And through the Responses API (second review 3.12., finding 18).
+      const responses = await server.request('POST', `/api/llm/proxy/${credential.id}/responses`, {
+        body: { model: 'deepseek/deepseek-v4.1-flash-1017', stream: true, input: 'Los' },
+        headers: { ...CLI, authorization: `Bearer ${token}` },
+      });
+      await responses.text();
+      expect(bodies[5]?.provider).toEqual({ order: ['no-cache'], allow_fallbacks: false });
       await eventually(async () => (await load(conversation.id)).messages.length === 2);
       const usage = (await load(conversation.id)).messages[1]?.metadata?.usage;
       expect(usage).toMatchObject({ cost: 0.0004, billed: true, calls: [{ billed: true, cost: { total: 0.0004 } }] });

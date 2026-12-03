@@ -323,6 +323,8 @@ describe.each(DIALECTS)('devices on %s', (kind) => {
         [openai.id, 'chat/completions', { model: 'x/y', messages: [], plugins: [{ id: 'file-parser' }] }],
         [openai.id, 'chat/completions', { model: 'x/y', messages: [], search_parameters: { mode: 'on' } }],
         [openai.id, 'chat/completions', { model: 'gpt', messages: [], Tools: [{ type: 'web_search' }] }],
+        // Go's EqualFold reads ſ as s (second review 3.12., finding 16).
+        [openai.id, 'chat/completions', { model: 'gpt', messages: [], ['tool'+String.fromCodePoint(0x17f)]: [{ type: 'web_search' }] }],
         [openai.id, 'chat/completions', { model: 'gpt', messages: [], tools: { type: 'web_search' } }],
         [google.id, 'v1beta/models/gemini:generateContent', { contents: [{ parts: [{ fileData: { fileUri: leak, mimeType: 'image/png' } }] }] }],
         [google.id, 'v1beta/models/gemini:generateContent', { contents: [{ parts: [{ file_data: { file_uri: leak } }] }] }],

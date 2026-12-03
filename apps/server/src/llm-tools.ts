@@ -66,13 +66,22 @@ function objectOf(value: unknown): Record<string, unknown> | null {
 }
 
 /**
+ * A key as a lenient reader compares it: without case, and with the letters
+ * Go's `EqualFold` matches to ASCII (`ſ` is `s`, the Kelvin sign `k`), so
+ * `Toolſ` counts as `tools` (second review 3.12., finding 16).
+ */
+function foldKey(key: string): string {
+  return key.toLowerCase().replace(/\u{17F}/gu, 's').replace(/\u{212A}/gu, 'k');
+}
+
+/**
  * A field regardless of case. Some providers read keys without case (Go's
  * `encoding/json` does), so `Tools` counts as `tools`; bodies with both
  * never get here (`parseRequestBody`).
  */
 function field(object: Record<string, unknown>, name: string): unknown {
   for (const [key, value] of Object.entries(object)) {
-    if (key.toLowerCase() === name) {
+    if (foldKey(key) === name) {
       return value;
     }
   }
@@ -115,7 +124,7 @@ export function parseRequestBody(text: string): Record<string, unknown> {
     if (!Array.isArray(current)) {
       const keys = new Set<string>();
       for (const key of Object.keys(current)) {
-        const lower = key.toLowerCase();
+        const lower = foldKey(key);
         if (keys.has(lower)) {
           throw new RequestBodyError(`The body has the key "${key.slice(0, 40)}" twice.`);
         }
@@ -169,7 +178,7 @@ function contentAddress(request: Record<string, unknown>): string | null {
     }
     const type = field(object, 'type');
     for (const [key, value] of Object.entries(object)) {
-      const lower = key.toLowerCase();
+      const lower = foldKey(key);
       if (OPAQUE_FIELDS.has(lower)) {
         continue;
       }
