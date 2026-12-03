@@ -24,8 +24,8 @@ Vorschlag vom 1.12.; Reihenfolge und Inhalt legt der Nutzer fest. Vor jedem Mino
 | Version | Inhalt | Prüfung |
 |---|---|---|
 | **0.4.1** (1.12.) | Rechte des Direktmodus (Tunnel-Protokoll 12), Recherche-Antworten enden immer mit Text, Offline lesen und Entwürfe (kommen mit dem Server-Image), „Container“ statt „VM“ in der Linux-App | Patch, keine eigene; die vollständige vom 1.12. läuft parallel |
-| **0.4.2** | Behebungen der Prüfung vom 1.12. (kritisch bis mittel), danach Bericht veröffentlichen. Dazu der Hinweis auf freien Speicher, wenn SSH nach dem VM-Start nicht antwortet (Known issues) | Gegenprüfung, falls hohe Funde |
-| **0.5.0** | Phase 6 abschließen: Tray-Symbol unter Linux und macOS, Sandbox auf dem Linux-Laptop echt geprüft (braucht Podman dort), macOS-Sandbox so weit ohne Gerät möglich; niedrige Funde nach Aufwand | Diff |
+| **0.4.2** (3.12.) | Behebungen der Prüfung vom 1.12. und der Gegenprüfung vom 3.12. (hoch und mittel), Temperatur 0,3 für DeepSeek über OpenRouter. Bericht wird veröffentlicht, sobald der Server des Nutzers 0.4.2 hat | Gegenprüfung gelaufen (3.12.) |
+| **0.5.0** | Hinweis auf freien Speicher, wenn SSH nach dem VM-Start nicht antwortet; Terminal-Relay mit OSC-Filter unter Linux und macOS (Fund 10 vom 3.12.); Phase 6 abschließen: Tray-Symbol unter Linux und macOS, Sandbox auf dem Linux-Laptop echt geprüft (braucht Podman dort), macOS-Sandbox so weit ohne Gerät möglich; niedrige Funde nach Aufwand | Diff |
 | **0.6.0** | Vorgemerkte Wünsche: Copy-Knopf an eigenen Nachrichten, Schalter für frühere Denkblöcke, Export und Import ausgewählter Chats (danach kann die alte Pi-Instanz weg), „Teilen → Hearth“ unter Android, `hearth setup` erkennt gesperrte Registries | Diff |
 | **0.7.0** | Secrets mit dem Passwort des Nutzers verschlüsseln (Entscheidung 23.10.: als letzter Block) | Diff; die vollständige folgt direkt mit dem RC |
 | **1.0.0-rc.1** | Neuinstallation auf frischem Windows (x64 und ARM64), Doku-Durchsicht, ein bis zwei Wochen Alltag nur mit Fehlerbehebungen | vollständig |

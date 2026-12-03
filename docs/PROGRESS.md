@@ -1,6 +1,6 @@
 # Progress
 
-_Last updated: 2026-12-01 · Release v0.4.1 (Rechte des Direktmodus, Recherche-Antworten enden immer mit Text); vollständige Sicherheitsprüfung durch einen frischen Agenten läuft, ab jetzt bei jedem Versionssprung (CLAUDE.md); Versionsplan in ROADMAP.md. Davor: Offline lesen und Entwürfe je Chat in der Web-App; Direktmodus auf dem Linux-Laptop geprüft. Davor: Rechte des Direktmodus geschärft und sichtbar (Geheimnisse nie, Systemordner gesperrt, Jev bewertet Befehle, Chat-Freigaben zurücknehmbar; Protokoll 12), noch nicht veröffentlicht. Davor: Phase 6 (Direktmodus, Desktop-App, macOS und Linux): Client baut unter Linux und macOS, Direktmodus Ende zu Ende gebaut und unter Windows echt geprüft, Sandbox unter Linux in der CI geprüft, Desktop-App mit Netz und Programmen und im Startmenü. Standardmodell für neue Chats ist fertig. Release v0.4.0 mit Paketen für Windows, Linux und macOS._
+_Last updated: 2026-12-03 · Release v0.4.2: Behebungen der vollständigen Sicherheitsprüfung vom 1.12. und ihrer Gegenprüfung vom 3.12. (Berichte bis zum Update des Servers in `.security/`), Temperatur 0,3 für DeepSeek über OpenRouter. Davor: Release v0.4.1 (Rechte des Direktmodus, Recherche-Antworten enden immer mit Text); vollständige Sicherheitsprüfung durch einen frischen Agenten läuft, ab jetzt bei jedem Versionssprung (CLAUDE.md); Versionsplan in ROADMAP.md. Davor: Offline lesen und Entwürfe je Chat in der Web-App; Direktmodus auf dem Linux-Laptop geprüft. Davor: Rechte des Direktmodus geschärft und sichtbar (Geheimnisse nie, Systemordner gesperrt, Jev bewertet Befehle, Chat-Freigaben zurücknehmbar; Protokoll 12), noch nicht veröffentlicht. Davor: Phase 6 (Direktmodus, Desktop-App, macOS und Linux): Client baut unter Linux und macOS, Direktmodus Ende zu Ende gebaut und unter Windows echt geprüft, Sandbox unter Linux in der CI geprüft, Desktop-App mit Netz und Programmen und im Startmenü. Standardmodell für neue Chats ist fertig. Release v0.4.0 mit Paketen für Windows, Linux und macOS._
 
 ## Where we are
 
@@ -24,7 +24,7 @@ Schnelltest für eine neue Sitzung: `pnpm -r typecheck`, `pnpm --filter @hearth/
 3. **Erledigt (21.11.): Kleine Client-Texte** (`pi.toml`-Kommentar, Hinweis in `hearth init`) sind in v0.4.0.
 3a. **Erledigt (24./25.11.): Rechte des Direktmodus** (Wunsch des Nutzers): Geheimnisse nie lesbar (auch nicht per Befehl, der sie nennt), Systemordner, hearths Ordner und Startdateien gesperrt, Jev bewertet jeden Befehl, Freigaben „für diesen Chat“ sichtbar und zurücknehmbar (App, `hearth host revoke`, Browser), Übersicht „Was darf der Agent?“. Tunnel-Protokoll 12. Am 26.11. auf dem Linux-Laptop geprüft: Kern-Tests (24) und `smoke-host.sh` (40 Prüfungen) grün, App rendert offscreen wie unter Windows. Veröffentlicht mit v0.4.1 (1.12.); der Server des Nutzers bekommt es mit dem nächsten `docker compose pull`.
 3c. **Erledigt (1.12.): Recherche ohne Antwort** (Meldung des Nutzers): Fünf Antworten in zwei Wochen endeten nach genau 12 Recherche-Schritten auf einem Werkzeugaufruf, ohne Text (lesend in der Datenbank des Servers geprüft). Der letzte Schritt läuft jetzt ohne Werkzeuge mit der Bitte um die Antwort.
-3d. **Läuft (1.12.): vollständige Sicherheitsprüfung** durch einen frischen Agenten (`docs/security/audit-brief.md`, Bericht bis zur Behebung nur in `.security/`). Danach: Funde beheben (kritisch bis mittel), Release 0.4.2, Bericht veröffentlichen, `docs/security/AUDITS.md` ergänzen.
+3d. **Erledigt (3.12.): Sicherheitsprüfung, Behebungen, Gegenprüfung, Release 0.4.2.** Offen: Sobald der Server des Nutzers 0.4.2 hat, `.security/review-2026-12-01.md` (mit `.security/status-2026-12-01.md` als Tabelle „Stand der Behebung“ oben) und `.security/review-2026-12-03-fixes.md` nach `docs/security/` legen und committen. Offen aus den Prüfungen: Fund 10 vom 3.12. (OSC-Filter unter Linux/macOS, 0.5.0), Teile von 29/30/37/38, niedrige Funde 47, 48, 50, 51 und Hinweise (Tabelle im Bericht).
 3b. **Erledigt (26.11.): Offline lesen und Entwürfe** (Wünsche des Nutzers): Service Worker hält App und zuletzt geladene Chats vor (nur über HTTPS), ohne Server zeigt die App sie mit einem Hinweis und sperrt das Senden; der Text im Eingabefeld bleibt je Chat im Browser (Neuladen, Chatwechsel). Abmelden löscht beides. Die Desktop-App nennt die Sandbox unter Linux jetzt „Container“ statt „VM“. Offen: Rückmeldung des Nutzers auf dem Handy (PWA über HTTPS).
 4. **Phase 6 (ROADMAP, Plan vom 21.11., Konzept `docs/security/concept.md`):**
    - ✅ Schritt 1: Unix-Build (Workflow `unix.yml` grün auf Linux x64/arm64 und macOS, Tests auf dem Linux-Laptop grün).
@@ -111,6 +111,9 @@ Stand 21.11. abends (Branch `feat/unix-sandbox`, danach `main`):
 ---
 
 ## Log
+
+### 2026-12-03
+- Behebungen der Sicherheitsprüfung (Gerät, Server, Web), Gegenprüfung durch einen zweiten frischen Agenten und deren Funde behoben, Temperatur 0,3 für DeepSeek, Release v0.4.2.
 
 ### 2026-12-01
 - Recherche-Antworten enden immer mit Text, Prüfablauf für Versionssprünge, Versionsplan, Release v0.4.1. Vollständige Sicherheitsprüfung gestartet.
