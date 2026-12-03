@@ -163,7 +163,7 @@ function researchInstructions(canFetch: boolean): string {
     'Do not search for small talk, writing, translation, coding or math help, or well-established general knowledge; answer those directly.',
     canFetch
       ? 'Snippets often answer simple facts. Read pages with web_fetch only when the snippets are not enough, usually the one to three most promising; ' +
-        'URLs from search results and links on loaded pages load without asking.'
+        'URLs from search results load without asking, up to three per site in a reply; other URLs, links on loaded pages included, wait for the user.'
       : '',
     'Never put private details from this conversation into search queries.',
     'Say when sources disagree or you found nothing reliable.',
@@ -567,10 +567,12 @@ export interface StreamChatOptions {
   /** OpenRouter's hosts for each model call; the reply keeps to the host of the one before. */
   hosts?: ChatHosts;
   /**
-   * What is left of the user's daily cost limit when the reply starts; a
-   * reply that reaches it stops after the model call that did.
+   * The user's daily cost limit: the reply reports its cost after each
+   * model call (`report` says whether the user reached the limit, replies
+   * running in parallel included); one that reaches it stops after the
+   * model call that did. `end` once it is stored.
    */
-  budget?: { left: number; exceeded: () => void } | null;
+  costs?: { report: (dollars: number) => boolean; stop: () => void; end: () => void } | null;
   /** Whose memories the model may change; null when an admin switched the memory off. */
   memory?: { userId: string } | null;
   /** The progress list for tasks with several steps; off when an admin switched it off. */
@@ -675,8 +677,8 @@ export async function streamChat(options: StreamChatOptions): Promise<Response> 
   // The tool writes its questions into the reply. The writer exists as soon
   // as the stream below is created, before the model can call the tool.
   let writer: UIMessageStreamWriter<ChatMessage> | undefined;
-  // Shared by both tools in research mode: search hits and page links
-  // become free to load.
+  // Shared by both tools in research mode: search hits become free to load,
+  // a few per host and reply.
   const known = search && research ? KnownUrls.fromMessages(messages) : null;
   const fileIds = attachedFileIds(messages);
   const longDocuments = fileIds.length > 0 && (await options.files.rows(fileIds)).some(isLongDocument);
@@ -901,12 +903,12 @@ export async function streamChat(options: StreamChatOptions): Promise<Response> 
               // Cost and context after every model call: a long reply with
               // tools shows them as it goes, and one that breaks off keeps them.
               const usage = withHelpers(usageMetadata(running, lastStep, pricing, calls), [...(helpers?.usage ?? []), ...compactCalls]);
-              if (options.budget && usage.cost !== undefined && usage.cost >= options.budget.left) {
+              if (options.costs && usage.cost !== undefined && options.costs.report(usage.cost)) {
                 streamWriter.write({
                   type: 'data-notice',
                   data: { level: 'warning', text: 'The daily cost limit is reached; the reply stops here.', code: 'cost_limit' },
                 });
-                options.budget.exceeded();
+                options.costs.stop();
               }
               return { ...baseMetadata, usage, ...timings() };
             }
@@ -930,13 +932,18 @@ export async function streamChat(options: StreamChatOptions): Promise<Response> 
         }
         const metadata: MessageMetadata = { ...baseMetadata, ...responseMessage.metadata };
         // The title of a new chat is usually done by now; a late one is left out.
-        const title = options.title ? await Promise.race([options.title, new Promise<null>((resolve) => setTimeout(resolve, TITLE_WAIT_MS, null))]) : null;
+        // A failed title must not keep the reply from being stored.
+        const title = options.title
+          ? await Promise.race([options.title.catch(() => null), new Promise<null>((resolve) => setTimeout(resolve, TITLE_WAIT_MS, null))])
+          : null;
         if (title && metadata.usage) {
           metadata.usage = withHelpers(metadata.usage, [{ ...callUsage(title.usage, pricing, [], title.billed, options.hostRates), model: modelId, purpose: 'title' }]);
         }
         await saveMessage(db, conversationId, { ...responseMessage, metadata });
         await updateConversation(db, conversationId, {});
       } finally {
+        // Stored, its cost counts in `costDay`; or lost, and then not at all.
+        options.costs?.end();
         options.onSaved?.();
       }
     },

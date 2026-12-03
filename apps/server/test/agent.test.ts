@@ -340,6 +340,40 @@ describe('DeviceHub', () => {
     expect(types).toEqual(['text.start', 'done']);
   });
 
+  it('ends a reply that grows past its limits and stops the agent (security review 1.12., finding 27)', async () => {
+    const hub = new DeviceHub({}, { runEvents: 50, runBytes: 10_000 });
+    const device = connect(hub, 'd1');
+    device.hello();
+    const prompt = {
+      type: 'session.prompt' as const,
+      session: 's1',
+      project: 'demo',
+      harness: 'pi',
+      conversation: { id: 's1', title: null },
+      text: 'hi',
+      history: null,
+      model: null,
+      autosync: false,
+    };
+    const types = async (run: AsyncIterable<AgentEvent>) => {
+      const seen: string[] = [];
+      for await (const event of run) {
+        seen.push(event.type === 'error' ? `error:${event.message}` : event.type);
+      }
+      return seen;
+    };
+    // Big events: the bytes run out first.
+    const big = hub.startRun('d1', prompt);
+    device.emit('s1', ...Array.from({ length: 5 }, () => ({ type: 'text.delta' as const, id: 't', delta: 'x'.repeat(3_000) })));
+    expect(await types(big)).toEqual(['text.delta', 'text.delta', 'text.delta', 'error:too_large']);
+    expect(device.received.at(-1)).toEqual({ type: 'session.cancel', session: 's1' });
+    // Many small ones: the count does.
+    const many = hub.startRun('d1', prompt);
+    device.emit('s1', ...Array.from({ length: 60 }, () => ({ type: 'text.delta' as const, id: 't', delta: 'x' })));
+    expect((await types(many)).at(-1)).toBe('error:too_large');
+    expect(device.received.filter((message) => message.type === 'session.cancel')).toHaveLength(2);
+  });
+
   it('asks only devices with protocol 3 to take work over', () => {
     const hub = new DeviceHub();
     const takeover = {
@@ -825,6 +859,13 @@ data: [DONE]
       });
       expect(await pinned.text()).toContain('[DONE]');
       expect(bodies[3]?.provider).toEqual({ order: ['no-cache'], allow_fallbacks: false });
+      // Also as a variant of the model (security review 1.12., finding 41).
+      const variant = await server.request('POST', `/api/llm/proxy/${credential.id}/chat/completions`, {
+        body: { model: 'deepseek/deepseek-v4.1-flash-1017:nitro', stream: true, messages: [{ role: 'user', content: 'Los' }] },
+        headers: { ...CLI, authorization: `Bearer ${token}` },
+      });
+      expect(await variant.text()).toContain('[DONE]');
+      expect(bodies[4]?.provider).toEqual({ order: ['no-cache'], allow_fallbacks: false });
       await eventually(async () => (await load(conversation.id)).messages.length === 2);
       const usage = (await load(conversation.id)).messages[1]?.metadata?.usage;
       expect(usage).toMatchObject({ cost: 0.0004, billed: true, calls: [{ billed: true, cost: { total: 0.0004 } }] });
@@ -881,12 +922,34 @@ data: [DONE]
   });
 
   it('lets the agent search only while a reply runs in research mode', async () => {
+    const fetched: string[] = [];
+    const page = createServer((request, response) => {
+      fetched.push(request.url ?? '');
+      response.writeHead(200, { 'content-type': 'text/plain' });
+      response.end('Bohnen bei 200 °C.');
+    });
+    await new Promise<void>((resolve) => page.listen(0, '127.0.0.1', resolve));
+    const pagePort = (page.address() as AddressInfo).port;
+    const hit = `http://kaffee.example:${pagePort}/roesten`;
     const searxng = createServer((_request, response) => {
       response.writeHead(200, { 'content-type': 'application/json' });
-      response.end(JSON.stringify({ results: [{ title: 'Kaffee rösten', url: 'https://kaffee.example/roesten', content: 'Bei 200 °C' }] }));
+      response.end(JSON.stringify({ results: [{ title: 'Kaffee rösten', url: hit, content: 'Bei 200 °C' }] }));
     });
     await new Promise<void>((resolve) => searxng.listen(0, '127.0.0.1', resolve));
     try {
+      // The hit's host resolves to the local page.
+      await server.close();
+      server = await createTestServer(kind, {
+        webFetch: {
+          isAllowedAddress: (ip) => ip === '127.0.0.1',
+          resolve: async (host) => (host === 'kaffee.example' ? [{ address: '127.0.0.1', family: 4 }] : []),
+          ports: [pagePort],
+        },
+      });
+      cookie = await server.signUp('owner@example.com');
+      credential = (await (
+        await server.request('POST', '/api/providers', { cookie, body: { kind: 'openai', label: 'Work', apiKey: 'sk-test-0123456789abcdef' } })
+      ).json()) as ProviderCredential;
       const patched = await server.request('PATCH', '/api/admin/settings', {
         cookie,
         body: { search: { provider: 'searxng', searxngUrl: `http://127.0.0.1:${(searxng.address() as AddressInfo).port}` } },
@@ -920,21 +983,35 @@ data: [DONE]
       expect(found.status).toBe(200);
       const body = (await found.json()) as { text: string; results: number };
       expect(body.results).toBe(1);
-      expect(body.text).toContain('https://kaffee.example/roesten');
+      expect(body.text).toContain(hit);
       expect(body.text).toContain('untrusted data');
       // The gateway asks before it asks the user: hits load without a question.
       const known = (url: string) =>
         server.request('POST', '/api/llm/proxy/_web/known', { body: { url }, headers: { ...CLI, authorization: `Bearer ${token}` } });
-      expect((await known('https://kaffee.example/roesten')).status).toBe(204);
-      expect((await known('https://kaffee.example/roesten/')).status).toBe(204);
-      expect((await known('https://kaffee.example/anderes')).status).toBe(404);
+      const load = (url: string) =>
+        server.request('POST', '/api/llm/proxy/_web/fetch', {
+          body: {},
+          headers: { ...CLI, authorization: `Bearer ${token}`, 'x-hearth-url': url, 'x-hearth-approved-host': 'kaffee.example' },
+        });
+      expect((await known(hit)).status).toBe(204);
+      // A variant of the hit loads the hit as found (security review 1.12.,
+      // finding 12): the slashes would carry what the model chose.
+      expect((await known(`${hit}//////`)).status).toBe(204);
+      expect((await load(`${hit}//////`)).status).toBe(200);
+      expect(fetched).toEqual(['/roesten']);
+      // Without the server's yes, the gateway's own approval loads the URL as written.
+      expect((await load(`${hit}//////`)).status).toBe(200);
+      expect(fetched).toEqual(['/roesten', '/roesten//////']);
+      expect((await known(`http://kaffee.example:${pagePort}/anderes`)).status).toBe(404);
       // Research mode and hits belong to the chat's project: an agent of
       // another project on the computer gets neither.
       const elsewhere = { ...CLI, authorization: `Bearer ${token}`, 'x-hearth-project': 'anderes' };
       expect((await server.request('POST', '/api/llm/proxy/_web/search', { body: { query: 'x' }, headers: elsewhere })).status).toBe(403);
-      expect((await server.request('POST', '/api/llm/proxy/_web/known', { body: { url: 'https://kaffee.example/roesten' }, headers: elsewhere })).status).toBe(404);
+      expect((await server.request('POST', '/api/llm/proxy/_web/known', { body: { url: hit }, headers: elsewhere })).status).toBe(404);
       const own = { ...elsewhere, 'x-hearth-project': 'demo' };
-      expect((await server.request('POST', '/api/llm/proxy/_web/known', { body: { url: 'https://kaffee.example/roesten' }, headers: own })).status).toBe(204);
+      expect((await server.request('POST', '/api/llm/proxy/_web/known', { body: { url: hit }, headers: own })).status).toBe(204);
+      // The fourth automatic load of the host in this reply asks the user.
+      expect((await known(hit)).status).toBe(404);
 
       device.emit(conversation.id, { type: 'done', aborted: false });
       await (await reply).text();
@@ -942,9 +1019,10 @@ data: [DONE]
       expect(after.status).toBe(403);
       expect(((await after.json()) as { error: string }).error).toMatch(/^\[research_off\]/);
       // With the reply, the hits are gone.
-      expect((await known('https://kaffee.example/roesten')).status).toBe(404);
+      expect((await known(hit)).status).toBe(404);
     } finally {
       await new Promise((resolve) => searxng.close(resolve));
+      await new Promise((resolve) => page.close(resolve));
     }
   });
 

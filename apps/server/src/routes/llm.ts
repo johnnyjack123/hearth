@@ -18,11 +18,12 @@ import { DEFAULT_WEB_FETCH_CONFIG, pageRequestSchema } from '../webfetch/tool.ts
 import { DEFAULT_SEARCH_ENDPOINTS, WebSearchError } from '../websearch/providers.ts';
 import { runSearch, searchModelText } from '../websearch/tool.ts';
 import { memoryText } from '../memory/tool.ts';
-import { clientBetas, providerSideTool } from '../llm-tools.ts';
+import { clientBetas, parseRequestBody, providerSideTool, RequestBodyError } from '../llm-tools.ts';
 import { cacheKey, cheapestProvider, meterBill, pinnedProvider } from '../openrouter.ts';
 import { blockedHosts } from '../services/host-access.ts';
 import { pinnedHost } from '../services/hosts.ts';
-import { costGuard } from '../services/costs.ts';
+import { addCost, costGuard } from '../services/costs.ts';
+import type { Helpers } from '../helpers/openrouter.ts';
 import { addMemory, removeMemory } from '../services/memories.ts';
 import { assertEndpointAllowed } from './providers.ts';
 
@@ -152,6 +153,30 @@ export function llmRoutes(deps: AppDeps) {
   const webFetchConfig = { ...DEFAULT_WEB_FETCH_CONFIG, ...deps.webFetch };
   const searchEndpoints = { ...DEFAULT_SEARCH_ENDPOINTS, ...deps.webSearch };
 
+  /**
+   * Why a tool of agents that calls helper models (Jev, embeddings) must not
+   * run: the owner reached the daily cost limit. Null if it may.
+   */
+  async function overLimit(owner: string): Promise<string | null> {
+    try {
+      await costGuard(db).assert(owner);
+      return null;
+    } catch (error) {
+      if (error instanceof HttpError && error.code === 'cost_limit') {
+        return '[cost_limit] The daily cost limit of the hearth account is reached. Answer without this tool.';
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Counts what the helper models of a tool of agents cost: no reply
+   * stores them (security review 1.12., finding 29).
+   */
+  async function bookHelpers(owner: string, helpers: Helpers | null): Promise<void> {
+    await addCost(db, owner, helpers?.usage.reduce((sum, call) => sum + (call.cost?.total ?? 0), 0) ?? 0);
+  }
+
   return new Hono<DeviceEnv>()
     .use(requireDevice(db))
     .get('/providers', async (c) => {
@@ -191,14 +216,23 @@ export function llmRoutes(deps: AppDeps) {
         return c.json({ error: 'Loading web pages is switched off in the settings of the hearth web app.' }, 403);
       }
       const request = pageRequestSchema.strict().parse(await c.req.json());
-      const helpers = await loadHelpers(db, secretBox, c.get('owner').id, null, deps.helpers);
+      const owner = c.get('owner').id;
+      const limit = await overLimit(owner);
+      if (limit) {
+        return c.json({ error: limit }, 429);
+      }
+      const helpers = await loadHelpers(db, secretBox, owner, null, deps.helpers);
+      // A research hit the server let through loads as its search found it.
+      const target = deps.hub.researchHit(c.get('device').id, projectOf(c), url) ?? url;
       try {
-        return c.json(await agentFetch(url, approvedHost, request, { config: webFetchConfig, helpers, signal: c.req.raw.signal }));
+        return c.json(await agentFetch(target, approvedHost, request, { config: webFetchConfig, helpers, signal: c.req.raw.signal }));
       } catch (error) {
         if (error instanceof WebFetchError) {
           return c.json({ error: error.message }, 422);
         }
         throw error;
+      } finally {
+        await bookHelpers(owner, helpers);
       }
     })
     // `web_search` of agents, only while a reply of the device runs in
@@ -217,7 +251,12 @@ export function llmRoutes(deps: AppDeps) {
       if (!backend) {
         return c.json({ error: '[not_configured] No search provider is set up on the hearth server.' }, 403);
       }
-      const helpers = await loadHelpers(db, secretBox, c.get('owner').id, null, deps.helpers);
+      const owner = c.get('owner').id;
+      const limit = await overLimit(owner);
+      if (limit) {
+        return c.json({ error: limit }, 429);
+      }
+      const helpers = await loadHelpers(db, secretBox, owner, null, deps.helpers);
       try {
         const output = await runSearch(backend, input, { helpers, question }, c.req.raw.signal);
         // Reading the hits needs no question to the user (`_web/known`).
@@ -232,6 +271,8 @@ export function llmRoutes(deps: AppDeps) {
           return c.json({ error: error.message }, 422);
         }
         throw error;
+      } finally {
+        await bookHelpers(owner, helpers);
       }
     })
     // Asked by the gateway itself (agents cannot reach this path) before it
@@ -277,6 +318,10 @@ export function llmRoutes(deps: AppDeps) {
       // Only the chats of the agent's own project (security review M6).
       const sessions = deps.hub.runningSessions(c.get('device').id, projectOf(c));
       const rows = await fileStore(db, deps.config.dataDir).ofConversations(owner, sessions);
+      const limit = await overLimit(owner);
+      if (limit) {
+        return c.json({ error: limit }, 429);
+      }
       const helpers = await loadHelpers(db, secretBox, owner, null, deps.helpers);
       try {
         return c.json(await readDocument(rows, request, { helpers, vectors: documentVectors(db), signal: c.req.raw.signal }));
@@ -285,6 +330,8 @@ export function llmRoutes(deps: AppDeps) {
           return c.json({ error: error.message }, 404);
         }
         throw error;
+      } finally {
+        await bookHelpers(owner, helpers);
       }
     })
     .all('/proxy/:credentialId/*', async (c) => {
@@ -332,10 +379,23 @@ export function llmRoutes(deps: AppDeps) {
       const target = `${proxyRoot(row.kind, row.baseUrl)}/${path}${new URL(c.req.url).search}`;
       const device = c.get('device').id;
       // Every call is read before it goes out: tools the provider runs itself
-      // would reach the network around the project's rules (see `llm-tools.ts`).
-      const text = hasBody ? await c.req.text() : null;
-      const request = text === null ? null : parseJson(text);
-      const serverTool = providerSideTool(protocol, request);
+      // and content it loads from an address would reach the network around
+      // the project's rules (see `llm-tools.ts`). What goes out is the
+      // checked object written anew, so no parser at the provider can read
+      // the body differently (duplicate keys, `NaN`).
+      let request: Record<string, unknown> | null = null;
+      if (hasBody) {
+        try {
+          request = parseRequestBody(await c.req.text());
+        } catch (error) {
+          if (error instanceof RequestBodyError) {
+            return c.json({ error: { type: 'invalid_request', message: error.message } }, 400);
+          }
+          throw error;
+        }
+      }
+      const text = request === null ? null : JSON.stringify(request);
+      const serverTool = request === null ? null : providerSideTool(protocol, request);
       if (serverTool) {
         return c.json(
           {
@@ -348,7 +408,10 @@ export function llmRoutes(deps: AppDeps) {
         );
       }
       // Chat requests to OpenRouter go to the pinned host or the cheapest first.
-      const routed = text !== null && row.kind === 'openrouter' && path === 'chat/completions' ? await route(text, request, device, owner.id, row.id) : null;
+      const routed =
+        text !== null && request !== null && row.kind === 'openrouter' && path === 'chat/completions'
+          ? await route(text, request, device, owner.id, row.id)
+          : null;
       const body = routed?.body ?? text;
 
       let upstream: Response;
@@ -376,18 +439,40 @@ export function llmRoutes(deps: AppDeps) {
         }
       });
       // What the provider billed (OpenRouter says it in every answer) waits
-      // for the agent's report of the call; see `agentCallCost`.
+      // for the agent's report of the call; see `agentCallCost`. Until an
+      // agent reports it, the call counts against the daily limit on its
+      // own: `hearth run` and an agent calling the model itself report
+      // nothing (security review 1.12., finding 29). Answers without a bill
+      // are priced from the catalog.
       const type = upstream.headers.get('content-type') ?? '';
       const stream = type.includes('text/event-stream');
+      const guard = costGuard(db);
+      const modelId = typeof request?.model === 'string' ? request.model : null;
       const metered =
         upstream.ok && upstream.body && protocol === 'openai' && (stream || type.includes('application/json'))
-          ? meterBill(upstream.body, stream, (bill) => {
-              deps.hub.bills.record(device, bill);
-              // The conversation's next call goes back to the host that has it cached.
-              if (routed?.conversation && bill.cost.host) {
-                deps.openRouter?.stick(routed.conversation.model, routed.conversation.key, bill.cost.host);
-              }
-            })
+          ? meterBill(
+              upstream.body,
+              stream,
+              (bill) => {
+                deps.hub.bills.record(device, bill);
+                guard.direct(owner.id, device, bill.promptTokens, bill.completionTokens, bill.cost.total);
+                // The conversation's next call goes back to the host that has it cached.
+                if (routed?.conversation && bill.cost.host) {
+                  deps.openRouter?.stick(routed.conversation.model, routed.conversation.key, bill.cost.host);
+                }
+              },
+              (tokens) => {
+                void (async () => {
+                  const pricing = modelId ? await deps.pricing.lookup(row.kind, row.baseUrl, modelId) : null;
+                  if (pricing?.input !== undefined && pricing.output !== undefined) {
+                    const dollars = (tokens.promptTokens * pricing.input + tokens.completionTokens * pricing.output) / 1_000_000;
+                    guard.direct(owner.id, device, tokens.promptTokens, tokens.completionTokens, dollars);
+                  }
+                })().catch((error: unknown) => {
+                  console.warn('[llm] pricing a call failed:', error instanceof Error ? error.message : error);
+                });
+              },
+            )
           : upstream.body;
       return new Response(metered, { status: upstream.status, headers: responseHeaders });
     });
@@ -400,15 +485,11 @@ export function llmRoutes(deps: AppDeps) {
    */
   async function route(
     text: string,
-    request: unknown,
+    fields: Record<string, unknown>,
     device: string,
     owner: string,
     credentialId: string,
   ): Promise<{ body: string; conversation?: { model: string; key: string } }> {
-    if (!request || typeof request !== 'object' || Array.isArray(request)) {
-      return { body: text };
-    }
-    const fields = request as Record<string, unknown>;
     if (typeof fields.model !== 'string') {
       return { body: text };
     }
@@ -427,15 +508,6 @@ export function llmRoutes(deps: AppDeps) {
     const order = (await deps.openRouter?.order(fields.model, { noFourBit: features.openRouterNoFourBit, exclude }, key)) ?? null;
     const provider = cheapestProvider(fields.provider, order);
     return { body: JSON.stringify({ ...fields, ...changes, ...(provider ? { provider } : {}) }), conversation };
-  }
-}
-
-/** The body as JSON, or null if it is none (the provider answers that). */
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
   }
 }
 

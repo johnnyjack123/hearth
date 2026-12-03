@@ -6,8 +6,10 @@ import { clearOfflineData } from '@/lib/offline.ts';
 import { disposeAllChats } from '../chat/chat-store.ts';
 
 /**
- * Signs out, drops all cached data and running chats of the account, and
- * returns to the login page.
+ * Drops all cached data and running chats of the account, signs out and
+ * returns to the login page. The data goes first: a sign-out the server
+ * does not answer (no connection) must not leave it for the next person
+ * (security review 1.12., finding 52).
  *
  * @returns A function that performs the sign-out.
  */
@@ -15,13 +17,16 @@ export function useSignOut(): () => Promise<void> {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   return async () => {
-    await authClient.signOut();
     disposeAllChats();
     // Unsent text and the chats kept for offline reading stay out of the
     // next person's reach.
     clearDrafts();
     await clearOfflineData();
     queryClient.clear();
-    await navigate({ to: '/login' });
+    try {
+      await authClient.signOut();
+    } finally {
+      await navigate({ to: '/login' });
+    }
   };
 }

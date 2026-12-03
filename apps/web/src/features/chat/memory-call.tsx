@@ -9,6 +9,7 @@ import { Spinner } from '@/components/ui/spinner.tsx';
 import { api, errorMessage } from '@/lib/api.ts';
 import { useT } from '@/lib/preferences.tsx';
 import { queryKeys, useMemories } from '@/lib/queries.ts';
+import { revealedString } from './hidden-text.ts';
 
 /** What a call of `remember` or `forget` shows, from a chat model or an agent. */
 export interface MemoryCallView {
@@ -102,13 +103,13 @@ export function MemoryCall({ tool, text, ref, suggested, running, error }: Memor
   if (error !== null) {
     label = t(forget ? 'memory.call.forgetFailed' : 'memory.call.rememberFailed');
   } else if (forget) {
-    label = t('memory.call.forgot', { text: text ?? '…' });
+    label = t('memory.call.forgot', { text: text === null ? '…' : revealedString(text) });
   } else if (gone) {
-    label = t('memory.call.discarded', { text: text ?? '…' });
+    label = t('memory.call.discarded', { text: text === null ? '…' : revealedString(text) });
   } else if (pending || (suggested && !memory)) {
-    label = t('memory.call.suggested', { text: text ?? '…' });
+    label = t('memory.call.suggested', { text: text === null ? '…' : revealedString(text) });
   } else {
-    label = t('memory.call.remembered', { text: text ?? '…' });
+    label = t('memory.call.remembered', { text: text === null ? '…' : revealedString(text) });
   }
   return (
     <div className="flex min-w-0 flex-col gap-1 text-sm">

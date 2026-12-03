@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { MAX_MEMORIES, MAX_MEMORY_CHARS, type Memory, type MemorySource, memoryRef } from '@hearth/shared';
+import { MAX_MEMORIES, MAX_MEMORY_CHARS, MAX_MEMORY_SUGGESTIONS, type Memory, type MemorySource, memoryRef } from '@hearth/shared';
 import type { Kysely, Selectable } from 'kysely';
 import { v7 as uuidv7 } from 'uuid';
 import type { DB, MemoryTable } from '../db/schema.ts';
@@ -60,7 +60,9 @@ function checkedText(text: string): string {
  * @param userId - Whose.
  * @param input - Its text, who stores it and the chat it came from.
  * @returns The memory.
- * @throws {HttpError} 409 `memory_full` at {@link MAX_MEMORIES}, 422 as {@link checkedText}.
+ * @throws {HttpError} 409 `memory_full` at {@link MAX_MEMORIES} entries of the
+ *   user and confirmed ones, or {@link MAX_MEMORY_SUGGESTIONS} waiting
+ *   suggestions of models; 422 as {@link checkedText}.
  */
 export async function addMemory(
   db: Kysely<DB>,
@@ -74,7 +76,17 @@ export async function addMemory(
     // The user typing a suggestion's text confirms it.
     return same.pending && input.source === 'user' ? confirmMemory(db, userId, same.id) : same;
   }
-  if (existing.length >= MAX_MEMORIES) {
+  // Suggestions count apart: models filling the room would keep the user
+  // from adding anything (security review 1.12., finding 43).
+  const suggestion = input.source !== 'user';
+  if (suggestion && existing.filter((memory) => memory.pending).length >= MAX_MEMORY_SUGGESTIONS) {
+    throw new HttpError(
+      409,
+      'memory_full',
+      `At most ${MAX_MEMORY_SUGGESTIONS} suggestions wait for the user; they confirm or delete them in the web app under Settings, Memory first`,
+    );
+  }
+  if (!suggestion && existing.filter((memory) => !memory.pending).length >= MAX_MEMORIES) {
     throw new HttpError(409, 'memory_full', `The memory holds at most ${MAX_MEMORIES} entries`);
   }
   const now = Date.now();
@@ -99,9 +111,14 @@ export async function addMemory(
  * @param userId - Whose.
  * @param id - Memory id.
  * @returns The memory.
- * @throws {HttpError} 404 if there is none.
+ * @throws {HttpError} 404 if there is none, 409 `memory_full` when the
+ *   confirmed ones are full.
  */
 export async function confirmMemory(db: Kysely<DB>, userId: string, id: string): Promise<Memory> {
+  const confirmed = (await listMemories(db, userId)).filter((memory) => !memory.pending && memory.id !== id);
+  if (confirmed.length >= MAX_MEMORIES) {
+    throw new HttpError(409, 'memory_full', `The memory holds at most ${MAX_MEMORIES} entries`);
+  }
   const result = await db.updateTable('memory').set({ pending: 0, updatedAt: Date.now() }).where('id', '=', id).where('userId', '=', userId).executeTakeFirst();
   if (Number(result.numUpdatedRows) === 0) {
     throw notFound('Memory');
@@ -135,26 +152,28 @@ export async function updateMemory(db: Kysely<DB>, userId: string, id: string, t
 }
 
 /**
- * Removes a memory. Models only remove what models stored: a page or file
- * that hijacked one must not wipe what the user wrote down.
+ * Removes a memory. Models only remove suggestions: a page or file that
+ * hijacked one must not wipe what the user wrote down or confirmed
+ * (security review 1.12., finding 43).
  *
  * @param db - Open database.
  * @param userId - Whose.
  * @param id - Memory id, or the short id models see ({@link memoryRef}).
  * @param by - Who removes it.
  * @returns The removed memory, or null if there was none.
- * @throws {HttpError} 403 `memory_protected` for a model and a memory of the user.
+ * @throws {HttpError} 403 `memory_protected` for a model and a memory of
+ *   the user or a confirmed one.
  */
 export async function removeMemory(db: Kysely<DB>, userId: string, id: string, by: MemorySource = 'user'): Promise<Memory | null> {
   const found = (await listMemories(db, userId)).find((memory) => memory.id === id || memoryRef(memory.id) === id.trim().toLowerCase());
   if (!found) {
     return null;
   }
-  if (by !== 'user' && found.source === 'user') {
+  if (by !== 'user' && !found.pending) {
     throw new HttpError(
       403,
       'memory_protected',
-      'The user wrote this memory; only they can remove it, in the web app under Settings, Memory. Tell them so.',
+      'The user wrote or confirmed this memory; only they can remove it, in the web app under Settings, Memory. Tell them so.',
     );
   }
   await db.deleteFrom('memory').where('id', '=', found.id).where('userId', '=', userId).execute();

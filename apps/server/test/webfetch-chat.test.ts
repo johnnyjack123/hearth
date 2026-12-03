@@ -328,6 +328,20 @@ describe('web fetch in ordinary chats', () => {
     expect(fetches).toBe(2);
   });
 
+  it('asks for other pages of a host the user named (security review 1.12., finding 32)', async () => {
+    const conversationId = await newConversation();
+    // The user names the page, the model wants another one of the same host.
+    const named = target;
+    target = `${named}/../pixel?m=secret`;
+    const reader = new ChunkReader(await chat(conversationId, `Was steht auf ${named}?`));
+    const question = await reader.until(pendingApproval);
+    expect(question.data).toMatchObject({ url: `http://site.test:${port}/pixel?m=secret` });
+    expect(fetches).toBe(0);
+    await answer(conversationId, (question.data as { id: number }).id, 'deny');
+    await reader.rest();
+    expect(fetches).toBe(0);
+  });
+
   it('asks again when a known host redirects to another one', async () => {
     const conversationId = await newConversation();
     target = `http://site.test:${port}/elsewhere`;

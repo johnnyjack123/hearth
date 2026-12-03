@@ -1,6 +1,8 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import type { ConversationDetail, ConversationSummary, CostStatus, ProviderCredential } from '@hearth/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { costGuard } from '../src/services/costs.ts';
+import { addCost, CostGuard, costGuard, MAX_PARALLEL_REPLIES, setOwnLimit, spentOn } from '../src/services/costs.ts';
 import type { ChatMessage } from '../src/services/conversations.ts';
 import { createScriptedLlm, createTestServer, DIALECTS, eventually, readChunks, type Step, type TestServer } from './helpers.ts';
 
@@ -100,5 +102,100 @@ describe.each(DIALECTS)('daily cost limit on %s', (kind) => {
     expect((await server.request('GET', `/api/llm/proxy/${credential.id}/models`, { headers: device })).status).not.toBe(429);
     costGuard(server.database.db).end('c1');
     expect((await costs()).spent).toBe(0);
+  });
+
+  it('lets parallel messages through only as far as the limit goes (security review 1.12., finding 30)', async () => {
+    script = [{ text: 'Hallo.' }];
+    // One reply with its title costs 2 calls; the limit allows one and a half.
+    await server.request('PUT', '/api/costs/limit', { cookie, body: { daily: 3 * CALL } });
+    const chats = await Promise.all(Array.from({ length: 30 }, () => newChat()));
+    const responses = await Promise.all(chats.map((id) => chat(id, 'Hallo')));
+    const statuses = responses.map((response) => response.status);
+    await Promise.all(responses.map((response) => response.text()));
+    expect(statuses.filter((status) => status === 200).length).toBeLessThanOrEqual(2);
+    expect(statuses.filter((status) => status === 429).length).toBeGreaterThanOrEqual(28);
+  });
+
+  it('counts model calls of devices through the pass-through that no reply reports (security review 1.12., finding 29)', async () => {
+    const upstream = createServer((request, response) => {
+      request.resume();
+      request.on('end', () => {
+        response.writeHead(200, { 'content-type': 'application/json' });
+        // OpenRouter says what it billed.
+        response.end(JSON.stringify({ choices: [], usage: { prompt_tokens: 5, completion_tokens: 7, cost: 0.004 } }));
+      });
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    try {
+      const port = (upstream.address() as AddressInfo).port;
+      const billed = (await (
+        await server.request('POST', '/api/providers', { cookie, body: { kind: 'openai-compatible', label: 'Billed', baseUrl: `http://127.0.0.1:${port}/or` } })
+      ).json()) as ProviderCredential;
+      const pairing = (await (await server.request('POST', '/api/pairing', { body: { name: 'PC' }, headers: { origin: '' } })).json()) as {
+        userCode: string;
+        deviceCode: string;
+      };
+      await server.request('POST', `/api/devices/pairing/${pairing.userCode}`, { cookie, body: { approve: true } });
+      const { token } = (await (
+        await server.request('POST', '/api/pairing/token', { body: { deviceCode: pairing.deviceCode }, headers: { origin: '' } })
+      ).json()) as { token: string };
+      const device = { origin: '', authorization: `Bearer ${token}` };
+      const call = async (id: string) =>
+        (await server.request('POST', `/api/llm/proxy/${id}/chat/completions`, { headers: device, body: { model: 'm', messages: [] } })).text();
+
+      await call(billed.id);
+      await eventually(async () => Math.abs((await costs()).spent - 0.004) < 1e-9);
+      // At the limit, the next call is refused.
+      await server.request('PUT', '/api/costs/limit', { cookie, body: { daily: 0.004 } });
+      expect((await server.request('POST', `/api/llm/proxy/${billed.id}/chat/completions`, { headers: device, body: { model: 'm', messages: [] } })).status).toBe(429);
+    } finally {
+      await new Promise((resolve) => upstream.close(resolve));
+    }
+  });
+});
+
+describe('cost guard', () => {
+  it('holds a share of the limit for each running reply and allows six at most', async () => {
+    const server = await createTestServer('sqlite');
+    try {
+      await server.signUp('owner@example.com');
+      const userId = (await server.database.db.selectFrom('user').select('id').executeTakeFirstOrThrow()).id;
+      let now = Date.now();
+      const guard = new CostGuard(server.database.db, () => now);
+      // Without a limit only the number counts.
+      for (let index = 0; index < MAX_PARALLEL_REPLIES; index += 1) {
+        await guard.begin(`c${index}`, userId);
+      }
+      await expect(guard.begin('c9', userId)).rejects.toThrow(/at the same time/);
+      for (let index = 0; index < MAX_PARALLEL_REPLIES; index += 1) {
+        guard.end(`c${index}`);
+      }
+
+      await setOwnLimit(server.database.db, userId, 1);
+      // Nothing known about the cost of a reply: each holds half.
+      await guard.begin('a', userId);
+      await guard.begin('b', userId);
+      await expect(guard.begin('c', userId)).rejects.toThrow(/limit/);
+      // A reply reports its cost as it goes; the user reaches the limit with all of them.
+      expect(guard.report('a', userId, 0.3)).toBe(false);
+      expect(guard.report('b', userId, 0.7)).toBe(true);
+      // Stored, as `saveMessage` does.
+      await addCost(server.database.db, userId, 0.3);
+      guard.end('a');
+      guard.end('b', false);
+
+      // A call through the pass-through counts until a reply reports it ...
+      guard.direct(userId, 'd1', 5, 7, 0.05);
+      expect((await guard.status(userId)).spent).toBeCloseTo(0.35, 9);
+      guard.claim('d1', 5, 7);
+      expect((await guard.status(userId)).spent).toBeCloseTo(0.3, 9);
+      // ... or, after a while, on its own.
+      guard.direct(userId, 'd1', 1, 2, 0.05);
+      now += 3 * 60_000;
+      expect((await guard.status(userId)).spent).toBeCloseTo(0.35, 9);
+      expect(await spentOn(server.database.db, userId, new Date(now))).toBeCloseTo(0.35, 9);
+    } finally {
+      await server.close();
+    }
   });
 });

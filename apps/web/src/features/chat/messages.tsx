@@ -548,7 +548,7 @@ function TypingIndicator() {
   );
 }
 
-const RUN_FAILURES = new Set(['device_replaced', 'device_lost', 'device_protocol', 'chat_unlinked', 'agent_ended']);
+const RUN_FAILURES = new Set(['device_replaced', 'device_lost', 'device_protocol', 'chat_unlinked', 'agent_ended', 'too_large']);
 
 /**
  * The text of a failed reply: codes of the server become sentences, an API

@@ -285,14 +285,17 @@ export function conversationRoutes(deps: AppDeps) {
     const provider = catalogProvider(chat.kind, chat.baseUrl);
     const entry = await deps.pricing.entry(chat.kind, chat.baseUrl, modelId);
     const rates = await hostRatesFor(chat, modelId);
-    return (call) =>
-      agentCallCost(
+    return (call) => {
+      // The reply counts the call now; the pass-through counted it till here.
+      costGuard(db).claim(deviceId, call.input, call.output);
+      return agentCallCost(
         call,
         provider,
         entry && provider && provider !== 'free' ? pricesAt(provider, entry, new Date()) : entry,
         hub.bills.take(deviceId, call.input, call.output),
         rates,
       );
+    };
   }
 
   /** The list prices of OpenRouter's hosts for a model, loaded now so billed calls find them. */
@@ -537,230 +540,253 @@ export function conversationRoutes(deps: AppDeps) {
         throw notFound('Credential');
       }
       await assertEndpointAllowed(db, user, row.kind, row.baseUrl);
-      // Before anything is stored: at the limit the message is refused.
-      const costs = await costGuard(db).assert(user.id);
-      const credential = resolveCredential(secretBox, row);
-      const parsed = await parseUserMessage(body.message);
-      // The sender's own uploads only; name and type as the server stored them.
-      const attached = new Map(
-        (await files.attach(user.id, conversation.id, parsed.parts.flatMap((part) => (part.type === 'file' ? [chatFileId(part.url) ?? ''] : [])))).map(
-          (file) => [file.id, file],
-        ),
-      );
-      const userMessage: ChatMessage = {
-        ...parsed,
-        parts: parsed.parts.map((part) => {
-          const file = part.type === 'file' ? attached.get(chatFileId(part.url) ?? '') : undefined;
-          return file ? { type: 'file', url: chatFileUrl(file.id), mediaType: file.mediaType, filename: file.name } : part;
-        }),
-      };
-      const { link } = conversation;
-      // The direct mode: the chat model is the agent, the device runs its
-      // tools. Everything else of an ordinary chat applies.
-      const hostLink = link?.harness === HOST_HARNESS ? link : null;
-      const agentLink = hostLink ? null : link;
-      if (link) {
-        // Checked before anything is stored, so an offline device leaves no
-        // unanswered message behind.
-        assertOnline(link.deviceId);
-        if (agentLink && attached.size > 0) {
-          hub.assertFiles(link.deviceId);
+      // Before anything is stored: at the limit the message is refused. The
+      // reply holds a share of the limit from now on, so replies started at
+      // the same time cannot each spend what is left (security review
+      // 1.12., finding 30).
+      const guard = costGuard(db);
+      await guard.begin(conversation.id, user.id);
+      const chatReply = async () => {
+        const credential = resolveCredential(secretBox, row);
+        const parsed = await parseUserMessage(body.message);
+        // The sender's own uploads only; name and type as the server stored them.
+        const attached = new Map(
+          (await files.attach(user.id, conversation.id, parsed.parts.flatMap((part) => (part.type === 'file' ? [chatFileId(part.url) ?? ''] : [])))).map(
+            (file) => [file.id, file],
+          ),
+        );
+        const userMessage: ChatMessage = {
+          ...parsed,
+          parts: parsed.parts.map((part) => {
+            const file = part.type === 'file' ? attached.get(chatFileId(part.url) ?? '') : undefined;
+            return file ? { type: 'file', url: chatFileUrl(file.id), mediaType: file.mediaType, filename: file.name } : part;
+          }),
+        };
+        const { link } = conversation;
+        // The direct mode: the chat model is the agent, the device runs its
+        // tools. Everything else of an ordinary chat applies.
+        const hostLink = link?.harness === HOST_HARNESS ? link : null;
+        const agentLink = hostLink ? null : link;
+        if (link) {
+          // Checked before anything is stored, so an offline device leaves no
+          // unanswered message behind.
+          assertOnline(link.deviceId);
+          if (agentLink && attached.size > 0) {
+            hub.assertFiles(link.deviceId);
+          }
         }
-      }
-      const hostInfo = hostLink ? hub.status(hostLink.deviceId).projects.find((project) => project.name === hostLink.project)?.host : undefined;
-      if (hostLink && !hostInfo) {
-        throw new HttpError(409, 'device_offline', 'The device does not offer this project in the direct mode');
-      }
-      // Jev rates the commands of the direct mode where the device lets Jev
-      // check its work (the same switch as for takeovers).
-      const hostJev = hostLink ? (await findDevice(db, user.id, hostLink.deviceId))?.jevReview !== 0 : false;
+        const hostInfo = hostLink ? hub.status(hostLink.deviceId).projects.find((project) => project.name === hostLink.project)?.host : undefined;
+        if (hostLink && !hostInfo) {
+          throw new HttpError(409, 'device_offline', 'The device does not offer this project in the direct mode');
+        }
+        // Jev rates the commands of the direct mode where the device lets Jev
+        // check its work (the same switch as for takeovers).
+        const hostJev = hostLink ? (await findDevice(db, user.id, hostLink.deviceId))?.jevReview !== 0 : false;
 
-      // A known message id means "regenerate" or "edit": the old branch is replaced.
-      await discardFrom(db, conversation.id, userMessage.id);
-      const previous = await loadMessages(db, conversation.id);
-      // Research mode needs a search provider; agents search through the
-      // server as well (`/api/llm/proxy/_web/search`).
-      const search = await loadSearchBackend(db, secretBox, searchEndpoints);
-      const research = search !== null && body.research === true;
-      const date = localDate(new Date());
-      const settings = await getServerSettings(db);
-      const features = await chatFeatures(db, user.id);
-      // The memories go along whenever they changed since the chat's last
-      // message; the hash is stored, so the prompt stays the same otherwise.
-      const memory = features.memory ? memoryContext(await listMemories(db, user.id)) : null;
-      const lastMemoryHash = previous.findLast((message) => message.role === 'user' && message.metadata?.memoryHash !== undefined)?.metadata
-        ?.memoryHash;
-      const memoryUpdate = memory ? memoryNote(lastMemoryHash, memory) : null;
-      const verbosity = body.verbosity ?? DEFAULT_VERBOSITY;
-      const tone = body.tone ?? DEFAULT_TONE;
-      // Linked chats talk to an agent with its own prompt and get no other notes.
-      const note = agentLink
-        ? null
-        : [chatNote(previous, { date, research: search ? research : null, verbosity, tone }), memoryUpdate].filter(Boolean).join('\n') || null;
-      // Decided once and stored, so later requests condense at the same place.
-      const condensed = !agentLink && shouldCondense(previous, settings.condense);
-      const stored: ChatMessage = {
-        ...userMessage,
-        metadata: {
-          createdAt: Date.now(),
-          ...(agentLink ? {} : { date }),
-          ...(research ? { research } : {}),
-          ...(body.effort ? { effort: body.effort } : {}),
-          ...(verbosity !== DEFAULT_VERBOSITY ? { verbosity } : {}),
-          ...(tone !== DEFAULT_TONE ? { tone } : {}),
-          ...(note ? { note } : {}),
-          ...(memory ? { memoryHash: memory.hash } : {}),
-          ...(condensed ? { condensed } : {}),
-        },
-      };
-      await saveMessage(db, conversation.id, stored);
-      await updateConversation(db, conversation.id, { credentialId: row.id, modelId: body.modelId });
+        // A known message id means "regenerate" or "edit": the old branch is replaced.
+        await discardFrom(db, conversation.id, userMessage.id);
+        const previous = await loadMessages(db, conversation.id);
+        // Research mode needs a search provider; agents search through the
+        // server as well (`/api/llm/proxy/_web/search`).
+        const search = await loadSearchBackend(db, secretBox, searchEndpoints);
+        const research = search !== null && body.research === true;
+        const date = localDate(new Date());
+        const settings = await getServerSettings(db);
+        const features = await chatFeatures(db, user.id);
+        // The memories go along whenever they changed since the chat's last
+        // message; the hash is stored, so the prompt stays the same otherwise.
+        const memory = features.memory ? memoryContext(await listMemories(db, user.id)) : null;
+        const lastMemoryHash = previous.findLast((message) => message.role === 'user' && message.metadata?.memoryHash !== undefined)?.metadata
+          ?.memoryHash;
+        const memoryUpdate = memory ? memoryNote(lastMemoryHash, memory) : null;
+        const verbosity = body.verbosity ?? DEFAULT_VERBOSITY;
+        const tone = body.tone ?? DEFAULT_TONE;
+        // Linked chats talk to an agent with its own prompt and get no other notes.
+        const note = agentLink
+          ? null
+          : [chatNote(previous, { date, research: search ? research : null, verbosity, tone }), memoryUpdate].filter(Boolean).join('\n') || null;
+        // Decided once and stored, so later requests condense at the same place.
+        const condensed = !agentLink && shouldCondense(previous, settings.condense);
+        const stored: ChatMessage = {
+          ...userMessage,
+          metadata: {
+            createdAt: Date.now(),
+            ...(agentLink ? {} : { date }),
+            ...(research ? { research } : {}),
+            ...(body.effort ? { effort: body.effort } : {}),
+            ...(verbosity !== DEFAULT_VERBOSITY ? { verbosity } : {}),
+            ...(tone !== DEFAULT_TONE ? { tone } : {}),
+            ...(note ? { note } : {}),
+            ...(memory ? { memoryHash: memory.hash } : {}),
+            ...(condensed ? { condensed } : {}),
+          },
+        };
+        await saveMessage(db, conversation.id, stored);
+        await updateConversation(db, conversation.id, { credentialId: row.id, modelId: body.modelId });
 
-      const model = llm.createModel(credential, body.modelId);
-      const text = userMessage.parts.map((part) => (part.type === 'text' ? part.text : '')).join('\n');
-      const fileNames = [...attached.values()].map((file) => file.name);
-      // Only the stop route ends the reply: a closed or reloaded page is a
-      // disconnect, and the page picks the reply up again (`GET …/stream`).
-      const stop = new AbortController();
-      const source = clientSource(c);
-      // The other pages hear of the reply once `GET …/stream` has it.
-      const follow = (stream: ReadableStream<string>) => {
-        streams.add(conversation.id, stream, () => stop.abort());
-        events.chat(user.id, conversation.id, 'started', source);
-      };
-      const onSaved = () => events.chat(user.id, conversation.id, 'saved', source);
-      // Its cost joins the first reply of an ordinary chat.
-      // A message with only files gets its title from their names.
-      const title = conversation.title ? null : assignTitle(db, conversation.id, model, text.trim() || fileNames.join(', '));
-      void title?.then(() => events.list(user.id));
+        const model = llm.createModel(credential, body.modelId);
+        const text = userMessage.parts.map((part) => (part.type === 'text' ? part.text : '')).join('\n');
+        const fileNames = [...attached.values()].map((file) => file.name);
+        // Only the stop route ends the reply: a closed or reloaded page is a
+        // disconnect, and the page picks the reply up again (`GET …/stream`).
+        const stop = new AbortController();
+        const source = clientSource(c);
+        // The other pages hear of the reply once `GET …/stream` has it.
+        const follow = (stream: ReadableStream<string>) => {
+          streams.add(conversation.id, stream, () => stop.abort());
+          events.chat(user.id, conversation.id, 'started', source);
+        };
+        const onSaved = () => events.chat(user.id, conversation.id, 'saved', source);
+        // Its cost joins the first reply of an ordinary chat.
+        // A message with only files gets its title from their names.
+        const title = conversation.title ? null : assignTitle(db, conversation.id, model, text.trim() || fileNames.join(', '));
+        // A failed title must not end the process as an unhandled
+        // rejection (security review 1.12., hint 59); the reply waits for
+        // it and goes on without.
+        void title?.then(
+          () => events.list(user.id),
+          (error: unknown) => console.warn('[chat] title failed:', error instanceof Error ? error.message : error),
+        );
 
-      if (agentLink) {
-        const link = agentLink;
-        // Also tells the device about a model pi's own catalog lacks.
+        if (agentLink) {
+          const link = agentLink;
+          // Also tells the device about a model pi's own catalog lacks.
+          const pricing = await deps.pricing.lookup(row.kind, row.baseUrl, body.modelId);
+          const info = agentModelInfo(pricing);
+          const run = hub.startRun(link.deviceId, {
+            type: 'session.prompt',
+            session: conversation.id,
+            project: link.project,
+            harness: link.harness,
+            conversation: { id: conversation.id, title: conversation.title },
+            // The agent learns about research mode and changed memories with
+            // the message; the server lets its searches through only while
+            // this reply runs.
+            text: [research ? AGENT_RESEARCH_NOTE : null, agentVerbosityNote(previous, verbosity), agentToneNote(previous, tone), memoryUpdate, text]
+              .filter(Boolean)
+              .join('\n\n'),
+            // pi's levels are the chat's. pi keeps a level for the whole
+            // session, so the chat's "default" has to be named, too.
+            thinking: body.effort ?? AGENT_DEFAULT_THINKING,
+            // An agent whose session starts anew (lost with the VM) reads the
+            // history instead, with the memories in front.
+            history: withMemory(transcript(previous), memoryUpdate ? null : memory),
+            model: { credentialId: row.id, modelId: body.modelId, ...(Object.keys(info).length > 0 ? { info } : {}) },
+            autosync: link.autosync,
+            // The device fetches them and puts them where the agent can read them.
+            ...(attached.size > 0 ? { files: [...attached.values()].map(describeFile) } : {}),
+          }, research ? { question: text } : undefined);
+          return streamAgent({
+            db,
+            conversationId: conversation.id,
+            link,
+            messages: [...previous, stored],
+            run,
+            selection: { credentialId: row.id, modelId: body.modelId },
+            abortSignal: stop.signal,
+            consumeSseStream: follow,
+            onSaved,
+            assess: body.assess ? await agentAssessor(user.id, row, stop.signal) : null,
+            price: await agentPricer(link.deviceId, row, body.modelId),
+            costs: {
+              report: (dollars) => guard.report(conversation.id, user.id, dollars),
+              end: () => guard.end(conversation.id),
+            },
+          });
+        }
+
         const pricing = await deps.pricing.lookup(row.kind, row.baseUrl, body.modelId);
-        const info = agentModelInfo(pricing);
-        const run = hub.startRun(link.deviceId, {
-          type: 'session.prompt',
-          session: conversation.id,
-          project: link.project,
-          harness: link.harness,
-          conversation: { id: conversation.id, title: conversation.title },
-          // The agent learns about research mode and changed memories with
-          // the message; the server lets its searches through only while
-          // this reply runs.
-          text: [research ? AGENT_RESEARCH_NOTE : null, agentVerbosityNote(previous, verbosity), agentToneNote(previous, tone), memoryUpdate, text]
-            .filter(Boolean)
-            .join('\n\n'),
-          // pi's levels are the chat's. pi keeps a level for the whole
-          // session, so the chat's "default" has to be named, too.
-          thinking: body.effort ?? AGENT_DEFAULT_THINKING,
-          // An agent whose session starts anew (lost with the VM) reads the
-          // history instead, with the memories in front.
-          history: withMemory(transcript(previous), memoryUpdate ? null : memory),
-          model: { credentialId: row.id, modelId: body.modelId, ...(Object.keys(info).length > 0 ? { info } : {}) },
-          autosync: link.autosync,
-          // The device fetches them and puts them where the agent can read them.
-          ...(attached.size > 0 ? { files: [...attached.values()].map(describeFile) } : {}),
-        }, research ? { question: text } : undefined);
-        return streamAgent({
+        // The window the last reply reported, else the catalog's.
+        const contextWindow =
+          previous.findLast((message) => message.metadata?.usage?.contextWindow)?.metadata?.usage?.contextWindow ?? pricing?.contextWindow;
+        // Decided now and stored with the reply, so later requests start the same way.
+        const compact = shouldCompact(previous, stored, settings.compact, contextWindow);
+        // OpenRouter: the host the user pinned the model to, else the cheapest
+        // hosts with the chat's own host first (its cache).
+        const openRouter = row.kind === 'openrouter';
+        const pinned = openRouter ? await pinnedHost(db, user.id, body.modelId) : null;
+        const routing = openRouter && features.openRouterCheapest ? deps.openRouter : undefined;
+        // Hosts the account rules out would only take places in the order.
+        const exclude = routing ? await blockedHosts(db, user.id, row.id, body.modelId) : undefined;
+        const hosts: ChatHosts | undefined =
+          pinned !== null
+            ? { provider: async () => pinnedProvider(undefined, pinned), stick: () => undefined }
+            : routing && {
+                provider: async () =>
+                  cheapestProvider(
+                    undefined,
+                    await routing.order(
+                      body.modelId,
+                      { noFourBit: features.openRouterNoFourBit, exclude },
+                      conversation.id,
+                    ),
+                  ),
+                stick: (host) => routing.stick(body.modelId, conversation.id, host),
+              };
+        return streamChat({
           db,
           conversationId: conversation.id,
-          link,
           messages: [...previous, stored],
-          run,
-          selection: { credentialId: row.id, modelId: body.modelId },
+          model,
+          modelId: body.modelId,
+          credentialId: row.id,
+          pricing,
           abortSignal: stop.signal,
           consumeSseStream: follow,
           onSaved,
-          assess: body.assess ? await agentAssessor(user.id, row, stop.signal) : null,
-          price: await agentPricer(link.deviceId, row, body.modelId),
+          webFetch: features.webFetch ? { approvals: fetchApprovals, config: webFetchConfig, open: features.webFetchOpen } : null,
+          search,
+          research,
+          calculator: features.calculator ? calculator : null,
+          helpers: await loadHelpers(db, secretBox, user.id, row, deps.helpers),
+          title,
+          assess: body.assess === true,
+          effort: withOpenRouter(effortOptions(row.kind, row.baseUrl, body.effort), {
+            provider: await hosts?.provider(),
+            ...(openRouter ? { cacheKey: cacheKey(conversation.id) } : {}),
+          }),
+          hosts,
+          compaction: compact ? { keepRecentTokens: settings.compact.keepRecentTokens } : null,
+          hostRates: await hostRatesFor(row, body.modelId),
           costs: {
-            report: (dollars) => costGuard(db).report(conversation.id, user.id, dollars),
-            end: () => costGuard(db).end(conversation.id),
+            report: (dollars) => guard.report(conversation.id, user.id, dollars),
+            stop: () => stop.abort(),
+            end: () => guard.end(conversation.id),
           },
+          files,
+          memory: features.memory ? { userId: user.id } : null,
+          progress: features.progress,
+          host:
+            hostLink && hostInfo
+              ? {
+                  project: hostLink.project,
+                  info: hostInfo,
+                  assess: hostJev,
+                  call: (request, onApproval) =>
+                    hub.hostCall(
+                      hostLink.deviceId,
+                      {
+                        session: conversation.id,
+                        project: hostLink.project,
+                        conversation: { id: conversation.id, title: conversation.title },
+                        call: request.call,
+                        tool: request.tool,
+                        input: request.input,
+                        ...(request.assessment ? { assessment: { danger: request.assessment.danger, model: request.assessment.model } } : {}),
+                      },
+                      { signal: request.signal, onApproval },
+                    ),
+                }
+              : null,
         });
+      };
+      try {
+        return await chatReply();
+      } catch (error) {
+        // Never started: it holds nothing of the limit any more.
+        guard.end(conversation.id, false);
+        throw error;
       }
-
-      const pricing = await deps.pricing.lookup(row.kind, row.baseUrl, body.modelId);
-      // The window the last reply reported, else the catalog's.
-      const contextWindow =
-        previous.findLast((message) => message.metadata?.usage?.contextWindow)?.metadata?.usage?.contextWindow ?? pricing?.contextWindow;
-      // Decided now and stored with the reply, so later requests start the same way.
-      const compact = shouldCompact(previous, stored, settings.compact, contextWindow);
-      // OpenRouter: the host the user pinned the model to, else the cheapest
-      // hosts with the chat's own host first (its cache).
-      const openRouter = row.kind === 'openrouter';
-      const pinned = openRouter ? await pinnedHost(db, user.id, body.modelId) : null;
-      const routing = openRouter && features.openRouterCheapest ? deps.openRouter : undefined;
-      // Hosts the account rules out would only take places in the order.
-      const exclude = routing ? await blockedHosts(db, user.id, row.id, body.modelId) : undefined;
-      const hosts: ChatHosts | undefined =
-        pinned !== null
-          ? { provider: async () => pinnedProvider(undefined, pinned), stick: () => undefined }
-          : routing && {
-              provider: async () =>
-                cheapestProvider(
-                  undefined,
-                  await routing.order(
-                    body.modelId,
-                    { noFourBit: features.openRouterNoFourBit, exclude },
-                    conversation.id,
-                  ),
-                ),
-              stick: (host) => routing.stick(body.modelId, conversation.id, host),
-            };
-      return streamChat({
-        db,
-        conversationId: conversation.id,
-        messages: [...previous, stored],
-        model,
-        modelId: body.modelId,
-        credentialId: row.id,
-        pricing,
-        abortSignal: stop.signal,
-        consumeSseStream: follow,
-        onSaved,
-        webFetch: features.webFetch ? { approvals: fetchApprovals, config: webFetchConfig, open: features.webFetchOpen } : null,
-        search,
-        research,
-        calculator: features.calculator ? calculator : null,
-        helpers: await loadHelpers(db, secretBox, user.id, row, deps.helpers),
-        title,
-        assess: body.assess === true,
-        effort: withOpenRouter(effortOptions(row.kind, row.baseUrl, body.effort), {
-          provider: await hosts?.provider(),
-          ...(openRouter ? { cacheKey: cacheKey(conversation.id) } : {}),
-        }),
-        hosts,
-        compaction: compact ? { keepRecentTokens: settings.compact.keepRecentTokens } : null,
-        hostRates: await hostRatesFor(row, body.modelId),
-        budget: costs.limit === null ? null : { left: costs.limit - costs.spent, exceeded: () => stop.abort() },
-        files,
-        memory: features.memory ? { userId: user.id } : null,
-        progress: features.progress,
-        host:
-          hostLink && hostInfo
-            ? {
-                project: hostLink.project,
-                info: hostInfo,
-                assess: hostJev,
-                call: (request, onApproval) =>
-                  hub.hostCall(
-                    hostLink.deviceId,
-                    {
-                      session: conversation.id,
-                      project: hostLink.project,
-                      conversation: { id: conversation.id, title: conversation.title },
-                      call: request.call,
-                      tool: request.tool,
-                      input: request.input,
-                      ...(request.assessment ? { assessment: { danger: request.assessment.danger, model: request.assessment.model } } : {}),
-                    },
-                    { signal: request.signal, onApproval },
-                  ),
-              }
-            : null,
-      });
     })
     // The chat's answer to a question of the direct mode; the device takes
     // it only where the project allows answers from the chat.

@@ -11,6 +11,7 @@ import { Input } from '@/components/ui/input.tsx';
 import { ApiError, api, errorMessage } from '@/lib/api.ts';
 import { usePreferences, useT } from '@/lib/preferences.tsx';
 import { queryKeys } from '@/lib/queries.ts';
+import { revealedString } from '../chat/hidden-text.ts';
 import { Page } from '../shell/page.tsx';
 
 /**
@@ -137,7 +138,7 @@ function Decision({ info, code }: { info: PairingInfo; code: string }) {
         <Laptop className="size-6" aria-hidden="true" />
       </div>
       <div className="flex min-w-0 flex-col gap-1">
-        <span className="text-sm font-medium text-foreground">{t('pairing.request', { name: info.name })}</span>
+        <span className="text-sm font-medium text-foreground">{t('pairing.request', { name: revealedString(info.name) })}</span>
         <span className="font-mono text-2xl font-semibold tracking-widest text-foreground">{info.userCode}</span>
       </div>
     </div>

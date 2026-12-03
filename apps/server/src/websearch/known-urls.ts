@@ -1,8 +1,8 @@
 /**
  * URLs that research mode loads without asking: they came from a search
- * provider or from a page the model read, not from the model. A URL the
- * model writes itself could carry parts of the chat to whoever runs the
- * host; one it found was written by a third party who never saw the chat.
+ * provider, not from the model. A URL the model writes itself could carry
+ * parts of the chat to whoever runs the host; one it found was written by a
+ * third party who never saw the chat.
  *
  * That only holds for the URL as found. Variants that carry nothing count as
  * found too, because models tidy URLs up: http or https, with or without
@@ -10,16 +10,19 @@
  * exactly as found otherwise, raw and in order: a model choosing which of a
  * page's parameters to keep (or how to spell them) could spell out the chat
  * a bit at a time (security review H3, 3.11.).
+ *
+ * What loads is the URL as found, never the model's variant: the choice of
+ * variant (how many slashes) would carry bits too. Links on loaded pages do
+ * not count, and a host loads at most {@link MAX_LOADS_PER_HOST} times per
+ * reply without asking: a page of the attacker could list a link for every
+ * letter of the chat, and the model would spell it out by which it loads
+ * (security review 1.12., finding 12).
  */
-import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from '@hearth/shared';
+import { WEB_SEARCH_TOOL } from '@hearth/shared';
 import type { ChatMessage } from '../services/conversations.ts';
 
-// Links as turndown writes them, including one level of parentheses in the
-// URL (`…/wiki/Kaffee_(Begriffsklärung)`).
-const MARKDOWN_LINK = /\]\((https?:\/\/(?:[^\s()<>]|\([^\s()<>]*\))+)\)/giu;
-const BARE_URL = /\bhttps?:\/\/[^\s<>"'`()[\]{}]+/giu;
-/** Links taken from one text, so a page of millions of links stays cheap. */
-const MAX_LINKS_PER_TEXT = 2_000;
+/** Loads per host and reply that need no question; one set holds one reply. */
+export const MAX_LOADS_PER_HOST = 3;
 
 function parse(raw: string | URL): URL | null {
   try {
@@ -30,11 +33,20 @@ function parse(raw: string | URL): URL | null {
   }
 }
 
+/** The host without `www.` and trailing dot: what counts as the same site. */
+function siteOf(url: URL): string {
+  return url.hostname.toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
+}
+
+/** The host compared as the gateway does: without case and trailing dot. */
+function exactHost(url: URL): string {
+  return url.hostname.toLowerCase().replace(/\.$/, '');
+}
+
 /** Host, port and path, without scheme, `www.` and trailing slash. */
 function pageKey(url: URL): string {
-  const host = url.hostname.toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
   const port = url.port && url.port !== (url.protocol === 'https:' ? '443' : '80') ? `:${url.port}` : '';
-  return `${host}${port}${url.pathname.replace(/\/+$/, '')}`;
+  return `${siteOf(url)}${port}${url.pathname.replace(/\/+$/, '')}`;
 }
 
 /**
@@ -65,9 +77,11 @@ function sameQuery(found: string[], wanted: string[]): boolean {
 export class KnownUrls {
   /** Per page key: the URLs found for it, with their query parameters. */
   readonly #pages = new Map<string, { href: string; parameters: string[] }[]>();
+  /** Per site: how often it loaded without asking. */
+  readonly #loads = new Map<string, number>();
 
   /**
-   * Remembers a URL from a search result or a page.
+   * Remembers a URL from a search result.
    *
    * @param raw - The URL.
    */
@@ -86,32 +100,39 @@ export class KnownUrls {
   }
 
   /**
-   * Remembers the links in a text the model received: Markdown links and
-   * bare URLs.
+   * The found URL a requested one stands for.
    *
-   * @param text - Page text.
+   * @param url - URL the model wants to load.
+   * @returns The URL as found, if the requested one is it or a variant of
+   *   it that carries nothing; null otherwise.
    */
-  addLinks(text: string): void {
-    let count = 0;
-    for (const pattern of [MARKDOWN_LINK, BARE_URL]) {
-      for (const match of text.matchAll(pattern)) {
-        if (count >= MAX_LINKS_PER_TEXT) {
-          return;
-        }
-        count += 1;
-        // A bare URL at the end of a sentence takes its full stop along.
-        this.add((match[1] ?? match[0]).replace(/[.,;:!?]+$/, ''));
-      }
-    }
+  match(url: URL): string | null {
+    return this.#matches(url)[0]?.href ?? null;
   }
 
   /**
+   * The found URL to load without asking, counted against the site's
+   * {@link MAX_LOADS_PER_HOST} loads of this reply.
+   *
    * @param url - URL the model wants to load.
-   * @returns True if it is a found URL or a variant of one that carries nothing.
+   * @param options - `sameHost` for agents: the gateway checked the host as
+   *   the model wrote it, so only a hit on exactly that host may load.
+   * @returns The URL as found, or null if the user has to be asked.
    */
-  has(url: URL): boolean {
+  claim(url: URL, options: { sameHost?: boolean } = {}): string | null {
+    const found = this.#matches(url).find((entry) => !options.sameHost || exactHost(new URL(entry.href)) === exactHost(url));
+    const site = siteOf(url);
+    const loads = this.#loads.get(site) ?? 0;
+    if (!found || loads >= MAX_LOADS_PER_HOST) {
+      return null;
+    }
+    this.#loads.set(site, loads + 1);
+    return found.href;
+  }
+
+  #matches(url: URL): { href: string; parameters: string[] }[] {
     const wanted = parameters(url);
-    return (this.#pages.get(pageKey(url)) ?? []).some((entry) => sameQuery(entry.parameters, wanted));
+    return (this.#pages.get(pageKey(url)) ?? []).filter((entry) => sameQuery(entry.parameters, wanted));
   }
 
   /**
@@ -149,7 +170,7 @@ export class KnownUrls {
   }
 
   /**
-   * The URLs of a conversation's earlier searches and fetched pages.
+   * The URLs of a conversation's earlier searches.
    *
    * @param messages - Stored messages; tool parts only come from the server.
    * @returns The set.
@@ -171,9 +192,6 @@ export class KnownUrls {
               known.add(result.url);
             }
           }
-        }
-        if (part.type === `tool-${WEB_FETCH_TOOL}` && typeof output?.text === 'string') {
-          known.addLinks(output.text);
         }
       }
     }

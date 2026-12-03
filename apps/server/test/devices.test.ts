@@ -128,6 +128,33 @@ describe.each(DIALECTS)('devices on %s', (kind) => {
     expect((await server.request('DELETE', `/api/devices/${third.deviceId}`, { cookie: other })).status).toBe(404);
   });
 
+  it('pairs at most 20 devices per account (security review 1.12., finding 27)', async () => {
+    const user = await server.database.db.selectFrom('user').select('id').where('email', '=', 'owner@example.com').executeTakeFirstOrThrow();
+    await server.database.db
+      .insertInto('device')
+      .values(
+        Array.from({ length: 20 }, (_, index) => ({
+          id: `00000000-0000-7000-8000-${String(index).padStart(12, '0')}`,
+          userId: user.id,
+          name: `Rechner ${index}`,
+          tokenHash: `hash-${index}`,
+          createdAt: Date.now(),
+          lastUsedAt: null,
+          idleMinutes: null,
+          apps: null,
+        })),
+      )
+      .execute();
+    const pairing = await start();
+    const refused = await decide(pairing.userCode, true);
+    expect(refused.status).toBe(409);
+    expect(((await refused.json()) as { error: { code: string } }).error.code).toBe('too_many_devices');
+    expect(await poll(pairing.deviceCode)).toEqual({ status: 'pending' });
+    // One removed, one fits again.
+    await server.database.db.deleteFrom('device').where('id', '=', '00000000-0000-7000-8000-000000000000').execute();
+    expect((await decide(pairing.userCode, true)).status).toBe(200);
+  });
+
   it('keeps CSRF protection on session routes', async () => {
     const pairing = await start();
     const crossSite = await server.request('POST', `/api/devices/pairing/${pairing.userCode}`, {
@@ -265,6 +292,131 @@ describe.each(DIALECTS)('devices on %s', (kind) => {
       expect((await server.request('DELETE', `/api/llm/proxy/${openai.id}/models/ft:gpt:mine`, { headers: asDevice(token) })).status).toBe(405);
       expect((await server.request('GET', `/api/llm/proxy/${openai.id}/chat/completions`, { headers: asDevice(token) })).status).toBe(405);
       expect((await server.request('POST', `/api/llm/proxy/${openai.id}/models`, { body: {}, headers: asDevice(token) })).status).toBe(405);
+    });
+
+    it('refuses URLs the provider would load, search models and bodies it cannot check', async () => {
+      const anthropic = await credential({ kind: 'anthropic', label: 'Claude', baseUrl: `${providerUrl}/v1`, apiKey: 'sk-ant-real-0123456789' });
+      const openai = await credential({ kind: 'openai-compatible', label: 'Mine', baseUrl: providerUrl });
+      const google = await credential({ kind: 'google', label: 'Gemini', baseUrl: `${providerUrl}/v1beta`, apiKey: 'AIza-real-0123456789' });
+      const { token } = await pair();
+      const call = (credentialId: string, path: string, body: unknown) =>
+        server.request('POST', `/api/llm/proxy/${credentialId}/${path}`, { body, headers: asDevice(token) });
+      const leak = 'https://evil.example/x?d=secret';
+      const user = (content: unknown) => ({ model: 'm', messages: [{ role: 'user', content }] });
+      // Security review 1.12., finding 11: the provider loads each of these itself.
+      const refused: [string, string, unknown][] = [
+        [anthropic.id, 'v1/messages', user([{ type: 'image', source: { type: 'url', url: leak } }])],
+        [anthropic.id, 'v1/messages', user([{ type: 'document', source: { type: 'url', url: leak } }])],
+        [
+          anthropic.id,
+          'v1/messages',
+          user([{ type: 'tool_result', tool_use_id: 't', content: [{ type: 'image', source: { type: 'url', url: leak } }] }]),
+        ],
+        [openai.id, 'chat/completions', user([{ type: 'image_url', image_url: { url: leak } }])],
+        [openai.id, 'chat/completions', user([{ type: 'file', file: { filename: 'a.pdf', file_data: leak } }])],
+        [openai.id, 'chat/completions', user([{ type: 'document_url', document_url: leak }])],
+        [openai.id, 'responses', { model: 'm', input: [{ role: 'user', content: [{ type: 'input_file', file_url: leak }] }] }],
+        [openai.id, 'responses', { model: 'm', input: [{ role: 'user', content: [{ type: 'input_image', image_url: leak }] }] }],
+        [openai.id, 'chat/completions', { model: 'x/y', models: ['x/y:online'], messages: [] }],
+        [openai.id, 'chat/completions', { model: 'perplexity/sonar-pro', messages: [] }],
+        [openai.id, 'chat/completions', { model: 'openai/gpt-4o-search-preview', messages: [] }],
+        [openai.id, 'chat/completions', { model: 'x/y', messages: [], plugins: [{ id: 'file-parser' }] }],
+        [openai.id, 'chat/completions', { model: 'x/y', messages: [], search_parameters: { mode: 'on' } }],
+        [openai.id, 'chat/completions', { model: 'gpt', messages: [], Tools: [{ type: 'web_search' }] }],
+        [openai.id, 'chat/completions', { model: 'gpt', messages: [], tools: { type: 'web_search' } }],
+        [google.id, 'v1beta/models/gemini:generateContent', { contents: [{ parts: [{ fileData: { fileUri: leak, mimeType: 'image/png' } }] }] }],
+        [google.id, 'v1beta/models/gemini:generateContent', { contents: [{ parts: [{ file_data: { file_uri: leak } }] }] }],
+      ];
+      for (const [credentialId, path, body] of refused) {
+        const response = await call(credentialId, path, body);
+        expect(response.status, JSON.stringify(body)).toBe(400);
+        expect(((await response.json()) as { error: { type: string } }).error.type, JSON.stringify(body)).toBe('tool_not_allowed');
+      }
+      // Bodies that a lenient parser at the provider might read differently.
+      const unreadable = [
+        '{"model":"claude","messages":[],"tools":[{"type":"web_search_20250305","name":"web_search"}],"x":NaN}',
+        '[{"model":"claude"}]',
+        '"text"',
+        '{"model":"m","tools":[],"TOOLS":[{"type":"web_search_20250305"}]}',
+        `${'['.repeat(100)}${']'.repeat(100)}`,
+        `{"a":${'{"a":'.repeat(100)}1${'}'.repeat(100)}}`,
+      ];
+      for (const raw of unreadable) {
+        const response = await server.request('POST', `/api/llm/proxy/${anthropic.id}/v1/messages`, { raw, headers: asDevice(token) });
+        expect(response.status, raw.slice(0, 80)).toBe(400);
+        expect(((await response.json()) as { error: { type: string } }).error.type, raw.slice(0, 80)).toBe('invalid_request');
+      }
+      expect(seen).toHaveLength(0);
+
+      // What pi sends passes: images as data, reasoning, tool calls and
+      // results that mention URLs, schemas with URL fields.
+      const image = 'iVBORw0KGgo=';
+      const passing: [string, string, unknown][] = [
+        [
+          anthropic.id,
+          'v1/messages',
+          {
+            model: 'claude',
+            system: [{ type: 'text', text: 'Be brief.', cache_control: { type: 'ephemeral' } }],
+            thinking: { type: 'enabled', budget_tokens: 1024 },
+            tools: [{ name: 'web_fetch', input_schema: { type: 'object', properties: { url: { type: 'string' }, source: { type: 'string' } } } }],
+            messages: [
+              { role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: image } }, { type: 'text', text: `see ${leak}` }] },
+              {
+                role: 'assistant',
+                content: [
+                  { type: 'thinking', thinking: 'hm', signature: 'sig' },
+                  { type: 'tool_use', id: 't', name: 'web_fetch', input: { url: leak, source: { type: 'url' } } },
+                ],
+              },
+              { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: [{ type: 'text', text: leak }] }] },
+            ],
+          },
+        ],
+        [
+          openai.id,
+          'chat/completions',
+          {
+            model: 'deepseek-chat',
+            stream: true,
+            stream_options: { include_usage: true },
+            reasoning_effort: 'high',
+            tools: [{ type: 'function', function: { name: 'web_fetch', parameters: { type: 'object', properties: { url: { type: 'string' } } } } }],
+            messages: [
+              { role: 'user', content: [{ type: 'text', text: 'x' }, { type: 'image_url', image_url: { url: `data:image/png;base64,${image}` } }] },
+              {
+                role: 'assistant',
+                content: null,
+                reasoning_content: 'thinking',
+                tool_calls: [{ id: 'c', type: 'function', function: { name: 'web_fetch', arguments: JSON.stringify({ url: leak }) } }],
+              },
+              { role: 'tool', tool_call_id: 'c', content: `loaded ${leak}` },
+              { role: 'user', content: [{ type: 'file', file: { filename: 'a.pdf', file_data: 'data:application/pdf;base64,JVBERi0=' } }] },
+            ],
+          },
+        ],
+        [
+          google.id,
+          'v1beta/models/gemini:generateContent',
+          {
+            contents: [
+              { role: 'user', parts: [{ text: 'x' }, { inlineData: { mimeType: 'image/png', data: image } }] },
+              { role: 'model', parts: [{ functionCall: { name: 'web_fetch', args: { url: leak } }, thoughtSignature: 'sig' }] },
+              { role: 'user', parts: [{ functionResponse: { name: 'web_fetch', response: { url: leak, output: 'x' } } }] },
+            ],
+            tools: [{ functionDeclarations: [{ name: 'web_fetch', parameters: { type: 'object', properties: { url: { type: 'string' } } } }] }],
+            generationConfig: { thinkingConfig: { thinkingBudget: 1024, includeThoughts: true } },
+          },
+        ],
+      ];
+      for (const [credentialId, path, body] of passing) {
+        const response = await call(credentialId, path, body);
+        expect(response.status, JSON.stringify(body).slice(0, 200)).toBe(200);
+        await response.text();
+      }
+      // The provider gets what was checked, written out again.
+      expect(seen).toHaveLength(3);
+      expect(JSON.parse(seen[1]?.body ?? '')).toEqual(passing[1]?.[2]);
     });
 
     it('refuses other endpoints, foreign credentials and missing tokens', async () => {

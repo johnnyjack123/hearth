@@ -59,7 +59,17 @@ export function startupNotes(config: ServerConfig, users: number): string[] {
   if (config.publicUrl.startsWith('https://') && !config.trustedProxies?.any) {
     notes.push(
       'PUBLIC_URL is https, but TRUSTED_PROXIES is empty: behind a reverse proxy every visitor shares its address, ' +
-        'so sign-in limits count everyone together. Set TRUSTED_PROXIES to the proxy (e.g. its Docker network, 172.16.0.0/12).',
+        'so sign-in limits count everyone together. Set TRUSTED_PROXIES to the address of the proxy (e.g. 172.18.0.2).',
+    );
+  }
+  // Every address in such a range may claim any client address: sign-in
+  // limits and the origin shown for pairings would be its choice (security
+  // review 1.12., finding 38).
+  const wide = config.trustedProxies?.wide ?? [];
+  if (wide.length > 0) {
+    notes.push(
+      `TRUSTED_PROXIES has wide ranges (${wide.join(', ')}): anything there, e.g. every container on the Docker host, ` +
+        'can claim any client address. Give the address of the proxy itself.',
     );
   }
   return notes;

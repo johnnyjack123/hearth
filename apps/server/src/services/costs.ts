@@ -5,8 +5,11 @@
  * every user and the user's own.
  *
  * Counted are the replies of the web chat (chat models, agents, helper
- * calls). `hearth run` in a terminal goes past the chat and is not counted;
- * once the limit is reached, its model calls are refused as well.
+ * calls), and the model calls of devices through the pass-through that no
+ * reply reports (`hearth run`, or an agent calling the model itself): those
+ * count from the provider's answer (security review 1.12., finding 29).
+ * Replies starting at the same time reserve a share of the limit, so many
+ * at once cannot each spend what is left (finding 30).
  */
 import type { CostStatus } from '@hearth/shared';
 import type { Kysely, Transaction } from 'kysely';
@@ -86,6 +89,33 @@ export async function setOwnLimit(db: Kysely<DB>, userId: string, dollars: numbe
     .execute();
 }
 
+/** Replies of one user at the same time; more would only multiply what the limit allows. */
+export const MAX_PARALLEL_REPLIES = 6;
+
+/**
+ * How long a model call through the pass-through waits for the reply that
+ * reports it; after that it counts on its own. pi reports every call
+ * right after it.
+ */
+const DIRECT_CLAIM_MS = 2 * 60_000;
+
+/** A running reply: whose it is, what it cost so far and what it holds of the limit. */
+interface RunningReply {
+  userId: string;
+  dollars: number;
+  /** Held from the start, so replies starting with it see less left. */
+  reserved: number;
+}
+
+/** A model call of a device through the pass-through, not yet reported by a reply. */
+interface DirectCall {
+  deviceId: string;
+  input: number;
+  output: number;
+  dollars: number;
+  at: number;
+}
+
 /** Formats dollars for the English error message; the web app shows its own text. */
 function usd(dollars: number): string {
   return `$${dollars.toFixed(dollars < 1 ? 4 : 2)}`;
@@ -97,13 +127,63 @@ function usd(dollars: number): string {
  * and not only the next message.
  */
 export class CostGuard {
-  /** Running replies by chat: whose they are and what they cost so far. */
-  readonly #running = new Map<string, { userId: string; dollars: number }>();
+  readonly #running = new Map<string, RunningReply>();
+  /** Per user: the cost of the last reply that ended, the guess for the next one. */
+  readonly #lastCost = new Map<string, number>();
+  /** Per user: what stored replies cost today, as last read plus what ended since. */
+  readonly #stored = new Map<string, { day: string; dollars: number }>();
+  /** Per user: calls through the pass-through no reply reported yet. */
+  readonly #direct = new Map<string, DirectCall[]>();
+  /** Per user: the last start of a reply, so starts check one after another. */
+  readonly #starts = new Map<string, Promise<unknown>>();
+  /** Per user: the limit as last read. */
+  readonly #limits = new Map<string, number | null>();
 
   /**
    * @param db - Open database.
+   * @param now - The clock, for tests.
    */
-  constructor(private readonly db: Kysely<DB>) {}
+  constructor(
+    private readonly db: Kysely<DB>,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  /**
+   * Starts a reply: refuses at the limit or with too many replies running,
+   * and holds a share of what is left for it. The share is what the user's
+   * last reply cost, or half the limit before one ended: then two replies
+   * starting at once fill it.
+   *
+   * @param conversationId - The reply's chat.
+   * @param userId - Whose it is.
+   * @returns The status before the reply.
+   * @throws {HttpError} 429 `cost_limit` at the limit, 429
+   *   `too_many_requests` with {@link MAX_PARALLEL_REPLIES} replies running.
+   */
+  begin(conversationId: string, userId: string): Promise<CostStatus> {
+    // One start at a time per user: each sees what the one before held.
+    const previous = this.#starts.get(userId) ?? Promise.resolve();
+    const start = previous.catch(() => undefined).then(async () => {
+      const status = await this.status(userId);
+      const held = this.#replies(userId, conversationId).reduce((sum, reply) => sum + Math.max(0, reply.reserved - reply.dollars), 0);
+      if (status.limit !== null && status.spent + held >= status.limit) {
+        throw new HttpError(429, 'cost_limit', `Daily cost limit of ${usd(status.limit)} reached (${usd(status.spent)} spent on ${status.day})`);
+      }
+      if (this.#replies(userId, conversationId).length >= MAX_PARALLEL_REPLIES) {
+        throw new HttpError(429, 'too_many_requests', `At most ${MAX_PARALLEL_REPLIES} replies at the same time`);
+      }
+      let reserved = 0;
+      if (status.limit !== null) {
+        // At least a sixth: a reply stopped at once must not make the next ones hold nothing.
+        const guess = Math.max(this.#lastCost.get(userId) ?? status.limit / 2, status.limit / MAX_PARALLEL_REPLIES);
+        reserved = Math.min(status.limit - status.spent - held, guess);
+      }
+      this.#running.set(conversationId, { userId, dollars: 0, reserved });
+      return status;
+    });
+    this.#starts.set(userId, start);
+    return start;
+  }
 
   /**
    * Notes what a running reply has cost so far.
@@ -111,38 +191,92 @@ export class CostGuard {
    * @param conversationId - Its chat.
    * @param userId - Whose it is.
    * @param dollars - Its cost so far.
+   * @returns True once the user's spending today reached the limit.
    */
-  report(conversationId: string, userId: string, dollars: number): void {
-    this.#running.set(conversationId, { userId, dollars });
+  report(conversationId: string, userId: string, dollars: number): boolean {
+    const reserved = this.#running.get(conversationId)?.reserved ?? 0;
+    this.#running.set(conversationId, { userId, dollars, reserved });
+    return this.#reached(userId);
   }
 
   /**
    * Forgets a reply once it is stored; its cost is in `costDay` then.
    *
    * @param conversationId - Its chat.
+   * @param finished - False for a reply that never started: it says
+   *   nothing about what the next one costs.
    */
-  end(conversationId: string): void {
+  end(conversationId: string, finished = true): void {
+    const reply = this.#running.get(conversationId);
     this.#running.delete(conversationId);
+    if (!reply || !finished) {
+      return;
+    }
+    // A reply stopped at once costs nothing and would make the next ones
+    // hold nothing; only one that cost something is a guess for them.
+    if (reply.dollars > 0) {
+      this.#lastCost.set(reply.userId, reply.dollars);
+    }
+    const stored = this.#stored.get(reply.userId);
+    if (stored && stored.day === costDay(new Date(this.now()))) {
+      stored.dollars += reply.dollars;
+    }
   }
 
   /**
-   * What a user spent today, running replies included, and the limit.
+   * Counts a model call a device made through the pass-through, until a
+   * reply reports it ({@link claim}); after a while it counts on its own.
+   *
+   * @param userId - The device's owner.
+   * @param deviceId - The device.
+   * @param input - Input tokens of the call, cached ones included.
+   * @param output - Output tokens of the call.
+   * @param dollars - What it cost.
+   */
+  direct(userId: string, deviceId: string, input: number, output: number, dollars: number): void {
+    if (!Number.isFinite(dollars) || dollars <= 0) {
+      return;
+    }
+    const calls = this.#direct.get(userId) ?? [];
+    calls.push({ deviceId, input, output, dollars, at: this.now() });
+    this.#direct.set(userId, calls);
+  }
+
+  /**
+   * Takes a call through the pass-through back when an agent's reply
+   * reports it: the reply counts it then.
+   *
+   * @param deviceId - The device.
+   * @param input - Input tokens of the call, cached ones included.
+   * @param output - Output tokens of the call.
+   */
+  claim(deviceId: string, input: number, output: number): void {
+    for (const calls of this.#direct.values()) {
+      const index = calls.findIndex((call) => call.deviceId === deviceId && call.input === input && call.output === output);
+      if (index >= 0) {
+        calls.splice(index, 1);
+        return;
+      }
+    }
+  }
+
+  /**
+   * What a user spent today, running replies and unreported calls included,
+   * and the limit.
    *
    * @param userId - The user.
    * @param now - The moment.
    * @returns See {@link CostStatus}.
    */
-  async status(userId: string, now = new Date()): Promise<CostStatus> {
+  async status(userId: string, now = new Date(this.now())): Promise<CostStatus> {
+    await this.#settle(userId);
     const [stored, own, settings] = await Promise.all([spentOn(this.db, userId, now), ownLimit(this.db, userId), getServerSettings(this.db)]);
-    let running = 0;
-    for (const reply of this.#running.values()) {
-      if (reply.userId === userId) {
-        running += reply.dollars;
-      }
-    }
+    this.#stored.set(userId, { day: costDay(now), dollars: stored });
     const server = settings.dailyCostLimit;
     const limits = [own, server].filter((limit): limit is number => limit !== null);
-    return { day: costDay(now), spent: stored + running, limit: limits.length > 0 ? Math.min(...limits) : null, own, server };
+    const limit = limits.length > 0 ? Math.min(...limits) : null;
+    this.#limits.set(userId, limit);
+    return { day: costDay(now), spent: stored + this.#unstored(userId), limit, own, server };
   }
 
   /**
@@ -158,6 +292,57 @@ export class CostGuard {
       throw new HttpError(429, 'cost_limit', `Daily cost limit of ${usd(status.limit)} reached (${usd(status.spent)} spent on ${status.day})`);
     }
     return status;
+  }
+
+  /** The user's running replies, without the one starting. */
+  #replies(userId: string, except: string): RunningReply[] {
+    return [...this.#running].filter(([id, reply]) => reply.userId === userId && id !== except).map(([, reply]) => reply);
+  }
+
+  /** Running replies and unreported calls of the pass-through. */
+  #unstored(userId: string): number {
+    let dollars = 0;
+    for (const reply of this.#running.values()) {
+      if (reply.userId === userId) {
+        dollars += reply.dollars;
+      }
+    }
+    for (const call of this.#direct.get(userId) ?? []) {
+      dollars += call.dollars;
+    }
+    return dollars;
+  }
+
+  /** Whether the user reached the limit, from what is known without the database. */
+  #reached(userId: string): boolean {
+    const stored = this.#stored.get(userId);
+    const limit = this.#limits.get(userId);
+    if (!stored || limit === undefined || limit === null || stored.day !== costDay(new Date(this.now()))) {
+      return false;
+    }
+    return stored.dollars + this.#unstored(userId) >= limit;
+  }
+
+  /** Stores calls of the pass-through that no reply reported in time. */
+  async #settle(userId: string): Promise<void> {
+    const calls = this.#direct.get(userId);
+    if (!calls) {
+      return;
+    }
+    const due = calls.filter((call) => this.now() - call.at >= DIRECT_CLAIM_MS);
+    if (due.length === 0) {
+      return;
+    }
+    this.#direct.set(
+      userId,
+      calls.filter((call) => !due.includes(call)),
+    );
+    await addCost(
+      this.db,
+      userId,
+      due.reduce((sum, call) => sum + call.dollars, 0),
+      new Date(this.now()),
+    );
   }
 }
 

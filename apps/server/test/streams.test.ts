@@ -80,4 +80,23 @@ describe('active streams', () => {
     controller.error(new Error('boom'));
     expect(await readAll(resumed)).toBe('x');
   });
+
+  it('stops a reply that grows past the limit and keeps no more of it (security review 1.12., finding 27)', async () => {
+    const streams = new ActiveStreams(10_000);
+    let stopped = 0;
+    const reply = source();
+    streams.add('c1', reply.stream, () => {
+      stopped += 1;
+    });
+    for (let index = 0; index < 5; index += 1) {
+      reply.write('x'.repeat(3_000));
+    }
+    await settle();
+    expect(stopped).toBe(1);
+    const resumed = streams.resume('c1') as ReadableStream<string>;
+    reply.write('y');
+    reply.end();
+    // What came before the limit can still be followed.
+    expect(await readAll(resumed)).toBe('x'.repeat(9_000));
+  });
 });

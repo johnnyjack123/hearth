@@ -16,6 +16,8 @@ import { Badge, Card } from '@/components/ui/display.tsx';
 import { errorMessage } from '@/lib/api.ts';
 import { useT } from '@/lib/preferences.tsx';
 import { cn } from '@/lib/utils.ts';
+import { commandLines, hasHiddenCharacters } from './hidden-text.ts';
+import { RevealedText } from './injection-findings.tsx';
 
 const HOST_PART_TYPES = new Set<string>(HOST_TOOLS.map((name) => `tool-${name}`));
 
@@ -180,15 +182,35 @@ export function HostApprovalCard({
   const request = approval.request;
   const detail = request.kind === 'command' ? request.command : request.path;
   const allowed = approval.decision === 'once' || approval.decision === 'chat';
+  // What the card shows has to be all that runs (security review 1.12.,
+  // finding 13): every line in full and numbered, so blank lines cannot
+  // push a second command out of sight, and invisible characters as code
+  // points. A command or path that has any is approved on the computer.
+  const lines = detail.split('\n');
+  const hidden = hasHiddenCharacters(detail) || (request.kind !== 'command' && lines.length > 1);
   return (
-    <Card ref={ref} className="flex scroll-mb-4 flex-col gap-3 p-4" data-host-approval={approval.state}>
+    <Card ref={ref} className="relative z-10 flex scroll-mb-4 flex-col gap-3 p-4" data-host-approval={approval.state}>
       <div className="flex items-start gap-3">
         <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           <p className="break-words text-sm font-medium text-foreground">{t(`host.approval.title.${request.kind}`)}</p>
-          <code className="max-h-48 overflow-y-auto whitespace-pre-wrap break-all rounded-md bg-muted px-2 py-1.5 font-mono text-xs text-foreground">
-            {detail}
-          </code>
+          {request.kind === 'command' && lines.length > 1 ? (
+            <span className="text-xs font-medium text-warning" data-command-lines={commandLines(detail)}>
+              {t('host.approval.lines', { count: commandLines(detail) })}
+            </span>
+          ) : null}
+          <div className="flex flex-col rounded-md bg-muted px-2 py-1.5 font-mono text-xs text-foreground" data-host-detail>
+            {lines.map((line, index) => (
+              <div key={index} className="flex gap-2">
+                {lines.length > 1 ? (
+                  <span className="shrink-0 select-none text-end text-muted-foreground tabular-nums" aria-hidden="true">
+                    {index + 1}
+                  </span>
+                ) : null}
+                <code className="min-w-0 flex-1 whitespace-pre-wrap break-all">{line ? <RevealedText text={line} keep={'\t'} /> : '\u{00A0}'}</code>
+              </div>
+            ))}
+          </div>
           {request.kind === 'command' ? (
             <span className="break-words text-xs text-muted-foreground">{t('host.approval.where', { shell: request.shell, cwd: request.cwd })}</span>
           ) : null}
@@ -205,18 +227,31 @@ export function HostApprovalCard({
         </div>
       </div>
       {pending && approval.browser && onDecide ? (
-        <div className="flex flex-wrap gap-2" aria-busy={sending !== null}>
-          <Button size="sm" variant="primary" disabled={sending !== null} loading={sending === 'once'} onClick={() => void decide('once')}>
-            {t('host.approval.once')}
-          </Button>
-          {approval.chatWide ? (
-            <Button size="sm" variant="secondary" disabled={sending !== null} loading={sending === 'chat'} onClick={() => void decide('chat')}>
-              {t(request.kind === 'command' ? 'host.approval.chatCommand' : 'host.approval.chatFolder')}
-            </Button>
+        <div className="flex flex-col gap-2">
+          {hidden ? (
+            <Badge variant="warning" className="w-fit whitespace-normal" data-host-hidden>
+              <Laptop aria-hidden="true" />
+              {t('host.approval.hidden')}
+            </Badge>
           ) : null}
-          <Button size="sm" variant="ghost" disabled={sending !== null} loading={sending === 'deny'} onClick={() => void decide('deny')}>
-            {t('host.approval.deny')}
-          </Button>
+          <div className="flex flex-wrap gap-2" aria-busy={sending !== null}>
+            {hidden ? null : (
+              <>
+                <Button size="sm" variant="primary" disabled={sending !== null} loading={sending === 'once'} onClick={() => void decide('once')}>
+                  {t('host.approval.once')}
+                </Button>
+                {approval.chatWide ? (
+                  <Button size="sm" variant="secondary" disabled={sending !== null} loading={sending === 'chat'} onClick={() => void decide('chat')}>
+                    {t(request.kind === 'command' ? 'host.approval.chatCommand' : 'host.approval.chatFolder')}
+                  </Button>
+                ) : null}
+              </>
+            )}
+            {/* Denying only takes away, so it stays possible here. */}
+            <Button size="sm" variant="ghost" disabled={sending !== null} loading={sending === 'deny'} onClick={() => void decide('deny')}>
+              {t('host.approval.deny')}
+            </Button>
+          </div>
         </div>
       ) : pending ? (
         <Badge variant="warning" className="w-fit whitespace-normal">

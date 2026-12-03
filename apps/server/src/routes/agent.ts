@@ -468,17 +468,16 @@ export function streamAgent(options: StreamAgentOptions): Response {
         if (responseMessage.parts.length === 0) {
           return;
         }
-        try {
-          await saveMessage(db, conversationId, {
-            ...responseMessage,
-            metadata: { ...metadata, ...responseMessage.metadata },
-          });
-        } finally {
-          // Stored, its cost counts in `costDay`; or lost, and then not at all.
-          options.costs?.end();
-        }
+        await saveMessage(db, conversationId, {
+          ...responseMessage,
+          metadata: { ...metadata, ...responseMessage.metadata },
+        });
         await updateConversation(db, conversationId, {});
       } finally {
+        // Stored, its cost counts in `costDay`; or lost, and then not at all.
+        // Also for a reply without parts, which would hold its share of the
+        // limit for good otherwise.
+        options.costs?.end();
         options.onSaved?.();
       }
     },

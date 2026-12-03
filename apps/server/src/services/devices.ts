@@ -14,6 +14,7 @@ import type { Kysely, Selectable } from 'kysely';
 import { v7 as uuidv7 } from 'uuid';
 import type { SecretBox } from '../crypto.ts';
 import type { DB, DeviceTable, UserTable } from '../db/schema.ts';
+import { rateKey } from '../http/client-ip.ts';
 import { HttpError, notFound } from '../http/errors.ts';
 
 /** A device row as read from the database. */
@@ -28,8 +29,21 @@ export const PAIRING_TTL_MS = 10 * 60_000;
 /** Seconds a device waits between polls; the server is usually local. */
 export const POLL_INTERVAL_S = 2;
 
-/** Open pairings at once; pairing starts are unauthenticated. */
-const MAX_PENDING = 50;
+/**
+ * Open pairings at once, and per address (an IPv6 /64). Pairing starts are
+ * unauthenticated: with 50 for everyone, ten addresses kept them all and
+ * nobody could pair a computer (security review 1.12., finding 36). Now an
+ * address keeps its two newest, and a full server lets the oldest go.
+ */
+const MAX_PENDING = 200;
+const MAX_PENDING_PER_ADDRESS = 2;
+
+/**
+ * Devices per account. Each connected one holds memory in the hub, so an
+ * account must not be able to add them without end (security review
+ * 1.12., finding 27).
+ */
+export const MAX_DEVICES = 20;
 
 /** `lastUsedAt` is written at most this often per device. */
 const TOUCH_INTERVAL_MS = 60_000;
@@ -197,7 +211,8 @@ export async function loadDeviceProjects(db: Kysely<DB>, deviceIds: string[]): P
  * @param name - Name the device reports.
  * @param requestIp - Address the request came from, shown when confirming.
  * @returns Codes and timing for the device.
- * @throws {HttpError} 429 if too many pairings are open.
+ *   Older open pairings of the same address, or the oldest of all when too
+ *   many are open, end.
  */
 export async function startPairing(db: Kysely<DB>, publicUrl: string, name: string, requestIp: string | null = null): Promise<PairingStart> {
   const now = Date.now();
@@ -205,12 +220,28 @@ export async function startPairing(db: Kysely<DB>, publicUrl: string, name: stri
   await db.deleteFrom('devicePairing').where('expiresAt', '<', now - PAIRING_TTL_MS).execute();
   const open = await db
     .selectFrom('devicePairing')
-    .select((eb) => eb.fn.countAll<number>().as('count'))
+    .select(['id', 'requestIp'])
     .where('status', '=', 'pending')
     .where('expiresAt', '>', now)
-    .executeTakeFirstOrThrow();
-  if (Number(open.count) >= MAX_PENDING) {
-    throw new HttpError(429, 'too_many_requests', 'Too many pairings in progress');
+    .orderBy('createdAt', 'desc')
+    .orderBy('id', 'desc')
+    .execute();
+  // Newest first: what stays are the address's newest and, overall, the
+  // newest, leaving room for this one.
+  const address = requestIp ? rateKey(requestIp) : null;
+  const dropped = address ? open.filter((row) => row.requestIp && rateKey(row.requestIp) === address).slice(MAX_PENDING_PER_ADDRESS - 1) : [];
+  const kept = open.filter((row) => !dropped.includes(row));
+  dropped.push(...kept.slice(MAX_PENDING - 1));
+  if (dropped.length > 0) {
+    await db
+      .deleteFrom('devicePairing')
+      .where(
+        'id',
+        'in',
+        dropped.map((row) => row.id),
+      )
+      .where('status', '=', 'pending')
+      .execute();
   }
 
   const deviceCode = randomToken('');
@@ -326,7 +357,8 @@ export async function pairingInfo(db: Kysely<DB>, userCode: string, viewerIp: st
  * @param userId - Account that decides and, on approval, owns the device.
  * @param userCode - Code as entered by the user.
  * @param approve - Whether to approve.
- * @throws {HttpError} 404 if there is no such pairing, 400 if it is no longer pending.
+ * @throws {HttpError} 404 if there is no such pairing, 400 if it is no longer pending,
+ *   409 if the account has {@link MAX_DEVICES} devices already.
  */
 export async function decidePairing(
   db: Kysely<DB>,
@@ -347,6 +379,14 @@ export async function decidePairing(
       .where('status', '=', 'pending')
       .execute();
     return;
+  }
+  const owned = await db
+    .selectFrom('device')
+    .select((eb) => eb.fn.countAll<number>().as('count'))
+    .where('userId', '=', userId)
+    .executeTakeFirstOrThrow();
+  if (Number(owned.count) >= MAX_DEVICES) {
+    throw new HttpError(409, 'too_many_devices', `At most ${MAX_DEVICES} devices per account`);
   }
   const token = randomToken('hd_');
   const deviceId = uuidv7();

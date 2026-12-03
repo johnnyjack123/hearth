@@ -6,8 +6,15 @@ export const REMEMBER_TOOL = 'remember';
 /** Tool of chats and agents that removes one. */
 export const FORGET_TOOL = 'forget';
 
-/** Memories a user keeps at most; each one goes into every chat. */
+/** Memories a user keeps at most, suggestions not counted; each one goes into every chat. */
 export const MAX_MEMORIES = 50;
+
+/**
+ * Suggestions of models waiting for the user at most. Apart from
+ * {@link MAX_MEMORIES}, so a model cannot fill the user's room with them
+ * (security review 1.12., finding 43).
+ */
+export const MAX_MEMORY_SUGGESTIONS = 10;
 
 /** Longest memory in characters. */
 export const MAX_MEMORY_CHARS = 300;

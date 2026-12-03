@@ -179,7 +179,16 @@ function createTurndown(base: URL): TurndownService {
   service.addRule('tableCell', {
     filter: ['th', 'td'],
     replacement: (content, node) => {
-      const cell = content.replace(/\s*\n+\s*/g, ' ').replace(/\|/g, '\\|').trim();
+      // Line by line, not with a pattern like `\s*\n+\s*`: on a long run of
+      // spaces without a line break that backtracks quadratically, and a
+      // cell full of `&nbsp;` blocked the server (security review 1.12.,
+      // finding 26).
+      const cell = content
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .join(' ')
+        .replace(/\|/g, '\\|');
       return `${elementsBefore(node as unknown as Element) === 0 ? '| ' : ' '}${cell} |`;
     },
   });

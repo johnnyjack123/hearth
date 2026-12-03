@@ -37,6 +37,25 @@ const STICKY_MS = 30 * 60_000;
 const MAX_STICKY = 5_000;
 
 /**
+ * Models whose endpoint lists are kept. Every new model id loaded one, so
+ * requests with made-up ids filled the memory (security review 1.12.,
+ * finding 37); the least recently loaded go first.
+ */
+const MAX_LISTS = 500;
+
+/** Sets a key as the newest of a map and drops the oldest beyond `max`. */
+function remember<V>(map: Map<string, V>, key: string, value: V, max: number): void {
+  map.delete(key);
+  map.set(key, value);
+  for (const oldest of map.keys()) {
+    if (map.size <= max) {
+      break;
+    }
+    map.delete(oldest);
+  }
+}
+
+/**
  * The call prices are compared on: most input from the cache (agent chats
  * read ~99 % of it from there, 31.10.), output a few percent of the input.
  * Comparing list prices alone would favor hosts without a cache, which
@@ -466,12 +485,12 @@ export class OpenRouterRouting {
     if (!loading) {
       loading = this.load(modelId)
         .then((raw) => {
-          this.#lists.set(modelId, { loadedAt: this.now(), raw });
+          remember(this.#lists, modelId, { loadedAt: this.now(), raw }, MAX_LISTS);
           this.#failed.delete(modelId);
           return raw;
         })
         .catch((error: unknown) => {
-          this.#failed.set(modelId, this.now());
+          remember(this.#failed, modelId, this.now(), MAX_LISTS);
           console.warn(`[openrouter] endpoints of ${modelId} not loaded:`, error instanceof Error ? error.message : error);
           return cached?.raw ?? null;
         })
@@ -630,6 +649,28 @@ export function billedUsage(usage: unknown, host?: unknown): BilledUsage | null 
 const MAX_JSON_CHARS = 8 << 20;
 
 /**
+ * A line of an event stream is read only up to this size: an endpoint
+ * that never sends a line break would grow it without end (security
+ * review 1.12., finding 42). The usage chunk is small.
+ */
+const MAX_LINE_CHARS = 1 << 20;
+
+/** Tokens of an answer whose `usage` names no cost. */
+export interface UsageTokens {
+  /** Prompt tokens, cached ones included. */
+  promptTokens: number;
+  /** Completion tokens, reasoning included. */
+  completionTokens: number;
+}
+
+function usageTokens(usage: unknown): UsageTokens | null {
+  const raw = (usage ?? {}) as { prompt_tokens?: unknown; completion_tokens?: unknown };
+  const promptTokens = price(raw.prompt_tokens);
+  const completionTokens = price(raw.completion_tokens);
+  return promptTokens === undefined || completionTokens === undefined ? null : { promptTokens, completionTokens };
+}
+
+/**
  * Passes a response body through unchanged and reports the bill of the
  * answer: in a stream it comes with the last chunk, in a JSON answer at
  * its end.
@@ -637,20 +678,32 @@ const MAX_JSON_CHARS = 8 << 20;
  * @param body - The provider's response body.
  * @param stream - Whether it is an event stream.
  * @param onBill - Gets the bill once the body ended, if there was one.
+ * @param onTokens - Gets the tokens instead when the answer names no cost.
  * @returns The body to send on.
  */
-export function meterBill(body: ReadableStream<Uint8Array>, stream: boolean, onBill: (bill: BilledUsage) => void): ReadableStream<Uint8Array> {
+export function meterBill(
+  body: ReadableStream<Uint8Array>,
+  stream: boolean,
+  onBill: (bill: BilledUsage) => void,
+  onTokens?: (tokens: UsageTokens) => void,
+): ReadableStream<Uint8Array> {
   const decoder = new TextDecoder();
   let pending = '';
+  // Set while the rest of an overlong line goes by unread.
+  let skipping = false;
   let bill: BilledUsage | null = null;
+  let tokens: UsageTokens | null = null;
+  const read = (answer: { usage?: unknown; provider?: unknown }) => {
+    bill = billedUsage(answer.usage, answer.provider) ?? bill;
+    tokens = usageTokens(answer.usage) ?? tokens;
+  };
   const readLine = (line: string) => {
     // Cheap test first: only the last chunk carries the usage.
     if (!line.startsWith('data:') || !line.includes('"usage"')) {
       return;
     }
     try {
-      const chunk = JSON.parse(line.slice(5)) as { usage?: unknown; provider?: unknown };
-      bill = billedUsage(chunk.usage, chunk.provider) ?? bill;
+      read(JSON.parse(line.slice(5)) as { usage?: unknown; provider?: unknown });
     } catch {
       // Not JSON (`[DONE]`, a broken line): nothing to read.
     }
@@ -659,32 +712,51 @@ export function meterBill(body: ReadableStream<Uint8Array>, stream: boolean, onB
     new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
         controller.enqueue(chunk);
-        if (!stream && pending.length > MAX_JSON_CHARS) {
+        if (!stream) {
+          if (pending.length <= MAX_JSON_CHARS) {
+            pending += decoder.decode(chunk, { stream: true });
+          }
           return;
         }
-        pending += decoder.decode(chunk, { stream: true });
-        if (stream) {
-          const lines = pending.split('\n');
-          pending = lines.pop() ?? '';
-          for (const line of lines) {
-            readLine(line.trimEnd());
+        // Only the new text is searched for line breaks: splitting all that
+        // waits each time took quadratic time on a line without end.
+        const text = decoder.decode(chunk, { stream: true });
+        let start = 0;
+        for (let end = text.indexOf('\n'); end >= 0; end = text.indexOf('\n', start)) {
+          if (!skipping) {
+            readLine((pending + text.slice(start, end)).trimEnd());
+          }
+          pending = '';
+          skipping = false;
+          start = end + 1;
+        }
+        if (!skipping) {
+          pending += text.slice(start);
+          if (pending.length > MAX_LINE_CHARS) {
+            pending = '';
+            skipping = true;
           }
         }
       },
       flush() {
-        pending += decoder.decode();
         if (stream) {
-          readLine(pending.trimEnd());
-        } else if (pending.length <= MAX_JSON_CHARS) {
-          try {
-            const answer = JSON.parse(pending) as { usage?: unknown; provider?: unknown };
-            bill = billedUsage(answer.usage, answer.provider);
-          } catch {
-            // An error page or no JSON at all.
+          if (!skipping) {
+            readLine((pending + decoder.decode()).trimEnd());
+          }
+        } else {
+          pending += decoder.decode();
+          if (pending.length <= MAX_JSON_CHARS) {
+            try {
+              read(JSON.parse(pending) as { usage?: unknown; provider?: unknown });
+            } catch {
+              // An error page or no JSON at all.
+            }
           }
         }
         if (bill) {
           onBill(bill);
+        } else if (tokens) {
+          onTokens?.(tokens);
         }
       },
     }),

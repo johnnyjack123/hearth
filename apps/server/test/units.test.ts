@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { checkDatabaseUrl, loadConfig, startupHint } from '../src/config.ts';
 import { createCipheriv, hkdfSync, randomBytes } from 'node:crypto';
+import { withoutQuery } from '../src/app.ts';
 import { createSecretBox, deriveKey, keyHint } from '../src/crypto.ts';
 import { parseDatabaseUrl } from '../src/db/index.ts';
 import { agentToolsAsText, fallbackTitle } from '../src/routes/chat.ts';
@@ -31,6 +32,14 @@ describe('secret box', () => {
     expect(() => box.decrypt(parts.join('.'), 'ctx')).toThrow();
   });
 
+  it('takes only full 16-byte tags (security review 1.12., hint 59)', () => {
+    const token = box.encrypt('sk-secret', 'ctx');
+    const parts = token.split('.');
+    // A cut tag would leave only 2^32 tries to forge a value.
+    parts[2] = Buffer.from(parts[2] ?? '', 'base64url').subarray(0, 4).toString('base64url');
+    expect(() => box.decrypt(parts.join('.'), 'ctx')).toThrow();
+  });
+
   it('cannot decrypt with another server secret', () => {
     const token = box.encrypt('sk-secret', 'ctx');
     expect(() => createSecretBox('another-secret-0123456789-0123456789').decrypt(token, 'ctx')).toThrow();
@@ -39,6 +48,14 @@ describe('secret box', () => {
   it('shows only the last four characters as hint', () => {
     expect(keyHint('sk-1234567890abcd')).toBe('…abcd');
     expect(keyHint('short')).toBe('…');
+  });
+});
+
+describe('request log', () => {
+  it('leaves out queries, which hold what users search for (security review 1.12., hint 59)', () => {
+    expect(withoutQuery('<-- GET /api/conversations/search?q=Steuererkl%C3%A4rung')).toBe('<-- GET /api/conversations/search');
+    expect(withoutQuery('--> GET /api/files/x?d=1 200 3ms')).toBe('--> GET /api/files/x 200 3ms');
+    expect(withoutQuery('--> POST /api/memories 201 3ms')).toBe('--> POST /api/memories 201 3ms');
   });
 });
 

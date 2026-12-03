@@ -2,13 +2,14 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { type Context, Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { csrf } from 'hono/csrf';
 import { createMiddleware } from 'hono/factory';
 import { logger } from 'hono/logger';
 import { secureHeaders } from 'hono/secure-headers';
 import { peerAddress, resolveClientIp } from './http/client-ip.ts';
 import { type AppDeps, type AppEnv, requireUser } from './http/context.ts';
-import { handleError, notFound } from './http/errors.ts';
+import { HttpError, handleError, notFound } from './http/errors.ts';
 import { withHeartbeat } from './http/heartbeat.ts';
 import { appTemplateRoutes } from './routes/app-templates.ts';
 import { authRoutes } from './routes/auth.ts';
@@ -34,6 +35,17 @@ import { SERVER_COMMIT, SERVER_VERSION } from './version.ts';
 
 // `/api/devices` (session) must not match, `/api/device` (token) must.
 const TOKEN_ROUTES = /^\/api\/(pairing|device|llm)(\/|$)/;
+
+/**
+ * A line of the request log without the query of its URL: queries hold
+ * what users search their chats for (security review 1.12., hint 59).
+ *
+ * @param line - The line as Hono's logger writes it.
+ * @returns The line without `?…`.
+ */
+export function withoutQuery(line: string): string {
+  return line.replace(/\?\S*/, '');
+}
 
 /**
  * Options for {@link createApp}.
@@ -65,7 +77,9 @@ export function createApp(given: AppDeps, options: CreateAppOptions = {}) {
   app.onError(handleError);
 
   if (options.logRequests) {
-    app.use(logger());
+    // Without queries: they hold what users search their chats for
+    // (security review 1.12., hint 59).
+    app.use(logger((line, ...rest) => console.log(withoutQuery(line), ...rest)));
   }
   // nginx, and with it Nginx Proxy Manager, buffers responses by default: a
   // streamed answer would reach the browser only at its end. This header
@@ -100,6 +114,12 @@ export function createApp(given: AppDeps, options: CreateAppOptions = {}) {
       fontSrc: ["'self'", 'data:'],
       connectSrc: ["'self'"],
       frameAncestors: ["'none'"],
+      // `default-src` does not cover these: a form in model output (a
+      // Mermaid label) could post the chat elsewhere, a `<base>` move
+      // relative links (security review 1.12., finding 34).
+      formAction: ["'none'"],
+      baseUri: ["'none'"],
+      objectSrc: ["'none'"],
     },
   });
   // Uploaded files are the users' own bytes: nothing in them may run, also
@@ -114,6 +134,36 @@ export function createApp(given: AppDeps, options: CreateAppOptions = {}) {
     // and CLI clients send no Origin header.
     TOKEN_ROUTES.test(c.req.path) ? next() : csrfProtection(c, next),
   );
+
+  // Every body is limited before a route reads it: Hono reads a whole body
+  // into memory, and 96 MB at a JSON route cost the server 187 MB (security
+  // review 1.12., finding 28). Uploads keep their own limit in the route.
+  const tooLarge = () => {
+    throw new HttpError(413, 'validation', 'Request body too large');
+  };
+  const limits = {
+    agentTools: bodyLimit({ maxSize: 64 * 1024, onError: tooLarge }),
+    passThrough: bodyLimit({ maxSize: 32 * 1024 * 1024, onError: tooLarge }),
+    device: bodyLimit({ maxSize: 4 * 1024 * 1024, onError: tooLarge }),
+    json: bodyLimit({ maxSize: 1024 * 1024, onError: tooLarge }),
+  };
+  app.use('/api/*', (c, next) => {
+    const path = c.req.path;
+    if (path === '/api/files' || path.startsWith('/api/files/')) {
+      return next();
+    }
+    // `_web/fetch`, `_memory` … below the pass-through: credential ids never start with `_`.
+    if (path.startsWith('/api/llm/proxy/_')) {
+      return limits.agentTools(c, next);
+    }
+    if (path.startsWith('/api/llm/')) {
+      return limits.passThrough(c, next);
+    }
+    if (path.startsWith('/api/device/')) {
+      return limits.device(c, next);
+    }
+    return limits.json(c, next);
+  });
 
   app.get('/api/health', (c) => c.json({ ok: true, version: SERVER_VERSION, commit: SERVER_COMMIT }));
   app.route('/api/auth', authRoutes(deps));

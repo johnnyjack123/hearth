@@ -110,6 +110,23 @@ describe('cheapest OpenRouter host', () => {
     expect(asked).toHaveLength(2);
   });
 
+  it('keeps the lists of a bounded number of models (security review 1.12., finding 37)', async () => {
+    const loaded: string[] = [];
+    const routing = new OpenRouterRouting(async (model) => {
+      loaded.push(model);
+      return ENDPOINTS;
+    }, () => SATURDAY.getTime());
+    for (let index = 0; index < 600; index += 1) {
+      await routing.order(`vendor/model-${index}`, { noFourBit: false });
+    }
+    expect(loaded).toHaveLength(600);
+    // The newest stay; the oldest were let go and load anew.
+    await routing.order('vendor/model-599', { noFourBit: false });
+    expect(loaded).toHaveLength(600);
+    await routing.order('vendor/model-0', { noFourBit: false });
+    expect(loaded).toHaveLength(601);
+  });
+
   it('keeps a conversation with the host of its last call while that host is eligible', async () => {
     let now = SATURDAY.getTime();
     const named = { data: { endpoints: ENDPOINTS.data.endpoints.map((endpoint) => ({ ...endpoint, provider_name: endpoint.tag.split('/')[0] })) } };
@@ -308,6 +325,25 @@ describe('bills of agent calls', () => {
     expect((await pass([JSON.stringify({ usage: USAGE })], false)).bills).toHaveLength(1);
     expect((await pass([JSON.stringify({ usage: { prompt_tokens: 1, completion_tokens: 1 } })], false)).bills).toHaveLength(0);
     expect((await pass(['not json'], false)).bills).toHaveLength(0);
+  });
+
+  it('names the tokens of an answer without a bill, for the cost limit (security review 1.12., finding 29)', async () => {
+    const tokens: unknown[] = [];
+    const body = new Response(JSON.stringify({ usage: { prompt_tokens: 3, completion_tokens: 4 } })).body as ReadableStream<Uint8Array>;
+    await new Response(meterBill(body, false, () => undefined, (found) => tokens.push(found))).text();
+    expect(tokens).toEqual([{ promptTokens: 3, completionTokens: 4 }]);
+  });
+
+  it('reads a stream with a line that never ends in linear time and memory (security review 1.12., finding 42)', async () => {
+    const last = `data: ${JSON.stringify({ choices: [], usage: USAGE })}\n\n`;
+    const long = 'x'.repeat(64 * 1024);
+    const parts = ['data: ', ...Array.from({ length: 64 }, () => long), '\n\n', last];
+    const started = performance.now();
+    const { text, bills } = await pass(parts, true);
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(text.length).toBe(parts.join('').length);
+    // The usage after the overlong line is still read.
+    expect(bills).toHaveLength(1);
   });
 
   it('matches bills to the agent call with the same tokens, once', () => {

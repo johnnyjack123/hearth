@@ -130,6 +130,7 @@ export const WEB_FETCH_ERRORS = [
   'http_error',
   'unsupported_type',
   'unsupported_encoding',
+  'too_complex',
   'network',
 ] as const;
 

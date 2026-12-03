@@ -2,11 +2,30 @@
  * What the user typed but did not send, per chat, in this browser's
  * `localStorage`: it survives reloading the page and switching chats. Saved
  * on every change (a few bytes, synchronous), so nothing is lost when the
- * page goes away mid-word. Signing out removes all of them.
+ * page goes away mid-word. Signing out removes all of them, and each
+ * account sees only its own (security review 1.12., finding 52: the start
+ * page's draft of one person showed for the next on a shared browser).
  */
 import { useCallback, useState } from 'react';
 
 const PREFIX = 'hearth.draft.';
+
+/** The signed-in account; its id goes into the keys. */
+let account = '';
+
+/**
+ * Sets whose drafts the page reads and writes.
+ *
+ * @param userId - The signed-in account, or null when signed out.
+ */
+export function setDraftAccount(userId: string | null): void {
+  account = userId ?? '';
+}
+
+/** The storage key of a chat's draft for the signed-in account. */
+function storageKey(key: string): string {
+  return `${PREFIX}${account}.${key}`;
+}
 
 /** Drafts kept at most; the oldest go first. */
 const MAX_DRAFTS = 50;
@@ -20,9 +39,9 @@ interface Stored {
   at: number;
 }
 
-function read(key: string): Stored | null {
+function read(stored: string): Stored | null {
   try {
-    const raw = localStorage.getItem(PREFIX + key);
+    const raw = localStorage.getItem(stored);
     if (raw === null) {
       return null;
     }
@@ -51,7 +70,7 @@ function prune(): void {
   if (keys.length <= MAX_DRAFTS) {
     return;
   }
-  const aged = keys.map((key) => ({ key, at: read(key.slice(PREFIX.length))?.at ?? 0 })).sort((a, b) => a.at - b.at);
+  const aged = keys.map((key) => ({ key, at: read(key)?.at ?? 0 })).sort((a, b) => a.at - b.at);
   for (const { key } of aged.slice(0, keys.length - MAX_DRAFTS)) {
     localStorage.removeItem(key);
   }
@@ -64,7 +83,7 @@ function prune(): void {
  * @returns The text; empty without a draft or without storage.
  */
 export function loadDraft(key: string): string {
-  return read(key)?.text ?? '';
+  return read(storageKey(key))?.text ?? '';
 }
 
 /**
@@ -76,11 +95,11 @@ export function loadDraft(key: string): string {
 export function saveDraft(key: string, text: string): void {
   try {
     if (text.trim() === '') {
-      localStorage.removeItem(PREFIX + key);
+      localStorage.removeItem(storageKey(key));
       return;
     }
-    const fresh = localStorage.getItem(PREFIX + key) === null;
-    localStorage.setItem(PREFIX + key, JSON.stringify({ text, at: Date.now() } satisfies Stored));
+    const fresh = localStorage.getItem(storageKey(key)) === null;
+    localStorage.setItem(storageKey(key), JSON.stringify({ text, at: Date.now() } satisfies Stored));
     // Only a new draft can push the count over the limit.
     if (fresh) {
       prune();

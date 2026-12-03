@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { PairingInfo, PairingStart } from '@hearth/shared';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../src/config.ts';
 import { parseTrustedProxies, rateKey, resolveClientIp } from '../src/http/client-ip.ts';
 import { RateLimiter } from '../src/http/rate-limit.ts';
@@ -85,7 +85,13 @@ describe('small pieces', () => {
     const fresh = startupNotes(base, 0);
     expect(fresh.join('\n')).toMatch(/ABCD-EFGH/);
     expect(fresh.join('\n')).toMatch(/TRUSTED_PROXIES/);
-    expect(startupNotes({ ...base, trustedProxies: parseTrustedProxies('172.16.0.0/12') }, 3)).toEqual([]);
+    expect(startupNotes({ ...base, trustedProxies: parseTrustedProxies('172.18.0.2') }, 3)).toEqual([]);
+    // A range wider than a /24 or /64 trusts every container of the host
+    // (security review 1.12., finding 38).
+    for (const range of ['172.16.0.0/12', '0.0.0.0/0', 'fd00::/8']) {
+      expect(startupNotes({ ...base, trustedProxies: parseTrustedProxies(range) }, 3).join(' '), range).toMatch(/wide/);
+    }
+    expect(startupNotes({ ...base, trustedProxies: parseTrustedProxies('10.1.2.0/24, fd00::/64') }, 3)).toEqual([]);
   });
 
   it('refuses a stored secret that is too short', () => {
@@ -147,6 +153,71 @@ describe.each(DIALECTS)('server on the internet (%s)', (kind) => {
     expect(pairing.status).toBe(413);
   });
 
+  it('pauses sign-in for an account after ten wrong passwords from anywhere, 15 minutes at most (security review 1.12., finding 31)', async () => {
+    await server.signUp('owner@example.com');
+    const signIn = (email: string, password: string, peer: string) =>
+      server.request('POST', '/api/auth/sign-in/email', { body: { email, password }, peer });
+    // The owner signed in from home before.
+    expect((await signIn('owner@example.com', 'correct-horse-battery', '198.51.100.7')).status).toBe(200);
+    // Ten guesses, each from another network.
+    for (let index = 0; index < 10; index += 1) {
+      expect((await signIn('Owner@Example.com', 'wrong-password', `2001:db8:${index}::1`)).status).toBe(401);
+    }
+    const paused = await signIn('owner@example.com', 'correct-horse-battery', '2001:db8:99::1');
+    expect(paused.status).toBe(429);
+    expect(await paused.json()).toMatchObject({ code: 'ACCOUNT_SIGN_IN_PAUSED' });
+    // Accounts that do not exist answer the same, so the pause reveals nothing.
+    for (let index = 0; index < 10; index += 1) {
+      expect((await signIn('nobody@example.com', 'wrong-password', `2001:db8:${index}::1`)).status).toBe(401);
+    }
+    expect(await (await signIn('nobody@example.com', 'x', '2001:db8:99::1')).json()).toMatchObject({ code: 'ACCOUNT_SIGN_IN_PAUSED' });
+    // The owner keeps getting in from where they signed in before.
+    expect((await signIn('owner@example.com', 'correct-horse-battery', '198.51.100.7')).status).toBe(200);
+    // Elsewhere, after 15 minutes at most.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 15 * 60_000 + 1_000);
+      expect((await signIn('owner@example.com', 'correct-horse-battery', '2001:db8:99::1')).status).toBe(200);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('tells the browser to drop its cache when signing out (security review 1.12., finding 52)', async () => {
+    const cookie = await server.signUp('owner@example.com');
+    const out = await server.request('POST', '/api/auth/sign-out', { cookie, body: {} });
+    expect(out.status).toBe(200);
+    // Uploaded files are cached for a day; the next person must not see them.
+    expect(out.headers.get('clear-site-data')).toBe('"cache"');
+  });
+
+  it('limits every request body before a route reads it (security review 1.12., finding 28)', async () => {
+    const cookie = await server.signUp('owner@example.com');
+    // JSON routes of the web app: 1 MB.
+    const big = await server.request('PATCH', '/api/features', { cookie, raw: JSON.stringify({ memory: true, pad: 'x'.repeat(2 * 1024 * 1024) }) });
+    expect(big.status).toBe(413);
+    expect((await server.request('PATCH', '/api/features', { cookie, body: { memory: true } })).status).toBe(200);
+    // The tools of agents: 64 KB, the pass-through 32 MB; the limit comes before the token check.
+    const memory = await server.request('POST', '/api/llm/proxy/_memory', {
+      raw: JSON.stringify({ action: 'remember', text: 'x'.repeat(70 * 1024) }),
+      headers: { ...CLI, authorization: 'Bearer hd_unknown' },
+    });
+    expect(memory.status).toBe(413);
+    const proxied = await server.request('POST', '/api/llm/proxy/00000000-0000-7000-8000-000000000000/chat/completions', {
+      raw: JSON.stringify({ model: 'm', messages: [{ role: 'user', content: 'x'.repeat(33 * 1024 * 1024) }] }),
+      headers: { ...CLI, authorization: 'Bearer hd_unknown' },
+    });
+    expect(proxied.status).toBe(413);
+    expect(
+      (
+        await server.request('POST', '/api/llm/proxy/00000000-0000-7000-8000-000000000000/chat/completions', {
+          raw: JSON.stringify({ model: 'm', messages: [{ role: 'user', content: 'x'.repeat(2 * 1024 * 1024) }] }),
+          headers: { ...CLI, authorization: 'Bearer hd_unknown' },
+        })
+      ).status,
+    ).toBe(401);
+  });
+
   it('shows where a pairing came from and whether that is the browser’s address', async () => {
     const cookie = await server.signUp('owner@example.com');
     // Through the proxy (10.0.0.0/8 in tests): its header names the client.
@@ -180,6 +251,29 @@ describe.each(DIALECTS)('server on the internet (%s)', (kind) => {
     }
     expect((await start('203.0.113.1')).status).toBe(429);
     expect((await start('203.0.113.2')).status).toBe(201);
+  });
+
+  it('keeps two open pairings per address, so a few addresses cannot block pairing (security review 1.12., finding 36)', async () => {
+    const start = async (peer: string) => {
+      const response = await server.request('POST', '/api/pairing', { body: { name: 'PC' }, headers: CLI, peer });
+      return { status: response.status, pairing: response.status === 201 ? ((await response.json()) as PairingStart) : null };
+    };
+    const poll = async (deviceCode: string) =>
+      ((await (await server.request('POST', '/api/pairing/token', { body: { deviceCode }, headers: CLI, peer: '198.51.100.99' })).json()) as {
+        status: string;
+      }).status;
+    const first = await start('203.0.113.7');
+    for (let index = 0; index < 2; index += 1) {
+      await start('203.0.113.7');
+    }
+    // The address's oldest gave way to its newest.
+    expect(await poll(first.pairing?.deviceCode ?? '')).toBe('expired');
+    for (let address = 0; address < 10; address += 1) {
+      for (let index = 0; index < 5; index += 1) {
+        await start(`2001:db8:${address}::1`);
+      }
+    }
+    expect((await start('198.51.100.1')).status).toBe(201);
   });
 
   it('stops the devices of a banned account until the ban is lifted', async () => {
@@ -236,5 +330,10 @@ describe.each(DIALECTS)('server on the internet (%s)', (kind) => {
     // The app keeps its own policy.
     const settings = await server.request('GET', '/api/settings');
     expect(settings.headers.get('content-security-policy')).toMatch(/script-src 'self'/);
+    // A form in model output (a Mermaid label) cannot send anything anywhere
+    // (security review 1.12., finding 34).
+    for (const directive of ["form-action 'none'", "base-uri 'none'", "object-src 'none'"]) {
+      expect(settings.headers.get('content-security-policy')).toContain(directive);
+    }
   });
 });

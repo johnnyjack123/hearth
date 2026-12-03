@@ -18,7 +18,7 @@ export class RateLimiter {
    * @param windowMs - Length of a window.
    * @param now - Clock, for tests.
    */
-  constructor(max: number, windowMs: number, now: () => number = Date.now) {
+  constructor(max: number, windowMs: number, now: () => number = () => Date.now()) {
     this.#max = max;
     this.#windowMs = windowMs;
     this.#now = now;
@@ -43,6 +43,21 @@ export class RateLimiter {
     }
     window.count += 1;
     return 0;
+  }
+
+  /**
+   * How long a key has to wait, without counting a request.
+   *
+   * @param key - Who asks.
+   * @returns Seconds until the next request is allowed, or 0 if one is.
+   */
+  wait(key: string): number {
+    const now = this.#now();
+    const window = this.#windows.get(key);
+    if (!window || window.resetAt <= now || window.count < this.#max) {
+      return 0;
+    }
+    return Math.max(1, Math.ceil((window.resetAt - now) / 1000));
   }
 
   /**

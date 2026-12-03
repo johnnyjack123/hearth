@@ -100,7 +100,7 @@ export interface TunnelConnection {
  * Why the server ended a run itself. Sent as the error text of the reply;
  * the web app shows a translated message for each.
  */
-export type RunFailure = 'device_replaced' | 'device_lost' | 'device_protocol' | 'chat_unlinked' | 'agent_ended' | 'timeout';
+export type RunFailure = 'device_replaced' | 'device_lost' | 'device_protocol' | 'chat_unlinked' | 'agent_ended' | 'timeout' | 'too_large';
 
 /** Prompt for a session, as {@link DeviceHub.startRun} sends it. */
 export type PromptMessage = Extract<ServerMessage, { type: 'session.prompt' }>;
@@ -220,6 +220,8 @@ interface Connection {
   requests: Map<string, PendingRequest>;
   /** Counts lists of own programs sent, so a slow first one cannot follow a newer. */
   templatesSent: number;
+  /** Chats of the direct mode the server ran on this connection, oldest first; only they report answers. */
+  hostSessions: Set<string>;
 }
 
 /** A tool call of the direct mode waiting for the device's result. */
@@ -250,6 +252,26 @@ export interface HostCallMessage {
 
 /** Chats whose "for this chat" answers a device may report at most. */
 const MAX_GRANT_CHATS = 200;
+/** Characters of one chat's answers kept; a device's report could be a megabyte. */
+const MAX_GRANT_CHARS = 64_000;
+/** Characters of answers kept per device, over all its chats. */
+const MAX_DEVICE_GRANT_CHARS = 1_000_000;
+
+/**
+ * How much one agent reply may send, so a device cannot fill the server's
+ * memory with a reply that never ends (security review 1.12., finding 27).
+ * Far above real replies: an hour of an agent with a hundred tool calls
+ * stays under a tenth of each.
+ */
+export interface RunLimits {
+  /** Events per reply. */
+  runEvents: number;
+  /** Characters of events per reply, as JSON. */
+  runBytes: number;
+}
+
+/** See {@link RunLimits}. */
+const RUN_LIMITS: RunLimits = { runEvents: 200_000, runBytes: 64 * 1024 * 1024 };
 
 interface ActiveRun {
   deviceId: string;
@@ -261,11 +283,24 @@ interface ActiveRun {
    * pages its searches found: those load without asking the user.
    */
   research?: { question: string; found: KnownUrls };
+  /** Events and their characters so far, against {@link RunLimits}. */
+  events: number;
+  bytes: number;
 }
 
 /** Key of a tool call of the direct mode. */
 function hostKey(session: string, call: string): string {
   return `${session}\u{0}${call}`;
+}
+
+/** How long the gateway has to pass a research hit on after asking about it. */
+const RESEARCH_HIT_MS = 60_000;
+/** Research hits waiting for their `web_fetch`, over all devices. */
+const MAX_RESEARCH_HITS = 1_000;
+
+/** Key of a research hit the gateway asked about. */
+function researchHitKey(deviceId: string, project: string | null, url: string): string {
+  return [deviceId, project ?? '', url].join('\u{0}');
 }
 
 /** Whether a running reply is on a device and, if named, in a project. */
@@ -284,17 +319,27 @@ export class DeviceHub {
   /** Tool calls of the direct mode by chat and call id. */
   readonly #hostCalls = new Map<string, HostPending>();
   /** "For this chat" answers of the direct mode by chat, as devices reported them. */
-  readonly #hostGrants = new Map<string, { deviceId: string; grants: HostGrant[] }>();
+  readonly #hostGrants = new Map<string, { deviceId: string; grants: HostGrant[]; chars: number }>();
+  /** URLs the server let through as research hits, with the hit to load instead (`researchHit`). */
+  readonly #researchHits = new Map<string, { href: string; at: number }>();
   /**
    * What OpenRouter billed for the agents' model calls through the
    * pass-through, until the agent's report of each call picks it up.
    */
   readonly bills = new AgentBills();
 
+  readonly #limits: RunLimits;
+
   /**
    * @param listener - Optional hooks, e.g. to store reported projects.
+   * @param limits - Size of a reply; tests make them small.
    */
-  constructor(private readonly listener: HubListener = {}) {}
+  constructor(
+    private readonly listener: HubListener = {},
+    limits: Partial<RunLimits> = {},
+  ) {
+    this.#limits = { ...RUN_LIMITS, ...limits };
+  }
 
   /**
    * Takes over a device's socket. A newer connection of the same device
@@ -324,6 +369,7 @@ export class DeviceHub {
       settings: settings ?? previous?.settings ?? { idleMinutes: DEFAULT_IDLE_MINUTES },
       requests: new Map(),
       templatesSent: 0,
+      hostSessions: new Set(),
     };
     this.#devices.set(deviceId, connection);
     this.#send(connection, { type: 'welcome', version: TUNNEL_VERSION, server: SERVER_VERSION });
@@ -588,7 +634,10 @@ export class DeviceHub {
    * Whether a page is a hit of a research reply running on a device. The
    * gateway asks before it would ask the user: in research mode found pages
    * load without a question, as in the web chat. Exact URLs only (and their
-   * harmless variants, see {@link KnownUrls}), never whole hosts.
+   * harmless variants, see {@link KnownUrls}), never whole hosts, and only
+   * a few per host and reply. A yes is noted, so the gateway's next
+   * `web_fetch` of the same URL loads the page as found
+   * ({@link DeviceHub.researchHit}).
    *
    * @param deviceId - Device id.
    * @param project - The project the gateway named, or null for the device.
@@ -601,11 +650,41 @@ export class DeviceHub {
       return false;
     }
     for (const active of this.#runs.values()) {
-      if (ofScope(active, deviceId, project) && active.research?.found.has(parsed)) {
+      const found = ofScope(active, deviceId, project) ? active.research?.found.claim(parsed, { sameHost: true }) : null;
+      if (found) {
+        const key = researchHitKey(deviceId, project, url);
+        // Refreshed, so the map keeps its oldest entries first.
+        this.#researchHits.delete(key);
+        this.#researchHits.set(key, { href: found, at: Date.now() });
+        for (const [old, hit] of this.#researchHits) {
+          if (this.#researchHits.size <= MAX_RESEARCH_HITS && Date.now() - hit.at < RESEARCH_HIT_MS) {
+            break;
+          }
+          this.#researchHits.delete(old);
+        }
         return true;
       }
     }
     return false;
+  }
+
+  /**
+   * The URL to load for an agent's `web_fetch` that {@link researchKnows}
+   * let through: the hit as its search found it, never the agent's variant
+   * of it, which could carry bits of the chat (security review 1.12.,
+   * finding 12). Taken once.
+   *
+   * @param deviceId - Device id.
+   * @param project - The project the gateway named, or null for the device.
+   * @param url - The URL the gateway passes on.
+   * @returns The found URL, or null if the gateway let the URL through on
+   *   its own rules or the user's answer.
+   */
+  researchHit(deviceId: string, project: string | null, url: string): string | null {
+    const key = researchHitKey(deviceId, project, url);
+    const hit = this.#researchHits.get(key);
+    this.#researchHits.delete(key);
+    return hit && Date.now() - hit.at < RESEARCH_HIT_MS ? hit.href : null;
   }
 
   /**
@@ -665,7 +744,7 @@ export class DeviceHub {
       throw new HttpError(409, 'conflict', 'The agent is still answering');
     }
     const run = new AgentRun(() => this.#send(connection, { type: 'session.cancel', session: message.session }));
-    this.#runs.set(message.session, { deviceId, project: message.project, run });
+    this.#runs.set(message.session, { deviceId, project: message.project, run, events: 0, bytes: 0 });
     this.#send(connection, message.type === 'session.prompt' ? forVersion(message, connection.version) : message);
     return run;
   }
@@ -743,6 +822,7 @@ export class DeviceHub {
         },
         onApproval: options.onApproval,
       });
+      this.#openHostSession(deviceId, connection, message.session);
       this.#send(connection, { type: 'host.call', ...outgoing });
     });
   }
@@ -780,6 +860,7 @@ export class DeviceHub {
     if (connection.version < VERSION_HOST_RIGHTS) {
       throw new HttpError(409, 'device_outdated', 'The device cannot take approvals back yet; update hearth');
     }
+    this.#openHostSession(deviceId, connection, session);
     this.#send(connection, { type: 'host.revoke', session, grant });
   }
 
@@ -798,6 +879,7 @@ export class DeviceHub {
     if (!connection?.greeted) {
       throw new HttpError(409, 'device_offline', 'The device is not connected');
     }
+    this.#openHostSession(deviceId, connection, session);
     this.#send(connection, { type: 'host.decide', session, approval, decision });
   }
 
@@ -903,6 +985,14 @@ export class DeviceHub {
         if (active?.deviceId !== deviceId) {
           return;
         }
+        active.events += 1;
+        active.bytes += JSON.stringify(message.event).length;
+        if (active.events > this.#limits.runEvents || active.bytes > this.#limits.runBytes) {
+          active.run.fail('too_large');
+          this.#runs.delete(message.session);
+          this.#send(connection, { type: 'session.cancel', session: message.session });
+          return;
+        }
         active.run.push(message.event);
         if (active.run.ended) {
           this.#runs.delete(message.session);
@@ -930,17 +1020,34 @@ export class DeviceHub {
       }
       case 'host.grants': {
         const stored = this.#hostGrants.get(message.session);
-        // Another device cannot write over a chat that is not on it.
-        if (stored && stored.deviceId !== deviceId) {
+        // Another device cannot write over a chat that is not on it, and
+        // no device reports on chats the server did not run on it.
+        if ((stored && stored.deviceId !== deviceId) || !connection.hostSessions.has(message.session)) {
           return;
         }
         if (message.grants.length === 0) {
           this.#hostGrants.delete(message.session);
           return;
         }
-        const chats = [...this.#hostGrants.values()].filter((entry) => entry.deviceId === deviceId).length;
-        if (stored || chats < MAX_GRANT_CHATS) {
-          this.#hostGrants.set(message.session, { deviceId, grants: message.grants });
+        // As many as fit; a chat has a handful.
+        const grants: HostGrant[] = [];
+        let chars = 0;
+        for (const grant of message.grants) {
+          const size = grant.target.length + 32;
+          if (chars + size > MAX_GRANT_CHARS) {
+            break;
+          }
+          grants.push(grant);
+          chars += size;
+        }
+        let total = chars;
+        for (const [session, entry] of this.#hostGrants) {
+          if (entry.deviceId === deviceId && session !== message.session) {
+            total += entry.chars;
+          }
+        }
+        if (total <= MAX_DEVICE_GRANT_CHARS) {
+          this.#hostGrants.set(message.session, { deviceId, grants, chars });
         }
         return;
       }
@@ -955,6 +1062,25 @@ export class DeviceHub {
           this.#runs.delete(message.session);
         }
         return;
+      }
+    }
+  }
+
+  /**
+   * Notes a chat of the direct mode the server runs on a device; only
+   * those may report "for this chat" answers. The oldest of too many goes,
+   * with its answers.
+   */
+  #openHostSession(deviceId: string, connection: Connection, session: string): void {
+    connection.hostSessions.delete(session);
+    connection.hostSessions.add(session);
+    for (const old of connection.hostSessions) {
+      if (connection.hostSessions.size <= MAX_GRANT_CHATS) {
+        break;
+      }
+      connection.hostSessions.delete(old);
+      if (this.#hostGrants.get(old)?.deviceId === deviceId) {
+        this.#hostGrants.delete(old);
       }
     }
   }
