@@ -150,7 +150,7 @@ api POST "/api/conversations/$CONVERSATION/host-approvals/$COMMAND_ID" '{"decisi
 sleep 1
 check "Antwort aus dem Chat ignoriert" pending_is "Befehl ausführen"
 check "Dienst sagt warum" grep -q "Projekt erlaubt Freigaben nur an diesem Rechner" "$HEARTH_HOME/daemon.log"
-"$H" host approve --chat "$COMMAND_ID" > "$WORK/approve.log" 2>&1
+"$H" host approve --chat --yes "$COMMAND_ID" > "$WORK/approve.log" 2>&1
 check "am Rechner für den Chat freigegeben" grep -q "für diesen Chat freigegeben" "$WORK/approve.log"
 
 check "Lesen außerhalb wartet auf Freigabe" wait_for 30 pending_is "Datei lesen:"

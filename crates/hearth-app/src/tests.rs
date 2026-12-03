@@ -152,7 +152,8 @@ fn a_question_is_answered_from_the_window() {
     picture(&mut h, "approvals-dark");
     h.get_by_label("cargo test --workspace");
     h.get_by_label("Jev: Schadenspotenzial gering (32 %)");
-    h.get_by_label("Diesen Befehl im Chat erlauben").click();
+    h.get_by_label("Im Chat erlauben, bis das Modell etwas schreibt")
+        .click();
     h.run_steps(2);
     assert!(decision_file(&root, "W7KD3P").exists());
     assert_eq!(inbox::take(&root, "W7KD3P"), Some(Decision::Chat));

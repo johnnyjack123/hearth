@@ -601,18 +601,18 @@ pub fn merge(config: &ConfigDir, ignore_findings: bool) -> anyhow::Result<bool> 
     let project = project::resolve(config, None)?;
     let repo = HostRepo::open(&project.path)?;
     let branch = project.name.agent_branch();
-    if !crate::review::approve(config, &repo, &branch, ignore_findings)? {
+    let Some(commit) = crate::review::approve(config, &repo, &branch, ignore_findings)? else {
         return Ok(false);
-    }
-    print_merge(&repo, &branch)?;
+    };
+    print_merge(&repo, &branch, &commit)?;
     Ok(true)
 }
 
-/// Merges `branch` into the current branch and says what happened. Returns
-/// whether commits came in; a conflict is no error, it leaves everything
-/// as it was.
-pub(crate) fn print_merge(repo: &HostRepo, branch: &str) -> anyhow::Result<bool> {
-    match repo.merge(branch)? {
+/// Merges `commit`, the checked state of `branch`, into the current branch
+/// and says what happened. Returns whether commits came in; a conflict is no
+/// error, it leaves everything as it was.
+pub(crate) fn print_merge(repo: &HostRepo, branch: &str, commit: &str) -> anyhow::Result<bool> {
+    match repo.merge(branch, commit)? {
         MergeOutcome::UpToDate => {
             println!(
                 "{}",

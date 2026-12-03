@@ -392,6 +392,19 @@ pub fn check_service_root(root: &std::path::Path, also: Option<&str>, deep: bool
                 path.display()
             )));
         }
+        // In depth the owners count too: another account's folder inside
+        // keeps its own rights after the root is locked (review of 1.12.,
+        // finding 35).
+        if deep && path != root {
+            let owner = owner_sid(&path)?;
+            if !TRUSTED_OWNERS.contains(&owner.as_str()) && Some(owner.as_str()) != also {
+                return Err(Error::Vmd(tr!(
+                    "{} gehört einem anderen Konto ({owner}). Bitte prüfen und als Administrator                      löschen, dann neu einrichten.",
+                    "{} belongs to another account ({owner}). Please check it and delete it as                      administrator, then set up again.",
+                    path.display()
+                )));
+            }
+        }
         if meta.is_dir() && deep {
             let entries = std::fs::read_dir(&path)
                 .map_err(|error| Error::Vmd(format!("{}: {error}", path.display())))?;

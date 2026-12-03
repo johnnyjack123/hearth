@@ -515,6 +515,12 @@ fn llm_hearth_reaches_https_servers() {
     println!("  {}", text.lines().last().unwrap_or_default());
     assert_eq!(last_llm(), (false, Reason::TlsFailed));
 
+    // Internal networks have no DNS server: the gateway finds the test
+    // server by name in its outer network, whose DNS it uses.
+    provider
+        .connect_network_for_tests(TLS_SERVER, hearth_core::gateway::EGRESS_NETWORK)
+        .unwrap();
+
     // A server with its own CA, like Caddy's `tls internal`.
     let own = format!("https://{TLS_SERVER}:8443");
     println!("{own} without its CA:");
@@ -554,7 +560,6 @@ fn llm_hearth_reaches_https_servers() {
     );
 
     // The same server by its address, which the certificate does not name.
-    // Instances have no DNS; the gateway, on the outer network, has.
     let address = provider
         .exec_output(&ExecSpec {
             container: name.gateway(),

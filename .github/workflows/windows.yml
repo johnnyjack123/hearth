@@ -47,7 +47,7 @@ jobs:
             vm: aarch64
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Build like the VM
         run: |
@@ -63,7 +63,7 @@ jobs:
           file hearth-gateway
           ./hearth-gateway --version
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gateway-${{ matrix.vm }}
           path: hearth-gateway
@@ -83,9 +83,9 @@ jobs:
             vm: aarch64
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: gateway-${{ matrix.vm }}
           path: gateway
@@ -121,7 +121,7 @@ jobs:
           Compress-Archive -Path "$name/*" -DestinationPath "$name.zip"
           Copy-Item "target/${{ matrix.target }}/release/hearth-setup.exe" "hearth-setup-${{ matrix.arch }}.exe"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hearth-windows-${{ matrix.arch }}
           path: |
@@ -136,7 +136,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
           merge-multiple: true

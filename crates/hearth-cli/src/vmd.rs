@@ -1001,7 +1001,7 @@ fn install_elevated(
         ]),
     )?;
     // What arrived before the lock is checked before anything goes deeper.
-    vmd::check_service_root(&root, None, true)?;
+    vmd::check_service_root(&root, Some(sid), true)?;
     step(
         log,
         tr(
@@ -1065,11 +1065,22 @@ fn install_elevated(
     })?;
     log.line(&format!("✓ {}", target.display()));
 
-    // 4. Take the machine over, without host folder shares.
-    if !service_json.is_file() {
-        let text = fs::read_to_string(&user_json)?;
+    // 4. Take the machine over, without host folder shares. Always from the
+    // user's own file (or the copy left when it was taken over): a JSON
+    // found in the service folder may have come from another account, and
+    // the service acts on its paths as SYSTEM (review of 1.12., finding 35).
+    let moved = user_json.with_extension(format!("json.{MOVED}"));
+    let source = if user_json.is_file() {
+        Some(user_json.clone())
+    } else if moved.is_file() {
+        Some(moved.clone())
+    } else {
+        None
+    };
+    if let Some(source) = source {
+        let text = fs::read_to_string(&source)?;
         let mut json: serde_json::Value = serde_json::from_str(&text)
-            .with_context(|| tr!("{} lesen", "Reading {}", user_json.display()))?;
+            .with_context(|| tr!("{} lesen", "Reading {}", source.display()))?;
         json["Mounts"] = serde_json::Value::Array(Vec::new());
         let dir = service_json
             .parent()
@@ -1080,10 +1091,9 @@ fn install_elevated(
         if ignition.is_file() {
             fs::copy(&ignition, service_json.with_extension("ign"))?;
         }
-        fs::rename(
-            &user_json,
-            user_json.with_extension(format!("json.{MOVED}")),
-        )?;
+        if source == user_json {
+            fs::rename(&user_json, &moved)?;
+        }
         log.line(&tr!(
             "✓ Machine {machine} übernommen, ohne Freigaben ({})",
             "✓ Machine {machine} taken over, without folder shares ({})",

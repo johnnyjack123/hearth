@@ -1,6 +1,6 @@
 //! The proxy server: one thread per client connection.
 
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::thread;
 use std::time::Duration;
@@ -108,18 +108,323 @@ fn handle(gateway: &Gateway, client: TcpStream) {
     };
     gateway.record(true, host, port, reason);
 
-    let _ = client.set_read_timeout(None);
-    let started = match &head.target {
+    match &head.target {
         Target::Tunnel { .. } => {
-            (&client).write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            if (&client)
+                .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                .is_err()
+            {
+                return;
+            }
+            // The tunnel must go where the rules allowed: inside it, a TLS
+            // name or an HTTP Host of another site on the same CDN reached
+            // anything (review of 1.12., finding 9).
+            let first = reader
+                .fill_buf()
+                .ok()
+                .and_then(|bytes| bytes.first().copied());
+            let tls = first == Some(0x16);
+            // Text that may be an HTTP request is read as one; other
+            // protocols (databases, SSH has its own banner first) pass.
+            let http = first.is_some_and(|b| b.is_ascii_alphabetic() || b.is_ascii_whitespace());
+            if tls {
+                let hello = read_hello(&mut reader);
+                let fits = hello.as_ref().is_ok_and(|(_, hello)| hello.fits(host));
+                let Ok((raw, _)) = hello else {
+                    return;
+                };
+                if !fits || upstream.writer.write_all(&raw).is_err() {
+                    let _ = client.shutdown(Shutdown::Both);
+                    return;
+                }
+                let _ = client.set_read_timeout(None);
+                relay(&client, reader, upstream);
+            } else if http {
+                let _ = client.set_read_timeout(None);
+                relay_http(&client, reader, upstream, host, port, None);
+            } else {
+                let _ = client.set_read_timeout(None);
+                relay(&client, reader, upstream);
+            }
         }
-        Target::Forward { .. } => match http::forward_head(&head) {
-            Some(text) => upstream.writer.write_all(text.as_bytes()),
-            None => return,
-        },
+        Target::Forward { .. } => {
+            let _ = client.set_read_timeout(None);
+            let checked = host.clone();
+            relay_http(&client, reader, upstream, &checked, port, Some(head));
+        }
+    }
+}
+
+/// The server name of a TLS ClientHello and whether it hides it.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Hello {
+    /// The `server_name` extension, lower case, without a trailing dot.
+    name: Option<String>,
+    /// Encrypted Client Hello (or its draft): the real name is hidden.
+    encrypted: bool,
+}
+
+impl Hello {
+    /// Whether the TLS session goes to `host`: the same name, or no name
+    /// for an IP address.
+    fn fits(&self, host: &Host) -> bool {
+        if self.encrypted {
+            return false;
+        }
+        match (host, &self.name) {
+            (Host::Name(allowed), Some(name)) => allowed.trim_end_matches('.') == name,
+            (Host::Ip(_), None) => true,
+            _ => false,
+        }
+    }
+}
+
+/// Largest ClientHello read; real ones are a few KB, with post-quantum
+/// key shares under 2 KB.
+const MAX_HELLO: usize = 64 * 1024;
+
+/// Reads the ClientHello at the start of a tunnel, which may span several
+/// records. Returns the bytes read (to forward as they are) and what the
+/// hello says.
+fn read_hello(reader: &mut impl Read) -> io::Result<(Vec<u8>, Hello)> {
+    let invalid = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_owned());
+    let mut raw = Vec::new();
+    let mut handshake = Vec::new();
+    loop {
+        let mut header = [0u8; 5];
+        reader.read_exact(&mut header)?;
+        if header[0] != 0x16 {
+            return Err(invalid("no TLS handshake"));
+        }
+        let length = usize::from(u16::from_be_bytes([header[3], header[4]]));
+        raw.extend_from_slice(&header);
+        let start = raw.len();
+        raw.resize(start + length, 0);
+        reader.read_exact(&mut raw[start..])?;
+        handshake.extend_from_slice(&raw[start..]);
+        if raw.len() > MAX_HELLO {
+            return Err(invalid("ClientHello too large"));
+        }
+        if handshake.len() < 4 {
+            continue;
+        }
+        if handshake[0] != 1 {
+            return Err(invalid("no ClientHello"));
+        }
+        let needed = 4
+            + (usize::from(handshake[1]) << 16
+                | usize::from(handshake[2]) << 8
+                | usize::from(handshake[3]));
+        if needed > MAX_HELLO {
+            return Err(invalid("ClientHello too large"));
+        }
+        if handshake.len() >= needed {
+            let hello =
+                parse_hello(&handshake[4..needed]).ok_or_else(|| invalid("bad ClientHello"))?;
+            return Ok((raw, hello));
+        }
+    }
+}
+
+/// Bytes of a message, read front to back.
+struct Bytes<'a>(&'a [u8]);
+
+impl<'a> Bytes<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        if self.0.len() < n {
+            return None;
+        }
+        let (head, rest) = self.0.split_at(n);
+        self.0 = rest;
+        Some(head)
+    }
+
+    fn u8(&mut self) -> Option<usize> {
+        self.take(1).map(|b| usize::from(b[0]))
+    }
+
+    fn u16(&mut self) -> Option<usize> {
+        self.take(2)
+            .map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))
+    }
+}
+
+/// The server name of a ClientHello body (RFC 8446, 4.1.2; RFC 6066, 3).
+fn parse_hello(body: &[u8]) -> Option<Hello> {
+    let mut hello = Hello::default();
+    let mut bytes = Bytes(body);
+    bytes.take(2 + 32)?;
+    let session = bytes.u8()?;
+    bytes.take(session)?;
+    let suites = bytes.u16()?;
+    bytes.take(suites)?;
+    let compression = bytes.u8()?;
+    bytes.take(compression)?;
+    if bytes.0.is_empty() {
+        return Some(hello);
+    }
+    let length = bytes.u16()?;
+    let mut extensions = Bytes(bytes.take(length)?);
+    while !extensions.0.is_empty() {
+        let kind = extensions.u16()?;
+        let length = extensions.u16()?;
+        let mut data = Bytes(extensions.take(length)?);
+        match kind {
+            0x0000 => {
+                let length = data.u16()?;
+                let mut names = Bytes(data.take(length)?);
+                while !names.0.is_empty() {
+                    let name_type = names.u8()?;
+                    let length = names.u16()?;
+                    let name = names.take(length)?;
+                    if name_type == 0 {
+                        // One host name only; a second is a trick.
+                        if hello.name.is_some() {
+                            return None;
+                        }
+                        let name = std::str::from_utf8(name).ok()?;
+                        hello.name = Some(name.trim_end_matches('.').to_ascii_lowercase());
+                    }
+                }
+            }
+            0xfe0d | 0xffce => hello.encrypted = true,
+            _ => {}
+        }
+    }
+    Some(hello)
+}
+
+/// Relays plain HTTP request by request: each one goes to the checked host,
+/// whatever Host it named, so keep-alive cannot switch to another site
+/// behind the same address (review of 1.12., finding 9). After an upgrade
+/// (WebSocket) the bytes pass as they are.
+fn relay_http(
+    client: &TcpStream,
+    mut from_client: BufReader<TcpStream>,
+    upstream: Upstream,
+    host: &Host,
+    port: u16,
+    first: Option<RequestHead>,
+) {
+    let Upstream {
+        mut writer,
+        mut reader,
+        socket,
+    } = upstream;
+    let host = host.clone();
+    let uploader = thread::Builder::new()
+        .name("upload".to_owned())
+        .stack_size(THREAD_STACK)
+        .spawn(move || {
+            let tunnel = first.is_none();
+            let mut next = first;
+            loop {
+                let head = match next.take() {
+                    Some(head) => head,
+                    // In a tunnel requests name a path and go to the
+                    // checked host; forwarded ones name a URL.
+                    None if tunnel => match http::read_tunneled_head(&mut from_client, &host, port)
+                    {
+                        Ok(head) => head,
+                        Err(_) => break,
+                    },
+                    None => match http::read_head(&mut from_client) {
+                        Ok(head) => head,
+                        Err(_) => break,
+                    },
+                };
+                let same = matches!(
+                    &head.target,
+                    Target::Forward { host: named, port: named_port, .. }
+                        if *named == host && *named_port == port
+                );
+                if !same {
+                    break;
+                }
+                let Some(text) = http::forward_head(&head) else {
+                    break;
+                };
+                if writer.write_all(text.as_bytes()).is_err() {
+                    break;
+                }
+                let upgrade = header(&head, "upgrade").is_some();
+                if copy_body(&head, &mut from_client, &mut writer).is_err() {
+                    break;
+                }
+                if upgrade {
+                    let _ = io::copy(&mut from_client, &mut writer);
+                    break;
+                }
+            }
+            writer.finish();
+        });
+    let _ = io::copy(&mut reader, &mut &*client);
+    let _ = client.shutdown(Shutdown::Both);
+    let _ = socket.shutdown(Shutdown::Both);
+    if let Ok(uploader) = uploader {
+        let _ = uploader.join();
+    }
+}
+
+fn header<'a>(head: &'a RequestHead, name: &str) -> Option<&'a str> {
+    head.headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+/// Copies the body of `head` (by `Content-Length` or chunked) and nothing
+/// after it.
+fn copy_body(
+    head: &RequestHead,
+    from: &mut BufReader<TcpStream>,
+    to: &mut impl Write,
+) -> io::Result<()> {
+    let invalid = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_owned());
+    if let Some(encoding) = header(head, "transfer-encoding") {
+        if !encoding.eq_ignore_ascii_case("chunked") {
+            return Err(invalid("unsupported transfer encoding"));
+        }
+        loop {
+            let mut line = Vec::new();
+            from.by_ref().take(4096).read_until(b'\n', &mut line)?;
+            if !line.ends_with(b"\n") {
+                return Err(invalid("bad chunk"));
+            }
+            to.write_all(&line)?;
+            let text = std::str::from_utf8(&line).map_err(|_| invalid("bad chunk"))?;
+            let size = text.trim().split(';').next().unwrap_or_default();
+            let size = u64::from_str_radix(size, 16).map_err(|_| invalid("bad chunk"))?;
+            if size == 0 {
+                // Trailer fields up to the empty line.
+                loop {
+                    let mut line = Vec::new();
+                    from.by_ref().take(8192).read_until(b'\n', &mut line)?;
+                    to.write_all(&line)?;
+                    if line == b"\r\n" || line == b"\n" || line.is_empty() {
+                        return Ok(());
+                    }
+                }
+            }
+            // The data and its CRLF.
+            let copied = io::copy(&mut from.by_ref().take(size + 2), to)?;
+            if copied != size + 2 {
+                return Err(invalid("short chunk"));
+            }
+        }
+    }
+    let length = match header(head, "content-length") {
+        Some(value) => value
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| invalid("bad length"))?,
+        None => 0,
     };
-    if started.is_ok() {
-        relay(&client, reader, upstream);
+    let copied = io::copy(&mut from.by_ref().take(length), to)?;
+    if copied == length {
+        Ok(())
+    } else {
+        Err(invalid("short body"))
     }
 }
 

@@ -29,10 +29,15 @@ pub enum HostCommand {
         #[arg(help = tr("ID der Freigabe", "ID of the approval"))]
         id: String,
         #[arg(long, help = tr(
-            "Für den ganzen Chat: denselben Befehl bzw. denselben Ordner nicht mehr fragen",
-            "For the whole chat: do not ask again for the same command or folder"
+            "Für den ganzen Chat: denselben Ordner nicht mehr fragen, denselben Befehl nicht,              bis das Modell etwas schreibt",
+            "For the whole chat: do not ask again for the same folder, nor for the same              command until the model writes something"
         ))]
         chat: bool,
+        #[arg(long, help = tr(
+            "Ohne Rückfrage freigeben (ohne Terminal nötig)",
+            "Approve without asking (needed without a terminal)"
+        ))]
+        yes: bool,
     },
     #[command(about = tr("Eine Freigabe ablehnen", "Deny an approval"))]
     Deny {
@@ -163,12 +168,13 @@ pub fn run(config: &ConfigDir, command: Option<HostCommand>) -> anyhow::Result<b
             Ok(true)
         }
         HostCommand::Revoke { id } => revoke(config, &id),
-        HostCommand::Approve { id, chat } => answer(
+        HostCommand::Approve { id, chat, yes } => answer(
             config,
             &id,
             if chat { Decision::Chat } else { Decision::Once },
+            yes,
         ),
-        HostCommand::Deny { id } => answer(config, &id, Decision::Deny),
+        HostCommand::Deny { id } => answer(config, &id, Decision::Deny, true),
         HostCommand::Watch => watch(config),
         HostCommand::Log { project, count } => {
             for entry in audit::recent(config.root(), &project, count) {
@@ -190,16 +196,33 @@ pub fn run(config: &ConfigDir, command: Option<HostCommand>) -> anyhow::Result<b
     }
 }
 
-fn answer(config: &ConfigDir, id: &str, decision: Decision) -> anyhow::Result<bool> {
+/// Answers a waiting approval. Approving shows what the id stands for and
+/// asks first: the id may come from a web page the server delivered, which
+/// could name a harmless command next to another's id (review of 1.12.,
+/// finding 18).
+fn answer(config: &ConfigDir, id: &str, decision: Decision, yes: bool) -> anyhow::Result<bool> {
     let id = id.trim().to_uppercase();
-    if !inbox::read_pending(config.root())
-        .iter()
-        .any(|item| item.id == id)
-    {
+    let Some(item) = inbox::read_pending(config.root())
+        .into_iter()
+        .find(|item| item.id == id)
+    else {
         bail!(tr!(
             "Keine offene Freigabe {id}. `hearth host` zeigt die offenen.",
             "No waiting approval {id}. `hearth host` shows the waiting ones."
         ));
+    };
+    if decision != Decision::Deny && !yes {
+        print_pending(&item);
+        if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
+            bail!(tr(
+                "Ohne Terminal nur mit --yes.",
+                "Without a terminal only with --yes."
+            ));
+        }
+        if !crate::project::confirm(tr("Das freigeben?", "Approve this?"), false)? {
+            println!("{}", tr("Nichts freigegeben.", "Nothing approved."));
+            return Ok(false);
+        }
     }
     inbox::submit(config.root(), &id, decision)?;
     println!(

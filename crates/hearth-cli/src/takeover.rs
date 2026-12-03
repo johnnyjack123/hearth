@@ -139,7 +139,7 @@ fn run(
     };
 
     step(report, "Änderungen prüfen");
-    let Some(checked) = review::inspect(config, &repo, &branch, Lang::De)? else {
+    let Some(checked) = review::inspect(config, &repo, &checked_commit, Lang::De)? else {
         report.state = TakeoverState::UpToDate;
         return Ok(());
     };
@@ -184,7 +184,7 @@ fn run(
     }
 
     step(report, "In den ausgecheckten Branch übernehmen");
-    match repo.merge(&branch) {
+    match repo.merge(&branch, &checked_commit) {
         Ok(MergeOutcome::UpToDate) => {
             report.state = TakeoverState::UpToDate;
             merge_request::forget_project(config, name);
@@ -329,7 +329,7 @@ pub fn approve(config: &ConfigDir, machine: &str, id: &str) -> anyhow::Result<bo
             project.path.display()
         )
     );
-    let Some(checked) = review::check(config, &repo, &request.branch)? else {
+    let Some(checked) = review::check(config, &repo, &request.branch, &request.commit)? else {
         println!(
             "{}",
             tr("Nichts mehr zu übernehmen.", "Nothing left to take over.")
@@ -368,7 +368,7 @@ pub fn approve(config: &ConfigDir, machine: &str, id: &str) -> anyhow::Result<bo
         );
         return Ok(false);
     }
-    let merged = crate::run::print_merge(&repo, &request.branch)?;
+    let merged = crate::run::print_merge(&repo, &request.branch, &request.commit)?;
     merge_request::remove(config, &request.id);
     if !merged {
         return Ok(false);

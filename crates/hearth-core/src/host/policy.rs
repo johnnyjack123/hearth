@@ -85,9 +85,23 @@ const PROTECTED_DIRS: &[&str] = &[
     ".cursor/",
     ".pi/",
     ".hearth/",
+    ".devcontainer/",
+    ".cargo/",
+    ".yarn/",
+    ".mvn/",
+    "gradle/wrapper/",
+    ".github/workflows/",
+    ".github/instructions/",
+    ".github/prompts/",
+    ".circleci/",
+    "node_modules/",
+    ".venv/",
 ];
 
 /// Single files with the same risk, by name anywhere in the project.
+/// Hook runners, package manager settings that run code, build wrappers and
+/// instructions for agents on the computer join them (review of 1.12.,
+/// findings 8 and 14).
 const PROTECTED_NAMES: &[&str] = &[
     ".gitattributes",
     ".gitmodules",
@@ -96,10 +110,56 @@ const PROTECTED_NAMES: &[&str] = &[
     ".envrc",
     "desktop.ini",
     "autorun.inf",
+    ".pre-commit-config.yaml",
+    "lefthook.yml",
+    "lefthook.yaml",
+    ".lefthook.yml",
+    ".simple-git-hooks.json",
+    ".simple-git-hooks.js",
+    ".simple-git-hooks.cjs",
+    ".pnpmfile.cjs",
+    ".pnpmfile.js",
+    ".pnpmfile.mjs",
+    "pnpm-workspace.yaml",
+    ".yarnrc",
+    ".yarnrc.yml",
+    "pip.conf",
+    "binding.gyp",
+    "gradle-wrapper.properties",
+    "maven-wrapper.properties",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+    ".gitlab-ci.yml",
+    "azure-pipelines.yml",
+    "jenkinsfile",
+    "agents.md",
+    "agent.md",
+    "claude.md",
+    "claude.local.md",
+    "gemini.md",
+    ".cursorrules",
+    ".windsurfrules",
+    "copilot-instructions.md",
 ];
 
-/// Endings Windows acts on when a folder is merely opened in Explorer.
-const PROTECTED_EXTENSIONS: &[&str] = &["lnk", "url", "scf", "library-ms"];
+/// Starts of names with the same risk (`.lintstagedrc.json`, `eslint.config.mjs`).
+const PROTECTED_PREFIXES: &[&str] = &[".lintstagedrc", "lint-staged.config.", "eslint.config."];
+
+/// Endings Windows acts on when a folder is merely opened in Explorer,
+/// programs a prompt in the folder would start instead of the real one
+/// (`git.bat`), and Python's startup files (`*.pth`).
+const PROTECTED_EXTENSIONS: &[&str] = &[
+    "lnk",
+    "url",
+    "scf",
+    "library-ms",
+    "bat",
+    "cmd",
+    "com",
+    "exe",
+    "scr",
+    "pth",
+];
 
 /// Names of likely secrets; reading them would send them to the server and
 /// the model's provider. `id_rsa` and friends also match with an ending
@@ -117,12 +177,25 @@ pub const SECRET_NAMES: &[&str] = &[
     "id_ed25519",
     "id_ecdsa",
     "id_dsa",
+    ".dev.vars",
+    "local.settings.json",
+    ".claude.json",
+    ".bash_history",
+    ".zsh_history",
+    ".python_history",
+    ".node_repl_history",
+    ".psql_history",
+    ".mysql_history",
+    ".sqlite_history",
 ];
+
+/// Starts of secret names (`client_secret_<id>.json` from Google).
+const SECRET_PREFIXES: &[&str] = &["client_secret"];
 
 /// Endings of keys, certificates with private parts, key stores and
 /// password databases.
 pub const SECRET_EXTENSIONS: &[&str] = &[
-    "pem", "key", "p12", "pfx", "p8", "ppk", "jks", "keystore", "kdbx",
+    "pem", "key", "p12", "pfx", "p8", "ppk", "jks", "keystore", "kdbx", "tfstate",
 ];
 
 /// Folders whose files are all secrets, compared in lower case with `/`
@@ -158,6 +231,26 @@ pub const SECRET_DIRS: &[&str] = &[
     ".config/vivaldi",
     "library/application support/google/chrome",
     "library/application support/firefox",
+    // More tools, histories and browsers (review of 1.12., finding 16).
+    ".git/config",
+    ".streamlit/secrets.toml",
+    ".cargo/credentials.toml",
+    ".cargo/credentials",
+    ".config/github-copilot",
+    ".codex/auth.json",
+    ".gemini/oauth_creds.json",
+    ".config/containers/auth.json",
+    ".local/share/fish/fish_history",
+    "appdata/roaming/github cli",
+    "appdata/roaming/gcloud",
+    "appdata/roaming/microsoft/windows/powershell/psreadline",
+    "appdata/roaming/opera software",
+    ".config/microsoft-edge",
+    ".config/opera",
+    "library/application support/microsoft edge",
+    "library/application support/bravesoftware",
+    "library/application support/chromium",
+    "library/application support/com.operasoftware.opera",
 ];
 
 /// Files and folders below the home folder that run something when the
@@ -182,6 +275,24 @@ pub const STARTUP_PATHS: &[&str] = &[
     "appdata/roaming/microsoft/windows/start menu/programs/startup",
     "documents/windowspowershell",
     "documents/powershell",
+    // More of them (review of 1.12., finding 17). PowerShell profiles in a
+    // Documents folder OneDrive moved count by name, see `is_startup`.
+    ".bash_aliases",
+    ".bashrc.d",
+    ".xprofile",
+    ".xinitrc",
+    ".xsession",
+    ".config/powershell",
+    ".local/bin",
+    ".local/share/applications",
+    ".claude",
+    ".cargo/config.toml",
+    ".cargo/config",
+    ".cargo/bin",
+    ".vscode/extensions",
+    ".config/code/user",
+    "appdata/roaming/code/user",
+    "library/application support/code/user",
 ];
 
 /// The operating system's own folders; nothing in them is the agent's
@@ -234,6 +345,9 @@ pub struct Policy {
     system: Vec<PathBuf>,
     home: Option<PathBuf>,
     writes_ask: bool,
+    /// The repository's own hook folders (`core.hooksPath`), relative,
+    /// lower case with a trailing `/`.
+    hook_dirs: Vec<String>,
 }
 
 impl Policy {
@@ -260,12 +374,14 @@ impl Policy {
         let home = crate::paths::home_dir()
             .ok()
             .map(|home| resolve_existing(&home));
+        let hook_dirs = hook_dirs(&root);
         Ok(Policy {
             root,
             hearth,
             system,
             home,
             writes_ask,
+            hook_dirs,
         })
     }
 
@@ -292,7 +408,16 @@ impl Policy {
         } else {
             self.root.join(&expanded)
         };
-        let path = resolve_existing(&lexical(&joined));
+        let lexical = lexical(&joined);
+        // A link without a target: the file system follows it on write,
+        // the check would not (review of 1.12., finding 7).
+        if let Some(link) = dangling_link(&lexical) {
+            return Err(ToolError::new(format!(
+                "'{}' is a link whose target does not exist; hearth does not follow it.",
+                link.display()
+            )));
+        }
+        let path = resolve_existing(&lexical);
         let relative = relative_to(&path, &self.root);
         Ok(Resolved { path, relative })
     }
@@ -324,13 +449,18 @@ impl Policy {
             // Creating `.env` from the example is ordinary work; overwriting
             // the user's own is not done without asking.
             Access::Write if secret => Verdict::Ask(Reason::Secret),
-            Access::Write if is_protected(relative) => Verdict::Ask(Reason::Protected),
+            Access::Write if is_protected(relative) || self.in_hook_dir(relative) => {
+                Verdict::Ask(Reason::Protected)
+            }
+            // A project in the home folder (dotfiles): its startup files
+            // run at the next login just the same (review of 1.12., finding 17).
+            Access::Write if self.is_startup(&path.path) => Verdict::Ask(Reason::Protected),
             Access::Write if self.writes_ask => Verdict::Ask(Reason::WritesAsk),
             Access::Write => Verdict::Free,
         }
     }
 
-    /// Whether `path` (outside the project) is a startup file of the user.
+    /// Whether `path` is a startup file of the user.
     fn is_startup(&self, path: &Path) -> bool {
         let Some(relative) = self
             .home
@@ -340,10 +470,75 @@ impl Policy {
             return false;
         };
         let lower = relative.to_lowercase();
+        let name = lower.rsplit('/').next().unwrap_or(&lower);
         STARTUP_PATHS
             .iter()
             .any(|entry| lower == *entry || lower.starts_with(&format!("{entry}/")))
+            // PowerShell profiles, wherever OneDrive put Documents.
+            || (name.ends_with("profile.ps1") && (lower.contains("powershell/")))
     }
+
+    /// Whether `relative` lies in a hook folder the repository names itself.
+    fn in_hook_dir(&self, relative: &str) -> bool {
+        let lower = format!("{}/", relative.to_lowercase());
+        self.hook_dirs
+            .iter()
+            .any(|dir| lower.starts_with(dir.as_str()))
+    }
+}
+
+/// The hook folders the project's git configuration names inside it
+/// (`core.hooksPath`); git runs what is there on commit and checkout.
+fn hook_dirs(root: &Path) -> Vec<String> {
+    let Ok(git) = crate::sync::find_git() else {
+        return Vec::new();
+    };
+    let mut command = std::process::Command::new(git);
+    command
+        .arg("-C")
+        .arg(root)
+        .args(["config", "--get-all", "core.hooksPath"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(0x0800_0000);
+    }
+    let Ok(output) = command.output() else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|dir| {
+            let dir = dir.trim().replace('\\', "/");
+            let dir = dir.trim_start_matches("./").trim_end_matches('/');
+            let inside = !dir.is_empty()
+                && !dir.starts_with('/')
+                && !dir.starts_with('~')
+                && dir.chars().nth(1) != Some(':')
+                && !dir.split('/').any(|part| part == "..");
+            inside.then(|| format!("{}/", dir.to_lowercase()))
+        })
+        .collect()
+}
+
+/// The first part of `path` that is a link whose target is missing (or a
+/// loop): such a link cannot be resolved for the check, yet writing through
+/// it creates its target, wherever that is.
+fn dangling_link(path: &Path) -> Option<PathBuf> {
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        current.push(component.as_os_str());
+        let Ok(meta) = std::fs::symlink_metadata(&current) else {
+            // Nothing there: neither are the parts below it.
+            return None;
+        };
+        if meta.file_type().is_symlink() && std::fs::metadata(&current).is_err() {
+            return Some(current);
+        }
+    }
+    None
 }
 
 /// Refuses what Windows treats specially, on every system: a model's
@@ -367,13 +562,27 @@ fn refuse_special(input: &str) -> Result<(), ToolError> {
         }
     }
     for part in normalized.split('/') {
+        // Windows drops dots and spaces at the end of a name: `.vscode.`
+        // writes `.vscode` while the rules saw another name (review of
+        // 1.12., finding 6).
+        if part != "." && part != ".." && (part.ends_with('.') || part.ends_with(' ')) {
+            return Err(ToolError::new(format!(
+                "'{part}' ends with a dot or a space, which Windows drops; name it without."
+            )));
+        }
         let stem = part.split('.').next().unwrap_or("").to_ascii_uppercase();
+        let port = stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"));
         let reserved = matches!(
             stem.as_str(),
             "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-        ) || ((stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.len() == 4
-            && stem.as_bytes()[3].is_ascii_digit());
+        ) || port.is_some_and(|number| {
+            matches!(
+                number,
+                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        });
         if reserved && cfg!(windows) {
             return Err(ToolError::new(format!(
                 "'{part}' is a device name on Windows, not a file."
@@ -497,6 +706,9 @@ pub fn is_protected(relative: &str) -> bool {
     }
     let name = lower.rsplit('/').next().unwrap_or(&lower);
     PROTECTED_NAMES.contains(&name)
+        || PROTECTED_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
         || extension(name).is_some_and(|ext| PROTECTED_EXTENSIONS.contains(&ext.as_str()))
 }
 
@@ -511,6 +723,12 @@ fn is_secret_name(name: &str, in_command: bool) -> bool {
         // Templates without values, also their copies (`.env.example.bak`).
         let first = rest.split('.').next().unwrap_or(rest);
         return !matches!(first, "example" | "sample" | "template" | "dist");
+    }
+    if SECRET_PREFIXES
+        .iter()
+        .any(|prefix| name.starts_with(prefix) && name.ends_with(".json"))
+    {
+        return true;
     }
     if SECRET_NAMES
         .iter()

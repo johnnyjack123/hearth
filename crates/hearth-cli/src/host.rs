@@ -176,10 +176,14 @@ impl Broker {
     }
 
     fn publish(&self) {
-        let pending: Vec<inbox::Pending> = lock(&self.waiting)
+        let mut pending: Vec<inbox::Pending> = lock(&self.waiting)
             .values()
             .map(|waiting| waiting.info.clone())
             .collect();
+        // Oldest first, always the same order: cards that jumped under the
+        // pointer let a click answer another question (review of 1.12.,
+        // finding 46).
+        pending.sort_by(|a, b| (a.since, &a.id).cmp(&(b.since, &b.id)));
         if let Err(error) = inbox::write_pending(self.config.root(), &pending) {
             say(
                 self.mode,
@@ -455,6 +459,14 @@ impl Broker {
         lock(&self.running).insert(key.clone(), Arc::clone(&cancel));
         let output = session.execute(&tool, &cancel);
         lock(&self.running).remove(&key);
+        if matches!(tool, ToolCall::Write { .. } | ToolCall::Edit { .. }) && !output.is_error {
+            let dropped = lock(&self.chats)
+                .get_mut(&call.session)
+                .is_some_and(|chat| chat.session.wrote());
+            if dropped {
+                self.publish_grants(&call.session);
+            }
+        }
         let mut entry = audit::Entry::now(&call.session, tool.name(), &target, decision, by);
         entry.exit = output.exit_code;
         entry.error = output.is_error;

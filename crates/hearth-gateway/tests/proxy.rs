@@ -145,10 +145,56 @@ fn connect(proxy: SocketAddr, target: &str) -> Response {
 
 fn assert_echo(mut response: Response) {
     assert_eq!(response.status, 200);
-    response.reader.get_mut().write_all(b"ping\n").unwrap();
+    // Neither TLS nor HTTP: such bytes pass a tunnel as they are.
+    response.reader.get_mut().write_all(b"\x00ping\n").unwrap();
     let mut line = String::new();
     response.reader.read_line(&mut line).unwrap();
-    assert_eq!(line, "ping\n");
+    assert_eq!(line, "\0ping\n");
+}
+
+/// A TLS ClientHello record naming `name` (a minimal but well-formed one).
+fn client_hello(name: Option<&str>, encrypted: bool) -> Vec<u8> {
+    let mut extensions = Vec::new();
+    if let Some(name) = name {
+        let name = name.as_bytes();
+        let mut list = vec![0u8];
+        list.extend_from_slice(&(name.len() as u16).to_be_bytes());
+        list.extend_from_slice(name);
+        let mut data = (list.len() as u16).to_be_bytes().to_vec();
+        data.extend_from_slice(&list);
+        extensions.extend_from_slice(&[0, 0]);
+        extensions.extend_from_slice(&(data.len() as u16).to_be_bytes());
+        extensions.extend_from_slice(&data);
+    }
+    if encrypted {
+        extensions.extend_from_slice(&[0xfe, 0x0d, 0, 1, 0]);
+    }
+    let mut body = vec![3, 3];
+    body.extend_from_slice(&[7; 32]);
+    body.push(0);
+    body.extend_from_slice(&[0, 2, 0x13, 0x01]);
+    body.extend_from_slice(&[1, 0]);
+    body.extend_from_slice(&(extensions.len() as u16).to_be_bytes());
+    body.extend_from_slice(&extensions);
+    let mut handshake = vec![1];
+    handshake.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
+    handshake.extend_from_slice(&body);
+    let mut record = vec![0x16, 3, 1];
+    record.extend_from_slice(&(handshake.len() as u16).to_be_bytes());
+    record.extend_from_slice(&handshake);
+    record
+}
+
+/// Sends `hello` through a tunnel; whether it came back from the echo
+/// server (else the gateway closed the tunnel).
+fn hello_passes(proxy: SocketAddr, target: &str, hello: &[u8]) -> bool {
+    let mut response = connect(proxy, target);
+    assert_eq!(response.status, 200);
+    if response.reader.get_mut().write_all(hello).is_err() {
+        return false;
+    }
+    let mut back = vec![0u8; hello.len()];
+    response.reader.read_exact(&mut back).is_ok() && back == hello
 }
 
 /// A control connection, as `hearth-gateway ctl` would relay it. Events
@@ -796,4 +842,52 @@ mod tls {
         assert!(body.contains("not valid for name"), "{body}");
         assert!(!body.contains(token), "{body}");
     }
+}
+
+#[test]
+fn tunnels_go_only_where_the_rules_allowed() {
+    let echo = echo_server();
+    let (gateway, proxy) = start(allow_loopback);
+    Control::open(&gateway).send("policy allowlist noask allowed.test -");
+    let target = format!("allowed.test:{echo}");
+    // The TLS name must be the host of the CONNECT.
+    assert!(hello_passes(
+        proxy,
+        &target,
+        &client_hello(Some("allowed.test"), false)
+    ));
+    assert!(hello_passes(
+        proxy,
+        &target,
+        &client_hello(Some("Allowed.Test."), false)
+    ));
+    assert!(!hello_passes(
+        proxy,
+        &target,
+        &client_hello(Some("evil.example"), false)
+    ));
+    assert!(!hello_passes(proxy, &target, &client_hello(None, false)));
+    assert!(!hello_passes(
+        proxy,
+        &target,
+        &client_hello(Some("allowed.test"), true)
+    ));
+
+    // Plain HTTP in the tunnel goes to the checked host, whatever it names,
+    // also on the second request of the connection.
+    let (http, heads) = http_server();
+    let target = format!("allowed.test:{http}");
+    let mut response = connect(proxy, &target);
+    assert_eq!(response.status, 200);
+    response
+        .reader
+        .get_mut()
+        .write_all(b"GET /a HTTP/1.1\r\nHost: evil.example\r\n\r\n")
+        .unwrap();
+    let head = heads.recv_timeout(Duration::from_secs(10)).unwrap();
+    let host = head
+        .iter()
+        .find_map(|line| line.strip_prefix("Host: "))
+        .unwrap();
+    assert!(host.starts_with("allowed.test"), "{head:?}");
 }

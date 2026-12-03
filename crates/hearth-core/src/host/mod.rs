@@ -263,7 +263,16 @@ impl Request {
     /// Whether "for this chat" is offered: commands (that exact text) and
     /// reads; every write outside the free area asks on its own.
     pub fn chat_wide(&self) -> bool {
-        !matches!(self, Request::Write { .. })
+        match self {
+            Request::Write { .. } => false,
+            // The home folder or above for the whole chat would open every
+            // secret no rule names (review of 1.12., finding 16).
+            Request::Read {
+                path, folder: true, ..
+            } => !crate::paths::home_dir()
+                .is_ok_and(|home| home.starts_with(path) || Path::new(path).parent().is_none()),
+            _ => true,
+        }
     }
 }
 
@@ -442,6 +451,15 @@ impl Session {
         })
     }
 
+    /// The model wrote in the project: commands allowed for the chat would
+    /// now run what it just wrote (`npm test` after a new `postinstall`),
+    /// so they ask again (review of 1.12., finding 15). Whether any went.
+    pub fn wrote(&mut self) -> bool {
+        let before = self.grants.len();
+        self.grants.retain(|grant| grant.kind != GrantKind::Command);
+        self.grants.len() != before
+    }
+
     fn granted_command(&self, command: &str) -> bool {
         self.grants
             .iter()
@@ -517,6 +535,9 @@ impl Session {
         if decision != Decision::Chat {
             return false;
         }
+        if !request.chat_wide() {
+            return false;
+        }
         let (kind, target) = match request {
             Request::Command { command, .. } => (GrantKind::Command, command.clone()),
             Request::Read {
@@ -557,10 +578,10 @@ impl Session {
                 .resolved(path)
                 .and_then(|r| tools::read(&r.path, &r.display(), *offset, *limit)),
             ToolCall::Write { path, content } => self
-                .resolved(path)
+                .checked(path, Access::Write)
                 .and_then(|r| tools::write(&r.path, &r.display(), content)),
             ToolCall::Edit { path, edits } => self
-                .resolved(path)
+                .checked(path, Access::Write)
                 .and_then(|r| tools::edit(&r.path, &r.display(), edits)),
             ToolCall::List { path } => self
                 .folder(path.as_deref())
@@ -590,7 +611,18 @@ impl Session {
     }
 
     fn resolved(&self, path: &str) -> Result<Resolved, ToolError> {
-        self.policy.resolve(path)
+        self.checked(path, Access::Read)
+    }
+
+    /// Resolves `path` again and refuses what the rules never allow: the
+    /// files may have changed since the call was planned or approved (a
+    /// link put in place meanwhile; review of 1.12., note 62).
+    fn checked(&self, path: &str, access: Access) -> Result<Resolved, ToolError> {
+        let resolved = self.policy.resolve(path)?;
+        match self.policy.check(&resolved, access) {
+            Verdict::Deny(reason) => Err(ToolError::new(refusal(&resolved.display(), &reason))),
+            _ => Ok(resolved),
+        }
     }
 
     fn folder(&self, path: Option<&str>) -> Result<Resolved, ToolError> {

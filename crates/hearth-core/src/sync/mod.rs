@@ -18,7 +18,7 @@ mod host;
 
 pub use bundle::BundleHeader;
 pub use host::{
-    HostRepo, ImportOutcome, Incoming, IncomingFile, MergeOutcome, file_list, find_git,
+    FileTexts, HostRepo, ImportOutcome, Incoming, IncomingFile, MergeOutcome, file_list, find_git,
 };
 
 use crate::lang::tr;
@@ -444,15 +444,34 @@ fn unexpected_output(output: &str) -> Error {
 /// out of the container, so an agent cannot smuggle terminal escape sequences
 /// into the user's terminal through error messages.
 pub fn sanitize(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c.is_control() && c != '\n' && c != '\t' {
-                '�'
-            } else {
-                c
-            }
-        })
-        .collect()
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() && c != '\n' && c != '\t' {
+            out.push('�');
+        } else if is_hidden_format(c) {
+            // Direction marks reorder what the terminal shows and invisible
+            // characters hide text (review of 1.12., finding 45).
+            out.push_str(&format!("<U+{:04X}>", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Format characters that change or hide what is shown: direction marks,
+/// isolates and overrides, zero-width characters, line and paragraph
+/// separators, the byte order mark.
+fn is_hidden_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
 }
 
 #[cfg(test)]

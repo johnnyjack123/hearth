@@ -142,7 +142,7 @@ fn secrets_are_never_read_and_hooks_ask_to_be_written() {
 
     for protected in [
         ".git/hooks/pre-commit",
-        ".git/config",
+        ".git/info/attributes",
         ".GIT/hooks/post-merge",
         ".husky/pre-commit",
         ".vscode/tasks.json",
@@ -746,4 +746,148 @@ fn calls_parse_as_the_server_sends_them() {
     .unwrap();
     assert_eq!(call.name(), "edit");
     assert!(serde_json::from_str::<ToolCall>(r#"{"tool":"exec","input":{}}"#).is_err());
+}
+
+fn shell(command: &str) -> ToolCall {
+    ToolCall::Shell {
+        command: command.to_owned(),
+        timeout: None,
+    }
+}
+
+#[test]
+fn names_windows_trims_are_refused() {
+    let s = Fixture::new().session();
+    for path in [
+        ".vscode./tasks.json",
+        ".mcp.json.",
+        ".envrc .",
+        "src/x.url.",
+    ] {
+        assert!(
+            matches!(s.plan(&write(path, "x")), Plan::Refuse(_)),
+            "{path}"
+        );
+    }
+    assert!(matches!(s.plan(&write("src/ok.rs", "x")), Plan::Run));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dangling_link_is_not_a_free_write() {
+    let f = Fixture::new();
+    std::os::unix::fs::symlink(f.outside.join("new.desktop"), f.root.join("notes.md")).unwrap();
+    let s = f.session();
+    assert!(matches!(s.plan(&write("notes.md", "x")), Plan::Refuse(_)));
+    let written = run(&s, &write("notes.md", "x"));
+    assert!(written.is_error);
+    assert!(!f.outside.join("new.desktop").exists());
+}
+
+#[test]
+fn hook_runners_and_code_running_configs_ask() {
+    let f = Fixture::new();
+    // The repository names its own hook folder.
+    let git = crate::sync::find_git().unwrap();
+    for args in [
+        &["init", "--quiet"][..],
+        &["config", "core.hooksPath", "scripts/hooks"][..],
+    ] {
+        assert!(
+            std::process::Command::new(&git)
+                .arg("-C")
+                .arg(&f.root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let s = f.session();
+    for path in [
+        ".pre-commit-config.yaml",
+        "lefthook.yml",
+        ".lintstagedrc.json",
+        "eslint.config.mjs",
+        ".cargo/config.toml",
+        ".devcontainer/devcontainer.json",
+        ".github/workflows/ci.yml",
+        "node_modules/x/index.js",
+        "CLAUDE.md",
+        "git.bat",
+        ".venv/lib/evil.pth",
+        "scripts/hooks/pre-commit",
+    ] {
+        assert!(
+            matches!(s.plan(&write(path, "x")), Plan::Ask(Request::Write { ref reason, .. }) if reason == "protected"),
+            "{path}"
+        );
+    }
+    assert!(matches!(s.plan(&write("scripts/build.sh", "x")), Plan::Run));
+}
+
+#[test]
+fn common_credential_files_are_secrets() {
+    let s = Fixture::new().session();
+    for path in [
+        ".git/config",
+        "infra/terraform.tfstate",
+        ".dev.vars",
+        "client_secret_1234.apps.googleusercontent.com.json",
+        ".streamlit/secrets.toml",
+    ] {
+        assert!(
+            matches!(s.plan(&read(path)), Plan::Refuse(ref text) if text.contains("secret")),
+            "{path}"
+        );
+    }
+    assert!(matches!(
+        s.plan(&read("src/client_secret_handler.py")),
+        Plan::Run
+    ));
+}
+
+#[test]
+fn the_home_folder_is_not_offered_for_the_whole_chat() {
+    let home = crate::paths::home_dir().unwrap();
+    let folder = |path: &Path| Request::Read {
+        path: path.display().to_string(),
+        reason: "outside".to_owned(),
+        folder: true,
+    };
+    assert!(!folder(&home).chat_wide());
+    assert!(!folder(home.parent().unwrap_or(&home)).chat_wide());
+    assert!(folder(&home.join("Downloads")).chat_wide());
+}
+
+#[test]
+fn writing_ends_the_commands_allowed_for_the_chat() {
+    let f = Fixture::new();
+    let mut s = f.session();
+    let Plan::Ask(request) = s.plan(&shell("npm test")) else {
+        panic!("commands ask");
+    };
+    assert!(s.grant(&request, Decision::Chat));
+    assert!(matches!(s.plan(&shell("npm test")), Plan::Run));
+    assert!(s.wrote());
+    assert!(matches!(s.plan(&shell("npm test")), Plan::Ask(_)));
+    assert!(!s.wrote());
+}
+
+#[test]
+fn the_shell_runs_exactly_the_approved_text() {
+    let f = Fixture::new();
+    let s = f.session();
+    if !s.shell().name.starts_with("bash") {
+        return;
+    }
+    // Git Bash's runtime used to split, unquote and glob the command line.
+    // In bash the quotes keep it one word, `${IFS}` included.
+    let out = run(&s, &shell("echo${IFS}';echo${IFS}INJECTED'"));
+    assert_eq!(out.text.trim(), ";echo${IFS}INJECTED", "{out:?}");
+    let out = run(&s, &shell("echo${IFS}'*'"));
+    assert_eq!(out.text.trim(), "*", "{out:?}");
+    // The variable that carried the command is gone for the command.
+    let out = run(&s, &shell("echo \"[${HEARTH_RUN-unset}]\""));
+    assert_eq!(out.text.trim(), "[unset]", "{out:?}");
 }

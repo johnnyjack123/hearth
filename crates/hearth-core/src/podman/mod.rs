@@ -352,6 +352,41 @@ impl PodmanProvider {
         Ok(self.network(name)?.map(|network| network.internal))
     }
 
+    /// Connects `container` to `network` as well. Only for tests: a test
+    /// server in a project's network that the gateway must find by name,
+    /// now that internal networks have no DNS. Hearth itself never puts a
+    /// container of its own into a second network this way.
+    #[doc(hidden)]
+    pub fn connect_network_for_tests(&self, container: &str, network: &str) -> Result<()> {
+        validate_resource_name(tr("Containername", "container name"), container)?;
+        validate_resource_name(tr("Netz", "network"), network)?;
+        self.run(
+            "network connect",
+            &["network", "connect", network, container],
+        )?;
+        Ok(())
+    }
+
+    /// Removes every container attached to the network `name`.
+    fn remove_containers_in(&self, name: &str) -> Result<()> {
+        validate_resource_name(tr("Netz", "network"), name)?;
+        let filter = format!("network={name}");
+        let json = self.run(
+            "ps",
+            &["ps", "--all", "--filter", &filter, "--format", "json"],
+        )?;
+        let containers: Vec<RawContainer> =
+            serde_json::from_str(&json).map_err(|e| unexpected("ps", e))?;
+        for name in containers
+            .into_iter()
+            .filter_map(|c| c.names.into_iter().next())
+        {
+            validate_resource_name(tr("Containername", "container name"), &name)?;
+            self.run("rm", &["rm", "--force", "--time", "0", &name])?;
+        }
+        Ok(())
+    }
+
     fn network(&self, name: &str) -> Result<Option<RawNetwork>> {
         if !self.exists("network exists", &["network", "exists", name])? {
             return Ok(None);
@@ -501,12 +536,25 @@ impl Provider for PodmanProvider {
 
     fn ensure_network(&self, network: &NetworkSpec) -> Result<()> {
         let args = args::network_create(network)?;
-        match self.network_internal(&network.name)? {
+        match self
+            .network(&network.name)?
+            .map(|found| (found.internal, found.dns_enabled))
+        {
             None => {
                 self.run("network create", &args)?;
                 Ok(())
             }
-            Some(internal) if internal == network.internal => Ok(()),
+            // Internal networks of hearth before 0.4.2 had a DNS server, a
+            // way out past the gateway (review of 1.12., finding 10). They
+            // are made anew, with the containers in them; data lives in
+            // volumes, and the callers create the containers again.
+            Some((true, true)) if network.internal => {
+                self.remove_containers_in(&network.name)?;
+                self.run("network rm", &["network", "rm", &network.name])?;
+                self.run("network create", &args)?;
+                Ok(())
+            }
+            Some((internal, _)) if internal == network.internal => Ok(()),
             Some(_) if network.internal => Err(Error::NetworkNotInternal(network.name.clone())),
             Some(_) => Err(Error::Unsupported(tr!(
                 "Netz {} existiert bereits als internes Netz",
@@ -564,7 +612,8 @@ impl Provider for PodmanProvider {
     fn create_container(&self, spec: &ContainerSpec) -> Result<()> {
         args::container_create(spec, "0.0.0.0")?;
         let network = match self.network(&spec.network)? {
-            Some(network) if network.internal => network,
+            Some(network) if network.internal && !network.dns_enabled => network,
+            Some(network) if network.internal => return Err(dns_on(&spec.network)),
             Some(_) => return Err(Error::NetworkNotInternal(spec.network.clone())),
             None => {
                 return Err(Error::Unsupported(tr!(
@@ -588,7 +637,8 @@ impl Provider for PodmanProvider {
             ))
         };
         let internal = match self.network(&spec.internal_network)? {
-            Some(network) if network.internal => network,
+            Some(network) if network.internal && !network.dns_enabled => network,
+            Some(network) if network.internal => return Err(dns_on(&spec.internal_network)),
             Some(_) => return Err(Error::NetworkNotInternal(spec.internal_network.clone())),
             None => return Err(missing(&spec.internal_network)),
         };
@@ -663,11 +713,52 @@ impl Provider for PodmanProvider {
                 .to_owned(),
             ));
         }
-        let output = self.output(&args::exec(exec)?)?;
+        // What runs in the container decides how much it prints: a
+        // `core.fsmonitor` of the agent flooded the output of the sync
+        // scripts (review of 1.12., finding 49). The rest is read and
+        // dropped, so the process does not block on a full pipe.
+        let mut cmd = self.command()?;
+        cmd.args(args::exec(exec)?)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().map_err(|source| Error::Spawn {
+            program: self.podman.clone(),
+            source,
+        })?;
+        let bounded = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+            std::thread::spawn(move || {
+                let mut kept = Vec::new();
+                if let Some(mut pipe) = pipe {
+                    let _ = std::io::Read::read_to_end(
+                        &mut std::io::Read::take(&mut pipe, MAX_EXEC_OUTPUT),
+                        &mut kept,
+                    );
+                    let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+                }
+                String::from_utf8_lossy(&kept).into_owned()
+            })
+        };
+        let stdout = bounded(
+            child
+                .stdout
+                .take()
+                .map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
+        );
+        let stderr = bounded(
+            child
+                .stderr
+                .take()
+                .map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
+        );
+        let status = child.wait().map_err(|source| Error::Spawn {
+            program: self.podman.clone(),
+            source,
+        })?;
         Ok(ExecOutput {
-            code: output.status.code().unwrap_or(137),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            code: status.code().unwrap_or(137),
+            stdout: stdout.join().unwrap_or_default(),
+            stderr: stderr.join().unwrap_or_default(),
         })
     }
 
@@ -853,6 +944,9 @@ fn writing(path: &Path) -> String {
     tr!("{} schreiben", "writing {}", path.display())
 }
 
+/// Bytes kept of each stream of [`Provider::exec_output`].
+const MAX_EXEC_OUTPUT: u64 = 8 << 20;
+
 fn command_error(action: &str, output: &Output) -> Error {
     Error::Command {
         action: action.to_owned(),
@@ -954,8 +1048,23 @@ struct RawVolume {
 struct RawNetwork {
     #[serde(default)]
     internal: bool,
+    /// Missing counts as on: only a network known to be without DNS is.
+    #[serde(default = "dns_by_default")]
+    dns_enabled: bool,
     #[serde(default)]
     subnets: Vec<RawSubnet>,
+}
+
+fn dns_by_default() -> bool {
+    true
+}
+
+/// An internal network that still answers DNS: no container goes into it.
+fn dns_on(network: &str) -> Error {
+    Error::Unsupported(tr!(
+        "Netz {network} hat noch einen DNS-Server; hearth legt es beim nächsten Start neu an",
+        "Network {network} still has a DNS server; hearth makes it anew on the next start"
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1038,6 +1147,10 @@ mod tests {
             r#"[{"name":"hearth-net-demo","driver":"bridge","internal":true,"dns_enabled":true}]"#;
         let networks: Vec<RawNetwork> = serde_json::from_str(net).unwrap();
         assert!(networks[0].internal);
+        assert!(networks[0].dns_enabled);
+        let quiet = r#"[{"name":"n","internal":true,"dns_enabled":false}]"#;
+        let networks: Vec<RawNetwork> = serde_json::from_str(quiet).unwrap();
+        assert!(!networks[0].dns_enabled);
     }
 
     #[test]

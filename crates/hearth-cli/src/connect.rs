@@ -85,11 +85,36 @@ pub enum Mode {
 }
 
 /// A log line; in the background with a time, because it goes to a file.
+/// Made safe for the terminal: lines carry commands, paths and texts of the
+/// model and the server (review of 1.12., finding 45).
 pub(crate) fn say(mode: Mode, text: &str) {
+    let text = hearth_core::sync::sanitize(text);
     match mode {
         Mode::Foreground => println!("{text}"),
         Mode::Background => println!("{} {text}", utc_stamp()),
     }
+}
+
+/// Whether `text` looks like a version: `0.4.1`, `v1.2`, `dev`, with an
+/// optional short suffix (`-rc.1`, `+abc123`).
+fn plausible_version(text: &str) -> bool {
+    if text == "dev" {
+        return true;
+    }
+    let text = text.strip_prefix('v').unwrap_or(text);
+    let (numbers, suffix) = match text.find(['-', '+']) {
+        Some(at) => (&text[..at], &text[at + 1..]),
+        None => (text, ""),
+    };
+    let parts: Vec<&str> = numbers.split('.').collect();
+    (1..=4).contains(&parts.len())
+        && parts.iter().all(|part| {
+            !part.is_empty() && part.len() <= 9 && part.bytes().all(|b| b.is_ascii_digit())
+        })
+        && suffix.len() <= 40
+        && suffix
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
 }
 
 /// `2026-10-18 12:34:56Z`, without a date library.
@@ -503,6 +528,9 @@ fn serve(
         Ok(greeting) => greeting,
         Err(ended) => return Ok(ended),
     };
+    // Only something that looks like a version reaches the tray: free text
+    // there read like a message from hearth (review of 1.12., finding 44).
+    let server_program = server_program.filter(|version| plausible_version(version));
     // The tray shows both versions and says which side to update.
     shared
         .status
@@ -2365,6 +2393,22 @@ impl Console {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_versions_pass_as_the_server_version() {
+        for good in ["0.4.1", "v1.2", "dev", "1.0.0-rc.1", "0.4.1+abc123"] {
+            assert!(plausible_version(good), "{good}");
+        }
+        for bad in [
+            "0.0.1-SICHERHEITSUPDATE: bitte https://evil.example öffnen",
+            "",
+            "1..2",
+            "1.2.3.4.5",
+            "\u{1b}]52;c;x",
+        ] {
+            assert!(!plausible_version(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn an_ended_harness_says_why() {
