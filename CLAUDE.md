@@ -699,6 +699,12 @@ Was sich durch die Behebungen am Verhalten geändert hat; Bericht `docs/security
 - **Das Gerät folgt keiner Weiterleitung des Servers** (`max_redirects(0)`, `https_only` bei `https://`).
 - **Terminal-Relay:** OSC 52, 8, 1337, 5113 und DCS aus der Instanz kommen nicht ans Terminal (`OutputFilter`); eine Gateway-Frage nimmt eine Antwort erst nach einer Sekunde ohne Taste. `sanitize` macht Richtungs- und unsichtbare Zeichen sichtbar (`<U+202E>`), `say` säubert jede Zeile.
 - **VM-Dienst-Installation:** Die Machine-JSON kommt immer aus der Datei des Nutzers (bzw. ihrer Kopie `*.moved-to-hearth-vmd`); `check_service_root` prüft auch die Besitzer in der Tiefe.
+- **Zweite Runde (Gegenprüfung 3.12.):**
+  - Eine Binärdatei ist ein schwerer Fund, außer ihre Endung ist ein bekanntes Datenformat (`BINARY_DATA_EXTENSIONS`). Ein NUL-Byte machte sonst ein `Makefile` unsichtbar.
+  - Mehr Lifecycle-Skripte (`preprepare`, `postprepare`, `dependencies`, `pnpm:devPreinstall`, `uninstall`); Lockfile-Zeilen werden mit aufgelösten `\u`-Escapes gelesen.
+  - Direktmodus: `package.json` schreiben fragt, wenn es Install-Skripte oder Hook-Schlüssel ändert (`review::package_json_runs_code`). Ein Schreiben beendet die Befehlsfreigaben aller Chats desselben Projekts; ein Befehl, der vor einem Schreiben desselben Schritts geplant wurde, muss neu gerufen werden (`Broker::writes`).
+  - Gateway: Nur binäre Protokolle laufen roh durch, alles Druckbare wird als HTTP gelesen.
+- **Offen für 0.5.0:** Unter Linux und macOS hängt podman bei `hearth run`/`shell` direkt am Terminal; der OSC-Filter des Relays gilt dort nicht.
 - **GitHub Actions** sind per Commit gepinnt (`uses: …@<sha> # vX.Y.Z`). Beim Aktualisieren die neue SHA mit `gh api repos/<action>/commits/<tag> --jq .sha` holen.
 
 ### Sicherheitsprüfung vom 1.12. (Server und Web, 0.4.2)
@@ -711,6 +717,12 @@ Was sich durch die Behebungen am Verhalten geändert hat; Bericht `docs/security
 - **Anmelden** (Fund 31): Zehn falsche Passwörter für ein Konto pausieren es bis 15 Minuten nach dem ersten, auch über viele Adressen; Adressen, von denen sich das Konto schon angemeldet hat, kommen weiter hinein.
 - **Web-App:** Freigabe-Karten des Direktmodus zeigen jede Zeile nummeriert und unsichtbare Zeichen als Code (`hidden-text.ts`); Befehle mit solchen Zeichen gibt nur der Rechner frei. Text einer Antwort kann Karten und Warnungen nicht überdecken (`overflow-y-clip`, Karten `z-10`, KaTeX `maxSize` 10 em). Mermaid zeichnet Beschriftungen als SVG-Text (`mermaid-config.ts`), die CSP hat `form-action`, `base-uri` und `object-src 'none'`. HTML aus Modellausgaben verliert `id`/`name` (`markdown-safety.ts`), Bilder laden nur aus eigenen Dateien.
 - **Abmelden** löscht erst die Daten im Browser, dann fragt es den Server; Entwürfe gelten je Konto; ein 401 leert das gemerkte Konto und den Daten-Cache des Service Workers.
+- **Zweite Runde (Gegenprüfung 3.12.):**
+  - Der Kostendeckel führt jede Antwort unter eigenem Schlüssel; eine gestoppte Antwort ohne gemeldete Kosten zählt die Kosten der letzten Antwort (sonst ein Zwölftel des Limits). Aufrufe über den Durchgang, deren Kosten unbekannt bleiben (abgebrochen gelesen, andere Protokolle), zählen eine Schätzung aus der Länge des Prompts (`whenUnsettled`).
+  - Die Anmeldesperre liest das Konto auch aus Formularen; ohne lesbares Konto 400.
+  - Recherche: drei Abrufe je registrierter Domain (`domainOf`, grob `example.co.uk`) und höchstens zwölf je Antwort.
+  - Mermaid: `secure` sperrt Direktiven für HTML-Labels, Stile und Sicherheit.
+  - Der Durchgang vergleicht Schlüssel wie Go (`foldKey`: `ſ` = `s`); ein fester Anbieter gilt auch für `completions` und `responses`.
 - **Kryptografie:** Entschlüsseln nimmt nur volle 16-Byte-Tags. Das Protokoll der Anfragen zeigt keine Query-Strings mehr.
 
 ### Live-Abgleich zwischen Geräten (`events.ts`, `routes/events.ts`, Web `lib/live-events.ts`, `shell/use-live-sync.ts`, `syncChat` in `chat-store.ts`)

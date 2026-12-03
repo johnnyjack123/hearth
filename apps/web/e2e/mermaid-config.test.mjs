@@ -17,3 +17,10 @@ test('labels are no HTML, and HTML that gets in cannot ask for input', () => {
     assert.ok(MERMAID_CONFIG.dompurifyConfig.FORBID_ATTR.includes(attribute), attribute);
   }
 });
+
+test('a directive in the diagram cannot turn HTML labels or styles back on', () => {
+  // Second security review 3.12., finding 9.
+  for (const key of ['htmlLabels', 'flowchart', 'dompurifyConfig', 'themeCSS', 'securityLevel']) {
+    assert.ok(MERMAID_CONFIG.secure.includes(key), key);
+  }
+});

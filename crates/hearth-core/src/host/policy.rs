@@ -143,7 +143,13 @@ const PROTECTED_NAMES: &[&str] = &[
 ];
 
 /// Starts of names with the same risk (`.lintstagedrc.json`, `eslint.config.mjs`).
-const PROTECTED_PREFIXES: &[&str] = &[".lintstagedrc", "lint-staged.config.", "eslint.config."];
+const PROTECTED_PREFIXES: &[&str] = &[
+    ".lintstagedrc",
+    "lint-staged.config.",
+    "eslint.config.",
+    "lefthook",
+    ".lefthook",
+];
 
 /// Endings Windows acts on when a folder is merely opened in Explorer,
 /// programs a prompt in the folder would start instead of the real one
@@ -512,6 +518,13 @@ fn hook_dirs(root: &Path) -> Vec<String> {
         .lines()
         .filter_map(|dir| {
             let dir = dir.trim().replace('\\', "/");
+            // An absolute folder inside the project counts by its part
+            // below it (review of 3.12., finding 11).
+            let root_text = root.display().to_string().replace('\\', "/");
+            let dir = match dir.strip_prefix(&format!("{}/", root_text.trim_end_matches('/'))) {
+                Some(below) => below.to_owned(),
+                None => dir,
+            };
             let dir = dir.trim_start_matches("./").trim_end_matches('/');
             let inside = !dir.is_empty()
                 && !dir.starts_with('/')
@@ -766,6 +779,13 @@ fn secret_text(path: &str, in_command: bool) -> bool {
     let lower = lower.trim_end_matches('/');
     let name = lower.rsplit('/').next().unwrap_or(lower);
     if is_secret_name(name, in_command) {
+        return true;
+    }
+    // Remote URLs with tokens also in submodules and worktrees (review of
+    // 3.12., note 20).
+    if (lower.starts_with(".git/") || lower.contains("/.git/"))
+        && matches!(name, "config" | "config.worktree")
+    {
         return true;
     }
     let with_slash = format!("/{lower}/");

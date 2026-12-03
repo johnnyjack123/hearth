@@ -271,6 +271,22 @@ describe('known URLs', () => {
     expect(known.claim(new URL('https://WWW.other.example./x'), { sameHost: true })).toBe('https://www.other.example/x');
   });
 
+  it('count subdomains as their site and stop after twelve loads per reply (second review 3.12., finding 8)', () => {
+    const known = new KnownUrls();
+    for (let index = 0; index < 20; index += 1) {
+      known.add(`https://s${index}.attacker.example/p`);
+      known.add(`https://site${index}.example/p`);
+    }
+    known.add('https://a.example.co.uk/p');
+    known.add('https://b.example.co.uk/p');
+    const loaded = Array.from({ length: 20 }, (_, index) => known.claim(new URL(`https://s${index}.attacker.example/p`))).filter(Boolean);
+    expect(loaded).toHaveLength(3);
+    expect(known.claim(new URL('https://a.example.co.uk/p'))).not.toBeNull();
+    expect(known.claim(new URL('https://b.example.co.uk/p'))).not.toBeNull();
+    const others = Array.from({ length: 20 }, (_, index) => known.claim(new URL(`https://site${index}.example/p`))).filter(Boolean);
+    expect(3 + 2 + others.length).toBe(12);
+  });
+
   it('come from earlier searches of the chat, not from links on loaded pages', () => {
     const messages = [
       { id: 'u', role: 'user', parts: [{ type: 'text', text: 'https://user.example/page' }] },

@@ -79,6 +79,9 @@ pub struct Broker {
     waiting: Mutex<HashMap<String, Waiting>>,
     running: Mutex<HashMap<(String, String), Arc<AtomicBool>>>,
     stopped: Arc<AtomicBool>,
+    /// Writes of the model per project so far: a command allowed for a
+    /// chat must not run what another call wrote meanwhile.
+    writes: Mutex<HashMap<String, u64>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -136,6 +139,7 @@ impl Broker {
             waiting: Mutex::new(HashMap::new()),
             running: Mutex::new(HashMap::new()),
             stopped: Arc::new(AtomicBool::new(false)),
+            writes: Mutex::new(HashMap::new()),
         });
         let watcher = Arc::downgrade(&broker);
         let stopped = Arc::clone(&broker.stopped);
@@ -173,6 +177,10 @@ impl Broker {
                 let _ = entry.answer.send((decision, By::Computer));
             }
         }
+    }
+
+    fn writes_so_far(&self, project: &str) -> u64 {
+        lock(&self.writes).get(project).copied().unwrap_or(0)
     }
 
     fn publish(&self) {
@@ -412,6 +420,7 @@ impl Broker {
             Err(text) => return host::Output::error(text),
         };
         let target = describe(&tool);
+        let written = self.writes_so_far(&call.project);
         let (decision, by) = match session.plan(&tool) {
             Plan::Run => ("free", "rules"),
             Plan::Refuse(text) => {
@@ -454,17 +463,31 @@ impl Broker {
                 }
             },
         };
+        // A command allowed for the chat while a write of the same step ran:
+        // it would run what was just written (review of 3.12., finding 6).
+        if matches!(tool, ToolCall::Shell { .. })
+            && decision == "free"
+            && self.writes_so_far(&call.project) != written
+        {
+            return host::Output::error(
+                "Files in the project changed while this command was planned; call it again.",
+            );
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         let key = (call.session.clone(), call.call.clone());
         lock(&self.running).insert(key.clone(), Arc::clone(&cancel));
         let output = session.execute(&tool, &cancel);
         lock(&self.running).remove(&key);
         if matches!(tool, ToolCall::Write { .. } | ToolCall::Edit { .. }) && !output.is_error {
-            let dropped = lock(&self.chats)
-                .get_mut(&call.session)
-                .is_some_and(|chat| chat.session.wrote());
-            if dropped {
-                self.publish_grants(&call.session);
+            *lock(&self.writes).entry(call.project.clone()).or_default() += 1;
+            // Every chat of the project: they all run the same files.
+            let dropped: Vec<String> = lock(&self.chats)
+                .iter_mut()
+                .filter(|(_, chat)| chat.project == call.project)
+                .filter_map(|(id, chat)| chat.session.wrote().then(|| id.clone()))
+                .collect();
+            for chat in dropped {
+                self.publish_grants(&chat);
             }
         }
         let mut entry = audit::Entry::now(&call.session, tool.name(), &target, decision, by);

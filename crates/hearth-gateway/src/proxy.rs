@@ -124,9 +124,10 @@ fn handle(gateway: &Gateway, client: TcpStream) {
                 .ok()
                 .and_then(|bytes| bytes.first().copied());
             let tls = first == Some(0x16);
-            // Text that may be an HTTP request is read as one; other
-            // protocols (databases, SSH has its own banner first) pass.
-            let http = first.is_some_and(|b| b.is_ascii_alphabetic() || b.is_ascii_whitespace());
+            // Anything printable may be an HTTP request to a lenient server
+            // (`_GET` passed nginx; review of 3.12., finding 7) and is read
+            // as one; only binary protocols (databases) pass as bytes.
+            let http = first.is_some_and(|b| b.is_ascii_graphic() || b.is_ascii_whitespace());
             if tls {
                 let hello = read_hello(&mut reader);
                 let fits = hello.as_ref().is_ok_and(|(_, hello)| hello.fits(host));

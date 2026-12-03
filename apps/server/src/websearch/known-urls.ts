@@ -24,6 +24,13 @@ import type { ChatMessage } from '../services/conversations.ts';
 /** Loads per host and reply that need no question; one set holds one reply. */
 export const MAX_LOADS_PER_HOST = 3;
 
+/**
+ * Loads without asking per reply over all sites: each choice of a page can
+ * carry a few bits, so their number stays small (second review 3.12.,
+ * finding 8).
+ */
+export const MAX_LOADS_PER_REPLY = 12;
+
 function parse(raw: string | URL): URL | null {
   try {
     const url = new URL(raw);
@@ -33,9 +40,26 @@ function parse(raw: string | URL): URL | null {
   }
 }
 
-/** The host without `www.` and trailing dot: what counts as the same site. */
+/** The host without `www.` and trailing dot: what counts as the same page's host. */
 function siteOf(url: URL): string {
   return url.hostname.toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
+}
+
+/**
+ * The registered domain a host belongs to, roughly (`a.b.example.com` and
+ * `example.com`; `x.example.co.uk` and `example.co.uk`): what counts as the
+ * same site. Subdomains of one site each had three loads before (second
+ * review 3.12., finding 8).
+ */
+function domainOf(url: URL): string {
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  if (/^[\d.]+$/.test(host) || host.includes(':') || host.startsWith('[')) {
+    return host;
+  }
+  const labels = host.split('.');
+  // Two-letter country endings with a short second level: co.uk, com.au.
+  const keep = labels.length >= 3 && (labels.at(-1)?.length ?? 0) === 2 && (labels.at(-2)?.length ?? 0) <= 3 ? 3 : 2;
+  return labels.slice(-keep).join('.');
 }
 
 /** The host compared as the gateway does: without case and trailing dot. */
@@ -121,9 +145,10 @@ export class KnownUrls {
    */
   claim(url: URL, options: { sameHost?: boolean } = {}): string | null {
     const found = this.#matches(url).find((entry) => !options.sameHost || exactHost(new URL(entry.href)) === exactHost(url));
-    const site = siteOf(url);
+    const site = domainOf(url);
     const loads = this.#loads.get(site) ?? 0;
-    if (!found || loads >= MAX_LOADS_PER_HOST) {
+    const total = [...this.#loads.values()].reduce((sum, count) => sum + count, 0);
+    if (!found || loads >= MAX_LOADS_PER_HOST || total >= MAX_LOADS_PER_REPLY) {
       return null;
     }
     this.#loads.set(site, loads + 1);

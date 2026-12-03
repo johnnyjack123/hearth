@@ -671,6 +671,50 @@ function usageTokens(usage: unknown): UsageTokens | null {
 }
 
 /**
+ * `body` as it is, calling `missing` once if it ends or is cancelled before
+ * `settled` says the call's cost is known: an agent that stops reading an
+ * answer before its usage arrives must not get the call for free (second
+ * security review 3.12., finding 4).
+ *
+ * @param body - The answer.
+ * @param settled - Whether the cost is known by now.
+ * @param missing - Counts an estimate instead.
+ * @returns The same bytes.
+ */
+export function whenUnsettled(body: ReadableStream<Uint8Array>, settled: () => boolean, missing: () => void): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  let done = false;
+  const finish = () => {
+    if (!done) {
+      done = true;
+      if (!settled()) {
+        missing();
+      }
+    }
+  };
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const next = await reader.read();
+        if (next.done) {
+          controller.close();
+          finish();
+        } else {
+          controller.enqueue(next.value);
+        }
+      } catch (error) {
+        finish();
+        controller.error(error);
+      }
+    },
+    cancel(reason) {
+      finish();
+      return reader.cancel(reason);
+    },
+  });
+}
+
+/**
  * Passes a response body through unchanged and reports the bill of the
  * answer: in a stream it comes with the last chunk, in a JSON answer at
  * its end.

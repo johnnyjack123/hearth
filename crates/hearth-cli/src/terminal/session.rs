@@ -316,7 +316,13 @@ impl OutputFilter {
                 OscNumber
             }
             OscNumber => {
-                if BLOCKED_OSC.contains(&self.number.as_slice()) {
+                // `052` is 52 to the terminal (review of 3.12., note 22).
+                let start = self
+                    .number
+                    .iter()
+                    .position(|&d| d != b'0')
+                    .unwrap_or(self.number.len().saturating_sub(1));
+                if BLOCKED_OSC.contains(&&self.number[start..]) {
                     self.dropped = 0;
                     match byte {
                         BEL => Text,
@@ -659,6 +665,7 @@ mod filter_tests {
             b"click".to_vec()
         );
         assert_eq!(shown(&[b"1\x1bPq#0;2;0\x1b\\2"]), b"12".to_vec());
+        assert_eq!(shown(&[b"a\x1b]052;c;eA==\x07b"]), b"ab".to_vec());
     }
 
     #[test]

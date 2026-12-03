@@ -116,6 +116,19 @@ describe.each(DIALECTS)('daily cost limit on %s', (kind) => {
     expect(statuses.filter((status) => status === 429).length).toBeGreaterThanOrEqual(28);
   });
 
+  it('holds the limit for parallel messages into the same chat too (second review 3.12., finding 3)', async () => {
+    script = [{ text: 'Hallo.' }];
+    await server.request('PUT', '/api/costs/limit', { cookie, body: { daily: 3 * CALL } });
+    const id = await newChat();
+    const responses = await Promise.all(Array.from({ length: 30 }, () => chat(id, 'Hallo')));
+    const statuses = responses.map((response) => response.status);
+    await Promise.all(responses.map((response) => response.text()));
+    // Each message stops the one before; stopped ones count an estimate,
+    // so the limit ends the series.
+    expect(statuses.filter((status) => status === 429).length).toBeGreaterThan(10);
+    await eventually(async () => (await costs()).spent >= 3 * CALL);
+  });
+
   it('counts model calls of devices through the pass-through that no reply reports (security review 1.12., finding 29)', async () => {
     const upstream = createServer((request, response) => {
       request.resume();

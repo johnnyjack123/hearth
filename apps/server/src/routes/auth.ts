@@ -33,12 +33,20 @@ const MAX_KNOWN_ADDRESSES = 20;
  * @returns The e-mail address in lower case, or null without one.
  */
 async function signInEmail(request: Request): Promise<string | null> {
+  const type = request.headers.get('content-type')?.toLowerCase() ?? '';
+  let email: unknown;
   try {
-    const body = (await request.clone().json()) as { email?: unknown } | null;
-    return typeof body?.email === 'string' ? body.email.trim().toLowerCase() : null;
+    // Better Auth takes forms too: read as JSON only, the account pause
+    // was skipped with a form body (second review 3.12., finding 5).
+    if (type.includes('application/x-www-form-urlencoded') || type.includes('multipart/form-data')) {
+      email = (await request.clone().formData()).get('email');
+    } else {
+      email = ((await request.clone().json()) as { email?: unknown } | null)?.email;
+    }
   } catch {
     return null;
   }
+  return typeof email === 'string' ? email.trim().toLowerCase() : null;
 }
 
 function digest(code: string): Buffer {
@@ -96,8 +104,9 @@ export function authRoutes(deps: AppDeps) {
   const signInGuard = createMiddleware<AppEnv>(async (c, next) => {
     const email = await signInEmail(c.req.raw);
     if (email === null) {
-      await next();
-      return;
+      // No account the pause could count against: Better Auth must not
+      // read one in a form this guard cannot.
+      return c.json({ code: 'INVALID_REQUEST', message: 'Sign in with an e-mail address in a JSON or form body' }, 400);
     }
     const address = rateKey(c.get('clientIp'));
     if (wrongPasswords.wait(email) > 0 && !knownAddresses.get(email)?.includes(address)) {
