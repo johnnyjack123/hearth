@@ -276,6 +276,27 @@ impl Request {
     }
 }
 
+/// Whether `call` writes install scripts or git hook settings into the
+/// `package.json` at `path`.
+fn package_hooks(call: &ToolCall, path: &Path) -> bool {
+    let is_package = path
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("package.json"));
+    if !is_package {
+        return false;
+    }
+    match call {
+        ToolCall::Write { content, .. } => {
+            let old = std::fs::read_to_string(path).ok();
+            crate::review::package_json_runs_code(old.as_deref(), content)
+        }
+        ToolCall::Edit { edits, .. } => edits
+            .iter()
+            .any(|edit| crate::review::mentions_package_hooks(&edit.new_text)),
+        _ => false,
+    }
+}
+
 /// Danger from which a command counts as high risk: "for this chat" is not
 /// offered then.
 pub const HIGH_DANGER_PERCENT: u8 = 75;
@@ -502,6 +523,15 @@ impl Session {
             },
         };
         match self.policy.check(&resolved, access) {
+            // `package.json` is the model's to write, but not its scripts
+            // that npm runs by itself or its git hook settings (review of
+            // 3.12., finding 11).
+            Verdict::Free if access == Access::Write && package_hooks(call, &resolved.path) => {
+                Plan::Ask(Request::Write {
+                    path: resolved.path.display().to_string(),
+                    reason: "protected".to_owned(),
+                })
+            }
             Verdict::Free => Plan::Run,
             Verdict::Deny(reason) => Plan::Refuse(refusal(&resolved.display(), &reason)),
             Verdict::Ask(reason) => {

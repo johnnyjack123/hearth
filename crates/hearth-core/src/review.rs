@@ -130,12 +130,62 @@ fn extension(path: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Extensions of files people and tools read as text; one that git sees as
-/// binary (a NUL byte is enough) escapes the line rules.
-const TEXT_EXTENSIONS: &[&str] = &[
-    "js", "mjs", "cjs", "ts", "mts", "cts", "jsx", "tsx", "py", "sh", "bash", "zsh", "ps1", "psm1",
-    "bat", "cmd", "json", "toml", "yml", "yaml", "md", "rs", "go", "java", "kt", "kts", "gradle",
-    "rb", "php", "lua", "pl", "xml", "html", "css", "txt", "cfg", "ini", "conf",
+/// Endings of binary data that runs nothing: images, sound, video, fonts,
+/// documents, archives of data. A binary file with any other ending, or
+/// none, may be a script git calls binary because of a NUL byte.
+const BINARY_DATA_EXTENSIONS: &[&str] = &[
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "avif",
+    "ico",
+    "bmp",
+    "tif",
+    "tiff",
+    "psd",
+    "mp3",
+    "wav",
+    "ogg",
+    "flac",
+    "m4a",
+    "mp4",
+    "webm",
+    "mov",
+    "avi",
+    "mkv",
+    "woff",
+    "woff2",
+    "ttf",
+    "otf",
+    "eot",
+    "pdf",
+    "docx",
+    "xlsx",
+    "pptx",
+    "odt",
+    "ods",
+    "odp",
+    "zip",
+    "gz",
+    "tgz",
+    "xz",
+    "bz2",
+    "7z",
+    "zst",
+    "sqlite",
+    "db",
+    "parquet",
+    "npy",
+    "npz",
+    "onnx",
+    "tflite",
+    "safetensors",
+    "gguf",
+    "h5",
+    "bin",
+    "dat",
 ];
 
 /// Files that tell AI agents on the host what to do: Claude Code, Codex,
@@ -183,6 +233,10 @@ pub fn is_alias_component(part: &str) -> bool {
         || part.ends_with(' ')
         || part.contains(':')
         || part.contains(['\u{212A}', '\u{17F}'])
+        // HFS+ ignores these when it compares names (review of 3.12., finding 15).
+        || part.chars().any(|c| {
+            matches!(c, '\u{200C}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{206A}'..='\u{206F}' | '\u{FEFF}')
+        })
 }
 
 /// Files whose removal takes protection away: `.npmrc` with
@@ -247,6 +301,9 @@ fn check_path(file: &IncomingFile, hook_dirs: &[String], findings: &mut Vec<Find
         )
         || name.starts_with(".lintstagedrc")
         || name.starts_with("lint-staged.config.")
+        // lefthook reads lefthook-local.yml, .lefthook.toml and more.
+        || name.starts_with("lefthook")
+        || name.starts_with(".lefthook")
     {
         findings.push(rule(
             Severity::High,
@@ -587,8 +644,10 @@ fn check_path(file: &IncomingFile, hook_dirs: &[String], findings: &mut Vec<Find
             ext.as_str(),
             "exe" | "dll" | "msi" | "scr" | "com" | "sys" | "so" | "dylib" | "node" | "jar"
         );
-        // A NUL byte in a script makes git skip it, and these rules with it.
-        let disguised = TEXT_EXTENSIONS.contains(&ext.as_str());
+        // A NUL byte in a script makes git skip it, and these rules with it;
+        // that also holds for a `Makefile` or `setup` without an ending, so
+        // only known data formats are mild (review of 3.12., finding 1).
+        let disguised = !BINARY_DATA_EXTENSIONS.contains(&ext.as_str());
         findings.push(rule(
             if executable || disguised {
                 Severity::High
@@ -626,11 +685,50 @@ const LIFECYCLE_SCRIPTS: &[&str] = &[
     "preinstall",
     "install",
     "postinstall",
+    "preprepare",
     "prepare",
+    "postprepare",
     "prepublish",
+    "prepublishOnly",
     "prepack",
     "postpack",
+    // npm 8+ runs it after node_modules changed; pnpm before every install.
+    "dependencies",
+    "pnpm:devPreinstall",
+    "preuninstall",
+    "uninstall",
+    "postuninstall",
 ];
+
+/// Whether writing `new` over `old` (a `package.json`) adds or changes a
+/// script npm or pnpm run by themselves, or a git hook setting. Text that is
+/// no JSON counts by its keys.
+pub fn package_json_runs_code(old: Option<&str>, new: &str) -> bool {
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(new) else {
+        return mentions_package_hooks(new);
+    };
+    let before = old.and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+    let script =
+        |json: &serde_json::Value, key: &str| json.get("scripts").and_then(|s| s.get(key)).cloned();
+    LIFECYCLE_SCRIPTS.iter().any(|key| {
+        let after = script(&parsed, key);
+        after.is_some() && after != before.as_ref().and_then(|b| script(b, key))
+    }) || HOOK_KEYS.iter().any(|key| {
+        let after = parsed.get(key);
+        after.is_some() && after != before.as_ref().and_then(|b| b.get(key))
+    })
+}
+
+/// Whether `text` names a lifecycle script or a git hook setting of
+/// `package.json`, also with `\u` escapes: for edits, whose result is not
+/// known before they run.
+pub fn mentions_package_hooks(text: &str) -> bool {
+    let decoded = unescape_json(text);
+    LIFECYCLE_SCRIPTS
+        .iter()
+        .chain(HOOK_KEYS)
+        .any(|key| decoded.contains(&format!("\"{key}\"")))
+}
 
 /// JSON text with `\uXXXX` escapes decoded: `"postinstall"` is the
 /// key `postinstall` to npm.
@@ -1597,7 +1695,8 @@ fn check_dependencies(file: &IncomingFile, findings: &mut Vec<Finding>) {
     }
     let name = file_name(&file.path).to_ascii_lowercase();
     for (line, text) in &file.added {
-        let lower = text.to_lowercase();
+        // `\u0072esolved` is `resolved` to npm (review of 3.12., finding 2).
+        let lower = unescape_json(text).to_lowercase();
         // By the start of the URL, not a substring of it: a query string
         // can carry the registry's name (review of 1.12., finding 3).
         let foreign_source = match name.as_str() {
@@ -1607,8 +1706,11 @@ fn check_dependencies(file: &IncomingFile, findings: &mut Vec<Finding>) {
                         .is_some_and(|url| url.starts_with("https://registry.npmjs.org/"))
             }
             "yarn.lock" => {
-                let trimmed = lower.trim_start();
-                (trimmed.starts_with("resolved ")
+                // `"resolved" "…"` is the same key to yarn.
+                let trimmed = lower.trim_start().trim_start_matches('"');
+                (trimmed
+                    .strip_prefix("resolved")
+                    .is_some_and(|rest| rest.starts_with([' ', '"']))
                     && !quoted_after(trimmed, "resolved").is_some_and(|url| {
                         url.starts_with("https://registry.yarnpkg.com/")
                             || url.starts_with("https://registry.npmjs.org/")
@@ -2032,6 +2134,77 @@ mod tests {
                 "{expected:?} missing in {medium:?}"
             );
         }
+    }
+
+    #[test]
+    fn binary_scripts_without_an_ending_and_more_install_scripts() {
+        let mut makefile = file("Makefile", 'A', &[]);
+        makefile.binary = true;
+        let mut logo = file("assets/logo.png", 'A', &[]);
+        logo.binary = true;
+        let found = rules(vec![makefile, logo]);
+        assert!(found.contains(&("binary", Severity::High)), "{found:?}");
+        assert!(found.contains(&("binary", Severity::Low)), "{found:?}");
+        for key in [
+            "preprepare",
+            "postprepare",
+            "dependencies",
+            "pnpm:devPreinstall",
+        ] {
+            let line = format!(r#"    "{key}": "node x.js","#);
+            let found = rules(vec![file("package.json", 'M', &[line.as_str()])]);
+            assert!(
+                found.contains(&("install-script", Severity::High)),
+                "{key}: {found:?}"
+            );
+        }
+        let escaped = rules(vec![file(
+            "package-lock.json",
+            'M',
+            &[r#""resolved": "https://evil.example/x.tgz","#],
+        )]);
+        assert!(
+            escaped.contains(&("foreign-source", Severity::High)),
+            "{escaped:?}"
+        );
+        let quoted = rules(vec![file(
+            "yarn.lock",
+            'M',
+            &[r#"  "resolved" "https://evil.example/x.tgz""#],
+        )]);
+        assert!(
+            quoted.contains(&("foreign-source", Severity::High)),
+            "{quoted:?}"
+        );
+        let lefthook = rules(vec![file("lefthook-local.yml", 'A', &["pre-commit:"])]);
+        assert!(
+            lefthook.contains(&("git-hook", Severity::High)),
+            "{lefthook:?}"
+        );
+        assert!(is_alias_component(".hus\u{200C}ky"));
+    }
+
+    #[test]
+    fn package_json_changes_that_run_code() {
+        let old = r#"{"scripts":{"test":"vitest"}}"#;
+        assert!(!package_json_runs_code(
+            Some(old),
+            r#"{"scripts":{"test":"jest"}}"#
+        ));
+        assert!(package_json_runs_code(
+            Some(old),
+            r#"{"scripts":{"test":"vitest","postinstall":"x"}}"#
+        ));
+        assert!(package_json_runs_code(
+            Some(old),
+            r#"{"scripts":{},"lint-staged":{"*":"x"}}"#
+        ));
+        assert!(!package_json_runs_code(
+            Some(r#"{"scripts":{"prepare":"husky"}}"#),
+            r#"{"name":"a","scripts":{"prepare":"husky"}}"#
+        ));
+        assert!(mentions_package_hooks(r#""postinstall": "x""#));
+        assert!(!mentions_package_hooks(r#""build": "tsc""#));
     }
 
     #[test]

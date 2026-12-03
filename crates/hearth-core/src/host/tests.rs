@@ -891,3 +891,32 @@ fn the_shell_runs_exactly_the_approved_text() {
     let out = run(&s, &shell("echo \"[${HEARTH_RUN-unset}]\""));
     assert_eq!(out.text.trim(), "[unset]", "{out:?}");
 }
+
+#[test]
+fn package_json_scripts_ask_and_git_configs_are_secret() {
+    let f = Fixture::new();
+    fs::write(
+        f.root.join("package.json"),
+        r#"{"scripts":{"test":"vitest"}}"#,
+    )
+    .unwrap();
+    let s = f.session();
+    assert!(matches!(
+        s.plan(&write("package.json", r#"{"scripts":{"test":"jest"}}"#)),
+        Plan::Run
+    ));
+    assert!(matches!(
+        s.plan(&write("package.json", r#"{"scripts":{"test":"vitest","postinstall":"node x"}}"#)),
+        Plan::Ask(Request::Write { ref reason, .. }) if reason == "protected"
+    ));
+    for path in [
+        ".git/modules/lib/config",
+        ".git/worktrees/x/config.worktree",
+    ] {
+        assert!(matches!(s.plan(&read(path)), Plan::Refuse(_)), "{path}");
+    }
+    assert!(matches!(
+        s.plan(&write(".lefthook.toml", "x")),
+        Plan::Ask(_)
+    ));
+}
