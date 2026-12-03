@@ -109,8 +109,12 @@ export class PageConverter {
       return this.#worker;
     }
     const worker = new Worker(WORKER_URL, {
-      // Keys, database URL and server secret stay in the server's thread.
-      env: {},
+      // Keys, database URL and server secret stay in the server's thread;
+      // only where temporary files go (tsx keeps its cache there in
+      // development, else it wrote to `undefined/temp`).
+      env: Object.fromEntries(
+        ['TEMP', 'TMP', 'TMPDIR', 'SystemRoot'].flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : [])),
+      ),
       resourceLimits: { maxOldGenerationSizeMb: this.#memoryMb, maxYoungGenerationSizeMb: 32, stackSizeMb: 4 },
     });
     // The server keeps the process alive; tests end without closing it.
