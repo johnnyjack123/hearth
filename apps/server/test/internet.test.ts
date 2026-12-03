@@ -166,6 +166,16 @@ describe.each(DIALECTS)('server on the internet (%s)', (kind) => {
     const paused = await signIn('owner@example.com', 'correct-horse-battery', '2001:db8:99::1');
     expect(paused.status).toBe(429);
     expect(await paused.json()).toMatchObject({ code: 'ACCOUNT_SIGN_IN_PAUSED' });
+    // A form body names the same account (second review 3.12., finding 5),
+    // and a body naming none is refused.
+    const form = await server.request('POST', '/api/auth/sign-in/email', {
+      raw: 'email=owner%40example.com&password=correct-horse-battery',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      peer: '2001:db8:98::1',
+    });
+    expect(form.status).toBe(429);
+    const nameless = await server.request('POST', '/api/auth/sign-in/email', { raw: 'x', headers: { 'content-type': 'text/plain' }, peer: '2001:db8:97::1' });
+    expect(nameless.status).toBe(400);
     // Accounts that do not exist answer the same, so the pause reveals nothing.
     for (let index = 0; index < 10; index += 1) {
       expect((await signIn('nobody@example.com', 'wrong-password', `2001:db8:${index}::1`)).status).toBe(401);
