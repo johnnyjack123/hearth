@@ -6,6 +6,7 @@ import {
   hostChoices,
   hostRates,
   meterBill,
+  whenUnsettled,
   OpenRouterRouting,
   pinnedProvider,
   rankEndpoints,
@@ -397,3 +398,27 @@ describe('prices of agent calls', () => {
     expect(agentModelInfo(null)).toEqual({});
   });
 });
+
+describe('answers whose cost stays unknown', () => {
+  const answer = () =>
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {"choices":[]}' + String.fromCharCode(10, 10)));
+        controller.close();
+      },
+    });
+
+  it('count an estimate when they end or are cancelled without a cost (second review 3.12., finding 4)', async () => {
+    let missing = 0;
+    await new Response(whenUnsettled(answer(), () => false, () => (missing += 1))).text();
+    expect(missing).toBe(1);
+    // Cancelled before the end: once, not twice.
+    const reader = whenUnsettled(answer(), () => false, () => (missing += 1)).getReader();
+    await reader.cancel();
+    expect(missing).toBe(2);
+    // A known cost counts nothing more.
+    await new Response(whenUnsettled(answer(), () => true, () => (missing += 1))).text();
+    expect(missing).toBe(2);
+  });
+});
+

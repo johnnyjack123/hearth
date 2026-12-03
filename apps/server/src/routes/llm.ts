@@ -19,7 +19,7 @@ import { DEFAULT_SEARCH_ENDPOINTS, WebSearchError } from '../websearch/providers
 import { runSearch, searchModelText } from '../websearch/tool.ts';
 import { memoryText } from '../memory/tool.ts';
 import { clientBetas, parseRequestBody, providerSideTool, RequestBodyError } from '../llm-tools.ts';
-import { cacheKey, cheapestProvider, meterBill, pinnedProvider } from '../openrouter.ts';
+import { cacheKey, cheapestProvider, meterBill, pinnedProvider, whenUnsettled } from '../openrouter.ts';
 import { blockedHosts } from '../services/host-access.ts';
 import { pinnedHost } from '../services/hosts.ts';
 import { addCost, costGuard } from '../services/costs.ts';
@@ -449,12 +449,17 @@ export function llmRoutes(deps: AppDeps) {
       const stream = type.includes('text/event-stream');
       const guard = costGuard(db);
       const modelId = typeof request?.model === 'string' ? request.model : null;
+      // Whether the answer said what the call cost; an answer the agent
+      // stops reading before its end says nothing (second review 3.12.,
+      // finding 4), so it counts an estimate from the prompt's size.
+      let settled = false;
       const metered =
         upstream.ok && upstream.body && protocol === 'openai' && (stream || type.includes('application/json'))
           ? meterBill(
               upstream.body,
               stream,
               (bill) => {
+                settled = true;
                 deps.hub.bills.record(device, bill);
                 guard.direct(owner.id, device, bill.promptTokens, bill.completionTokens, bill.cost.total);
                 // The conversation's next call goes back to the host that has it cached.
@@ -463,6 +468,7 @@ export function llmRoutes(deps: AppDeps) {
                 }
               },
               (tokens) => {
+                settled = true;
                 void (async () => {
                   const pricing = modelId ? await deps.pricing.lookup(row.kind, row.baseUrl, modelId) : null;
                   if (pricing?.input !== undefined && pricing.output !== undefined) {
@@ -475,7 +481,24 @@ export function llmRoutes(deps: AppDeps) {
               },
             )
           : upstream.body;
-      return new Response(metered, { status: upstream.status, headers: responseHeaders });
+      const counted =
+        metered && upstream.ok && text !== null
+          ? whenUnsettled(
+              metered,
+              () => settled,
+              () => {
+                void (async () => {
+                  const pricing = modelId ? await deps.pricing.lookup(row.kind, row.baseUrl, modelId) : null;
+                  if (pricing?.input !== undefined) {
+                    // About four characters per token; the answer is unknown.
+                    const promptTokens = Math.ceil(text.length / 4);
+                    guard.direct(owner.id, device, promptTokens, 0, (promptTokens * pricing.input) / 1_000_000);
+                  }
+                })().catch(() => undefined);
+              },
+            )
+          : metered;
+      return new Response(counted, { status: upstream.status, headers: responseHeaders });
     });
 
   /**
