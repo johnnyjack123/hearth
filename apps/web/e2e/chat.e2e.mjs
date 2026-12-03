@@ -1866,10 +1866,21 @@ try {
         const card = document.querySelector('[data-host-approval=pending]');
         card.scrollIntoView({ block: 'start' });
         const { left, top, width, height } = card.getBoundingClientRect();
-        for (let y = top + 8; y < Math.min(top + height, window.innerHeight) - 4; y += 16) {
+        // Only where the chat itself is visible: the composer lies over the
+        // bottom edge of the scrolling area by design.
+        let scroller = card.parentElement;
+        while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) {
+          scroller = scroller.parentElement;
+        }
+        const view = scroller?.getBoundingClientRect() ?? { top: 0, bottom: window.innerHeight };
+        const composer = document.querySelector('textarea')?.closest('form')?.getBoundingClientRect();
+        const bottom = Math.min(top + height, view.bottom, composer?.top ?? Infinity);
+        for (let y = Math.max(top, view.top) + 8; y < bottom - 4; y += 16) {
           for (const x of [left + 12, left + width / 2, left + width - 12]) {
             const hit = document.elementFromPoint(x, y);
-            if (hit && !hit.closest('[data-host-approval]')) {
+            // The app's own controls (scroll button, composer) may lie on
+            // top; what comes from the messages may not.
+            if (hit && scroller?.contains(hit) && !hit.closest('[data-host-approval]')) {
               return `covered at ${Math.round(x)},${Math.round(y)} by ${hit.className || hit.tagName}`;
             }
           }
