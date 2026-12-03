@@ -17,6 +17,28 @@ export interface EffortOptions {
   providerOptions?: NonNullable<CallOptions['providerOptions']>;
 }
 
+/**
+ * Temperature for DeepSeek models served through OpenRouter. DeepSeek's own
+ * API maps the usual 1.0 to 0.3 for the model; the hosts OpenRouter routes
+ * to take the value as it is, and at 1.0 replies now and then had odd
+ * misspellings in German (seen 1.12.). Should OpenRouter pick DeepSeek's own
+ * endpoint, 0.3 becomes nearly greedy there, which does no harm.
+ */
+export const DEEPSEEK_TEMPERATURE = 0.3;
+
+/**
+ * The temperature a model call gets unless it sets one: DeepSeek models
+ * through OpenRouter get {@link DEEPSEEK_TEMPERATURE}, everything else the
+ * provider's default.
+ *
+ * @param kind - The access's provider kind.
+ * @param modelId - The model as the provider names it.
+ * @returns The temperature, or undefined for the provider's default.
+ */
+export function defaultTemperature(kind: ProviderKind, modelId: string): number | undefined {
+  return kind === 'openrouter' && modelId.toLowerCase().startsWith('deepseek/') ? DEEPSEEK_TEMPERATURE : undefined;
+}
+
 /** DeepSeek's own API, as opposed to other OpenAI-compatible endpoints. */
 function isDeepSeek(baseUrl: string | null): boolean {
   try {

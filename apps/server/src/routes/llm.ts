@@ -26,6 +26,7 @@ import { addCost, costGuard } from '../services/costs.ts';
 import type { Helpers } from '../helpers/openrouter.ts';
 import { addMemory, removeMemory } from '../services/memories.ts';
 import { assertEndpointAllowed } from './providers.ts';
+import { defaultTemperature } from '../effort.ts';
 
 /** What an agent's memory tools send (`pi/memory.ts`). */
 const memoryRequestSchema = z.discriminatedUnion('action', [
@@ -495,6 +496,11 @@ export function llmRoutes(deps: AppDeps) {
     }
     const key = conversationKey(device, fields.messages);
     const changes: Record<string, unknown> = fields.prompt_cache_key === undefined ? { prompt_cache_key: cacheKey(key) } : {};
+    // Agents get the same temperature as chats, unless they chose one.
+    const temperature = defaultTemperature('openrouter', fields.model);
+    if (temperature !== undefined && fields.temperature === undefined) {
+      changes.temperature = temperature;
+    }
     const pinned = await pinnedHost(db, owner, fields.model);
     if (pinned !== null) {
       return { body: JSON.stringify({ ...fields, ...changes, provider: pinnedProvider(fields.provider, pinned) }) };

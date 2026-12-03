@@ -62,7 +62,7 @@ import { sharedCalculator } from '../calculator/engine.ts';
 import { DEFAULT_SEARCH_ENDPOINTS } from '../websearch/providers.ts';
 import { compactionRange, shouldCompact, summarize } from '../compact.ts';
 import { shouldCondense } from '../condense.ts';
-import { effortOptions } from '../effort.ts';
+import { defaultTemperature, effortOptions } from '../effort.ts';
 import { agentCallCost, agentModelInfo, callUsage, catalogProvider, type HostRates, pricesAt, withHelpers } from '../pricing.ts';
 import { cacheKey, cheapestProvider, pinnedProvider, withOpenRouter } from '../openrouter.ts';
 import { blockedHosts } from '../services/host-access.ts';
@@ -741,6 +741,7 @@ export function conversationRoutes(deps: AppDeps) {
           helpers: await loadHelpers(db, secretBox, user.id, row, deps.helpers),
           title,
           assess: body.assess === true,
+          temperature: defaultTemperature(row.kind, body.modelId),
           effort: withOpenRouter(effortOptions(row.kind, row.baseUrl, body.effort), {
             provider: await hosts?.provider(),
             ...(openRouter ? { cacheKey: cacheKey(conversation.id) } : {}),

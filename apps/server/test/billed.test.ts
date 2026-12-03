@@ -177,6 +177,8 @@ describe('OpenRouter hosts in an ordinary chat', () => {
       // One cache key for every call of the chat.
       expect(chatCalls[0]?.prompt_cache_key).toMatch(/^hearth-[0-9a-f]{32}$/);
       expect(chatCalls[1]?.prompt_cache_key).toBe(chatCalls[0]?.prompt_cache_key);
+      // DeepSeek through OpenRouter samples as DeepSeek's own service does.
+      expect(chatCalls[0]?.temperature).toBe(0.3);
 
       // The user pins the model to a host: the chat goes there and nowhere else.
       const model = 'deepseek/deepseek-v4.1-flash';
