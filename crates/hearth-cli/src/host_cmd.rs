@@ -29,8 +29,8 @@ pub enum HostCommand {
         #[arg(help = tr("ID der Freigabe", "ID of the approval"))]
         id: String,
         #[arg(long, help = tr(
-            "Für den ganzen Chat: denselben Ordner nicht mehr fragen, denselben Befehl nicht,              bis das Modell etwas schreibt",
-            "For the whole chat: do not ask again for the same folder, nor for the same              command until the model writes something"
+            "Für den ganzen Chat: denselben Ordner nicht mehr fragen, denselben Befehl nicht, bis das Modell etwas schreibt",
+            "For the whole chat: do not ask again for the same folder, nor for the same command until the model writes something"
         ))]
         chat: bool,
         #[arg(long, help = tr(

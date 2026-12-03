@@ -149,8 +149,8 @@ pub fn malicious(dependencies: &[Dependency]) -> Result<Vec<Finding>> {
             path: String::new(),
             line: None,
             message: tr!(
-                "OSV hat nicht alle neuen Abhängigkeiten geprüft (höchstens {MAX_PACKAGES} Pakete                  und {MAX_ADVISORIES} Meldungen)",
-                "OSV did not check all new dependencies (at most {MAX_PACKAGES} packages and                  {MAX_ADVISORIES} advisories)"
+                "OSV hat nicht alle neuen Abhängigkeiten geprüft (höchstens {MAX_PACKAGES} Pakete und {MAX_ADVISORIES} Meldungen)",
+                "OSV did not check all new dependencies (at most {MAX_PACKAGES} packages and {MAX_ADVISORIES} advisories)"
             ),
             excerpt: None,
         });

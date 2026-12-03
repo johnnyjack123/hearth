@@ -226,8 +226,8 @@ fn check_path(file: &IncomingFile, hook_dirs: &[String], findings: &mut Vec<Find
             Severity::High,
             "path-alias",
             tr!(
-                "Pfad mit Kurz- oder Ersatznamen „{}“: kann unter Windows oder macOS in einen                  anderen Ordner schreiben, etwa .husky, und so an der Prüfung vorbei",
-                "Path with a short or alias name “{}”: on Windows or macOS it can write into                  another folder, such as .husky, and so get past the check",
+                "Pfad mit Kurz- oder Ersatznamen „{}“: kann unter Windows oder macOS in einen anderen Ordner schreiben, etwa .husky, und so an der Prüfung vorbei",
+                "Path with a short or alias name “{}”: on Windows or macOS it can write into another folder, such as .husky, and so get past the check",
                 sanitize(part)
             ),
         ));

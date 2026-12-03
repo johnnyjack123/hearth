@@ -399,8 +399,8 @@ pub fn check_service_root(root: &std::path::Path, also: Option<&str>, deep: bool
             let owner = owner_sid(&path)?;
             if !TRUSTED_OWNERS.contains(&owner.as_str()) && Some(owner.as_str()) != also {
                 return Err(Error::Vmd(tr!(
-                    "{} gehört einem anderen Konto ({owner}). Bitte prüfen und als Administrator                      löschen, dann neu einrichten.",
-                    "{} belongs to another account ({owner}). Please check it and delete it as                      administrator, then set up again.",
+                    "{} gehört einem anderen Konto ({owner}). Bitte prüfen und als Administrator löschen, dann neu einrichten.",
+                    "{} belongs to another account ({owner}). Please check it and delete it as administrator, then set up again.",
                     path.display()
                 )));
             }
