@@ -545,7 +545,11 @@ export function conversationRoutes(deps: AppDeps) {
       // the same time cannot each spend what is left (security review
       // 1.12., finding 30).
       const guard = costGuard(db);
-      await guard.begin(conversation.id, user.id);
+      // Each reply by its own key: keyed by the chat, thirty messages sent
+      // at once into one chat shared a single entry (second review 3.12.,
+      // finding 3).
+      const reply = `${conversation.id}:${uuidv7()}`;
+      await guard.begin(reply, user.id);
       const chatReply = async () => {
         const credential = resolveCredential(secretBox, row);
         const parsed = await parseUserMessage(body.message);
@@ -689,8 +693,8 @@ export function conversationRoutes(deps: AppDeps) {
             assess: body.assess ? await agentAssessor(user.id, row, stop.signal) : null,
             price: await agentPricer(link.deviceId, row, body.modelId),
             costs: {
-              report: (dollars) => guard.report(conversation.id, user.id, dollars),
-              end: () => guard.end(conversation.id),
+              report: (dollars) => guard.report(reply, user.id, dollars),
+              end: () => guard.end(reply, true, stop.signal.aborted),
             },
           });
         }
@@ -750,9 +754,9 @@ export function conversationRoutes(deps: AppDeps) {
           compaction: compact ? { keepRecentTokens: settings.compact.keepRecentTokens } : null,
           hostRates: await hostRatesFor(row, body.modelId),
           costs: {
-            report: (dollars) => guard.report(conversation.id, user.id, dollars),
+            report: (dollars) => guard.report(reply, user.id, dollars),
             stop: () => stop.abort(),
-            end: () => guard.end(conversation.id),
+            end: () => guard.end(reply, true, stop.signal.aborted),
           },
           files,
           memory: features.memory ? { userId: user.id } : null,
@@ -785,7 +789,7 @@ export function conversationRoutes(deps: AppDeps) {
         return await chatReply();
       } catch (error) {
         // Never started: it holds nothing of the limit any more.
-        guard.end(conversation.id, false);
+        guard.end(reply, false);
         throw error;
       }
     })

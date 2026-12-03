@@ -105,6 +105,8 @@ interface RunningReply {
   dollars: number;
   /** Held from the start, so replies starting with it see less left. */
   reserved: number;
+  /** What it counts if it is stopped before it reports a cost. */
+  estimate: number;
 }
 
 /** A model call of a device through the pass-through, not yet reported by a reply. */
@@ -178,7 +180,10 @@ export class CostGuard {
         const guess = Math.max(this.#lastCost.get(userId) ?? status.limit / 2, status.limit / MAX_PARALLEL_REPLIES);
         reserved = Math.min(status.limit - status.spent - held, guess);
       }
-      this.#running.set(conversationId, { userId, dollars: 0, reserved });
+      // What a reply stopped before it reported anything counts: the last
+      // reply's cost, else a twelfth of the limit.
+      const estimate = this.#lastCost.get(userId) ?? (status.limit !== null ? status.limit / (2 * MAX_PARALLEL_REPLIES) : 0);
+      this.#running.set(conversationId, { userId, dollars: 0, reserved, estimate });
       return status;
     });
     this.#starts.set(userId, start);
@@ -194,8 +199,8 @@ export class CostGuard {
    * @returns True once the user's spending today reached the limit.
    */
   report(conversationId: string, userId: string, dollars: number): boolean {
-    const reserved = this.#running.get(conversationId)?.reserved ?? 0;
-    this.#running.set(conversationId, { userId, dollars, reserved });
+    const running = this.#running.get(conversationId);
+    this.#running.set(conversationId, { userId, dollars, reserved: running?.reserved ?? 0, estimate: running?.estimate ?? 0 });
     return this.#reached(userId);
   }
 
@@ -205,12 +210,29 @@ export class CostGuard {
    * @param conversationId - Its chat.
    * @param finished - False for a reply that never started: it says
    *   nothing about what the next one costs.
+   * @param stopped - Whether it was stopped (by the user, or by the next
+   *   message into the same chat).
    */
-  end(conversationId: string, finished = true): void {
+  end(conversationId: string, finished = true, stopped = false): void {
     const reply = this.#running.get(conversationId);
     this.#running.delete(conversationId);
     if (!reply || !finished) {
       return;
+    }
+    // A reply stopped before its first call reported anything still made
+    // the provider read the prompt: thirty messages into one chat stopped
+    // each other and counted nothing (second review 3.12., finding 3).
+    if (stopped && reply.dollars === 0) {
+      const estimate = reply.estimate;
+      if (estimate > 0) {
+        reply.dollars = estimate;
+        void addCost(this.db, reply.userId, estimate).catch(() => undefined);
+        const stored = this.#stored.get(reply.userId);
+        if (stored && stored.day === costDay(new Date(this.now()))) {
+          stored.dollars += estimate;
+        }
+        return;
+      }
     }
     // A reply stopped at once costs nothing and would make the next ones
     // hold nothing; only one that cost something is a guess for them.
