@@ -11,6 +11,23 @@ export const MERMAID_CONFIG: MermaidConfig = {
   htmlLabels: false,
   flowchart: { htmlLabels: false },
   securityLevel: 'strict',
+  // A diagram's `%%{init: …}%%` may not change these: it turned HTML
+  // labels back on, and `<style>` from model output then restyled the whole
+  // app (second review 3.12., finding 9).
+  secure: [
+    'secure',
+    'securityLevel',
+    'startOnLoad',
+    'maxTextSize',
+    'maxEdges',
+    'htmlLabels',
+    'flowchart',
+    'dompurifyConfig',
+    'themeCSS',
+    'themeVariables',
+    'fontFamily',
+    'altFontFamily',
+  ],
   dompurifyConfig: {
     FORBID_TAGS: ['form', 'input', 'button', 'textarea', 'select', 'option', 'dialog', 'a', 'iframe', 'object', 'embed', 'base'],
     FORBID_ATTR: ['popover', 'popovertarget', 'action', 'formaction'],
