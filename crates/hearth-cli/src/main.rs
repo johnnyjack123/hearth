@@ -13,6 +13,7 @@ mod doctor;
 mod host;
 mod host_cmd;
 mod idle;
+mod jev_cache;
 mod login;
 mod merge_request;
 mod net;

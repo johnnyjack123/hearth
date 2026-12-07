@@ -15,6 +15,7 @@ use hearth_core::server::{DiffFile, MAX_ASSESSED_CHARS, MAX_ASSESSED_FILES};
 use hearth_core::sync::{HostRepo, Incoming, sanitize};
 use hearth_core::tr;
 
+use crate::jev_cache::JevCache;
 use crate::project;
 
 /// Patch read for the check at most; larger changes are checked in part
@@ -216,74 +217,98 @@ fn jev(config: &ConfigDir, incoming: &Incoming, checked: &mut Checked, lang: Lan
     if parts.is_empty() {
         return;
     }
-    let total_parts = parts.len();
-    parts.truncate(MAX_ASSESSED_FILES * MAX_REQUESTS);
-    let left_out = total_parts - parts.len();
-    let (client, token) = match crate::login::paired(config) {
-        Ok(Some(paired)) => paired,
-        Ok(None) => {
-            checked.notes.push(
-                lang.pick(
-                    "Jev übersprungen: Rechner nicht gekoppelt (`hearth login`).",
-                    "Jev skipped: computer not paired (`hearth login`).",
-                )
-                .to_owned(),
-            );
-            return;
-        }
-        Err(error) => {
-            checked.notes.push(tr!(in lang;
-                "Jev übersprungen: {error:#}",
-                "Jev skipped: {error:#}"
-            ));
-            return;
-        }
-    };
     // The highest danger per file over its parts, and what Jev cost.
     let mut dangers: Vec<(String, f64)> = Vec::new();
+    let mut note_danger =
+        |path: &str, danger: f64| match dangers.iter_mut().find(|(known, _)| known == path) {
+            Some((_, worst)) => *worst = worst.max(danger),
+            None => dangers.push((path.to_owned(), danger)),
+        };
+    // What Jev read in an earlier check is not sent again.
+    let mut cache = JevCache::load(config);
+    let total_parts = parts.len();
+    parts.retain(|(path, part)| match cache.get(&JevCache::key(part)) {
+        Some(danger) => {
+            note_danger(path, danger);
+            false
+        }
+        None => true,
+    });
+    let known = total_parts - parts.len();
+    let new_parts = parts.len();
+    parts.truncate(MAX_ASSESSED_FILES * MAX_REQUESTS);
+    let left_out = new_parts - parts.len();
     let mut cost = Some(0.0);
     let mut requests = 0;
     let mut unanswered = 0;
-    for batch in parts.chunks(MAX_ASSESSED_FILES) {
-        let files: Vec<DiffFile> = batch.iter().map(|(_, part)| part.clone()).collect();
-        let assessment = match client.assess_diff(&token, &files) {
-            Ok(assessment) => assessment,
+    if !parts.is_empty() {
+        let (client, token) = match crate::login::paired(config) {
+            Ok(Some(paired)) => paired,
+            Ok(None) => {
+                checked.notes.push(
+                    lang.pick(
+                        "Jev übersprungen: Rechner nicht gekoppelt (`hearth login`).",
+                        "Jev skipped: computer not paired (`hearth login`).",
+                    )
+                    .to_owned(),
+                );
+                return;
+            }
             Err(error) => {
-                if requests == 0 {
-                    // The server could make Jev fail on purpose; what Jev
-                    // did not see waits for the user (review of 1.12., finding 21).
-                    checked.findings.push(unchecked_finding(tr!(in lang;
-                        "Jev ist ausgefallen ({error}); geprüft haben nur die festen Regeln",
-                        "Jev failed ({error}); only the fixed rules checked"
-                    )));
+                checked.notes.push(tr!(in lang;
+                    "Jev übersprungen: {error:#}",
+                    "Jev skipped: {error:#}"
+                ));
+                return;
+            }
+        };
+        for batch in parts.chunks(MAX_ASSESSED_FILES) {
+            let files: Vec<DiffFile> = batch.iter().map(|(_, part)| part.clone()).collect();
+            let assessment = match client.assess_diff(&token, &files) {
+                Ok(assessment) => assessment,
+                Err(error) => {
+                    if requests == 0 {
+                        // The server could make Jev fail on purpose; what Jev
+                        // did not see waits for the user (review of 1.12., finding 21).
+                        checked.findings.push(unchecked_finding(tr!(in lang;
+                            "Jev ist ausgefallen ({error}); geprüft haben nur die festen Regeln",
+                            "Jev failed ({error}); only the fixed rules checked"
+                        )));
+                        return;
+                    }
+                    unanswered += batch.len();
+                    continue;
+                }
+            };
+            requests += 1;
+            cost = cost.zip(assessment.cost).map(|(a, b)| a + b);
+            let Some(answer) = assessment.files else {
+                if requests == 1 {
+                    checked
+                        .notes
+                        .push(reason_note(assessment.reason.as_deref(), lang));
                     return;
                 }
                 unanswered += batch.len();
                 continue;
-            }
-        };
-        requests += 1;
-        cost = cost.zip(assessment.cost).map(|(a, b)| a + b);
-        let Some(answer) = assessment.files else {
-            if requests == 1 {
-                checked
-                    .notes
-                    .push(reason_note(assessment.reason.as_deref(), lang));
-                return;
-            }
-            unanswered += batch.len();
-            continue;
-        };
-        for danger in answer {
-            // The server answers with the labels it got.
-            let Some((path, _)) = batch.iter().find(|(_, part)| part.path == danger.path) else {
-                continue;
             };
-            match dangers.iter_mut().find(|(known, _)| known == path) {
-                Some((_, worst)) => *worst = worst.max(danger.danger),
-                None => dangers.push((path.clone(), danger.danger)),
+            for danger in answer {
+                // The server answers with the labels it got.
+                let Some((path, part)) = batch.iter().find(|(_, part)| part.path == danger.path)
+                else {
+                    continue;
+                };
+                cache.put(JevCache::key(part), danger.danger);
+                note_danger(path, danger.danger);
             }
         }
+        cache.save();
+    }
+    if known > 0 {
+        checked.notes.push(tr!(in lang;
+            "Jev: {known} Teil(e) schon in einer früheren Prüfung bewertet, nicht erneut gefragt.",
+            "Jev: {known} part(s) rated in an earlier check, not asked again."
+        ));
     }
     checked.checks.push("Jev");
     if !cut_files.is_empty() || left_out + unanswered > 0 {
