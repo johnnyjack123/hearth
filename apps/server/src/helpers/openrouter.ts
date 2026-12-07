@@ -4,6 +4,7 @@
  * the sections of a page. A failing helper never breaks a reply; callers
  * fall back to what they had.
  */
+import { createHash } from 'node:crypto';
 import type { ModelCallUsage } from '@hearth/shared';
 
 /** What a request may use; null when the user has no OpenRouter key or an admin switched helpers off. */
@@ -198,7 +199,51 @@ export async function embed(helpers: Helpers, inputs: string[], signal?: AbortSi
 }
 
 /**
- * Asks Jev to place each item on a scale, all in one call.
+ * Jev's answers to warnings and commands it has judged (wish of the user,
+ * 7.12.): an agent that reads the same file again, a page loaded twice, the
+ * same command once more are not paid for again. Kept per OpenRouter key,
+ * by everything Jev reads, in memory: a restart asks again.
+ */
+const PURPOSES_KEPT = new Set<ScoreRequest['purpose']>(['assess', 'command']);
+const KEPT_MAX = 5_000;
+const KEPT_MS = 7 * 24 * 60 * 60 * 1000;
+const kept = new Map<string, { scores: number[]; at: number }>();
+
+function keptKey(helpers: Helpers, request: ScoreRequest): string {
+  return createHash('sha256')
+    .update(JSON.stringify([helpers.key, helpers.apiUrl, helpers.jevModel, request.purpose, request.state, request.instructions, request.criteria]))
+    .digest('hex');
+}
+
+function keptScores(key: string): number[] | null {
+  const entry = kept.get(key);
+  if (!entry) {
+    return null;
+  }
+  kept.delete(key);
+  if (Date.now() - entry.at > KEPT_MS) {
+    return null;
+  }
+  // Used again: the newest end of the map.
+  kept.set(key, entry);
+  return entry.scores;
+}
+
+function keepScores(key: string, scores: number[]): void {
+  kept.delete(key);
+  kept.set(key, { scores, at: Date.now() });
+  while (kept.size > KEPT_MAX) {
+    const oldest = kept.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    kept.delete(oldest);
+  }
+}
+
+/**
+ * Asks Jev to place each item on a scale, all in one call. A warning or a
+ * command Jev judged before gets the same answer again, without a call.
  *
  * @param helpers - See {@link Helpers}.
  * @param request - See {@link ScoreRequest}.
@@ -209,6 +254,11 @@ export async function embed(helpers: Helpers, inputs: string[], signal?: AbortSi
 export async function jevScores(helpers: Helpers, request: ScoreRequest, signal?: AbortSignal): Promise<number[] | null> {
   if (request.instructions.length === 0) {
     return [];
+  }
+  const key = PURPOSES_KEPT.has(request.purpose) ? keptKey(helpers, request) : null;
+  const known = key ? keptScores(key) : null;
+  if (known) {
+    return known;
   }
   const questions = Object.fromEntries(
     request.instructions.map((instructions, index) => [`item_${index + 1}`, { type: 'score', instructions, criteria: request.criteria }]),
@@ -227,7 +277,13 @@ export async function jevScores(helpers: Helpers, request: ScoreRequest, signal?
       const score = answers[`item_${index + 1}`]?.score;
       return typeof score === 'number' && Number.isFinite(score) ? Math.min(1, Math.max(0, score / top)) : null;
     });
-    return scores.every((score) => score !== null) ? (scores as number[]) : null;
+    if (!scores.every((score) => score !== null)) {
+      return null;
+    }
+    if (key) {
+      keepScores(key, scores as number[]);
+    }
+    return scores as number[];
   } catch (error) {
     if (!signal?.aborted) {
       console.warn(`[helpers] ${helpers.jevModel} failed: ${error instanceof Error ? error.message : String(error)}`);
