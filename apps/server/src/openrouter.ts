@@ -566,6 +566,18 @@ export function pinnedProvider(existing: unknown, host: string): Record<string, 
 }
 
 /**
+ * Provider options for a call outside the chat's stream (title, summary,
+ * suggestions) that keep it at the host the user pinned the model to: it
+ * reads the same chats (the user's wish of 7.11.: no data to some hosts).
+ *
+ * @param host - The pinned host from `pinnedHost`, or null.
+ * @returns The options, or undefined without a pin.
+ */
+export function pinnedOptions(host: string | null): EffortOptions['providerOptions'] {
+  return host === null ? undefined : withOpenRouter({}, { provider: pinnedProvider(undefined, host) }).providerOptions;
+}
+
+/**
  * The `prompt_cache_key` of a conversation. OpenAI-style hosts use it to
  * send the calls of a conversation to the server that holds its prompt
  * cache; DeepInfra documents it. Whether OpenRouter passes it on to the

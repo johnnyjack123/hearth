@@ -64,7 +64,7 @@ import { compactionRange, contextAfter, shouldCompact, summarize } from '../comp
 import { shouldCondense } from '../condense.ts';
 import { defaultTemperature, effortOptions } from '../effort.ts';
 import { agentCallCost, agentModelInfo, callUsage, catalogProvider, type HostRates, pricesAt, withHelpers } from '../pricing.ts';
-import { cacheKey, cheapestProvider, pinnedProvider, withOpenRouter } from '../openrouter.ts';
+import { cacheKey, cheapestProvider, pinnedOptions, pinnedProvider, withOpenRouter } from '../openrouter.ts';
 import { blockedHosts } from '../services/host-access.ts';
 import { pinnedHost } from '../services/hosts.ts';
 import { costGuard } from '../services/costs.ts';
@@ -647,7 +647,12 @@ export function conversationRoutes(deps: AppDeps) {
         const onSaved = () => events.chat(user.id, conversation.id, 'saved', source);
         // Its cost joins the first reply of an ordinary chat.
         // A message with only files gets its title from their names.
-        const title = conversation.title ? null : assignTitle(db, conversation.id, model, text.trim() || fileNames.join(', '));
+        // OpenRouter: the host the user pinned the model to, for the title too.
+        const openRouter = row.kind === 'openrouter';
+        const pinned = openRouter ? await pinnedHost(db, user.id, body.modelId) : null;
+        const title = conversation.title
+          ? null
+          : assignTitle(db, conversation.id, model, text.trim() || fileNames.join(', '), pinnedOptions(pinned));
         // A failed title must not end the process as an unhandled
         // rejection (security review 1.12., hint 59); the reply waits for
         // it and goes on without.
@@ -709,10 +714,8 @@ export function conversationRoutes(deps: AppDeps) {
           previous.findLast((message) => message.metadata?.usage?.contextWindow)?.metadata?.usage?.contextWindow ?? pricing?.contextWindow;
         // Decided now and stored with the reply, so later requests start the same way.
         const compact = shouldCompact(previous, stored, settings.compact, contextWindow);
-        // OpenRouter: the host the user pinned the model to, else the cheapest
-        // hosts with the chat's own host first (its cache).
-        const openRouter = row.kind === 'openrouter';
-        const pinned = openRouter ? await pinnedHost(db, user.id, body.modelId) : null;
+        // OpenRouter: the pinned host, else the cheapest hosts with the
+        // chat's own host first (its cache).
         const routing = openRouter && features.openRouterCheapest ? deps.openRouter : undefined;
         // Hosts the account rules out would only take places in the order.
         const exclude = routing ? await blockedHosts(db, user.id, row.id, body.modelId) : undefined;
@@ -867,7 +870,15 @@ export function conversationRoutes(deps: AppDeps) {
       }
       let written: Awaited<ReturnType<typeof summarize>>;
       try {
-        written = await summarize(llm.createModel(resolveCredential(secretBox, row), body.modelId), messages, range, 'manual', c.req.raw.signal);
+        const pinned = row.kind === 'openrouter' ? await pinnedHost(db, user.id, body.modelId) : null;
+        written = await summarize(
+          llm.createModel(resolveCredential(secretBox, row), body.modelId),
+          messages,
+          range,
+          'manual',
+          c.req.raw.signal,
+          pinnedOptions(pinned),
+        );
       } catch (error) {
         throw new HttpError(502, 'provider_error', `The summary could not be written: ${error instanceof Error ? error.message : String(error)}`);
       }

@@ -199,6 +199,22 @@ describe('OpenRouter hosts in an ordinary chat', () => {
       const pinnedCalls = bodies.filter((body) => Array.isArray(body.tools)).slice(2);
       expect(pinnedCalls).toHaveLength(1);
       expect(pinnedCalls[0]?.provider).toEqual({ order: ['no-cache'], allow_fallbacks: false });
+      // Calls beside the chat read it too and go to the same host: the
+      // title of a new chat and a summary on request.
+      const titled = bodies.length;
+      const { id: second } = (await (await server.request('POST', '/api/conversations', { cookie, body: {} })).json()) as ConversationSummary;
+      const fresh = await server.request('POST', `/api/conversations/${second}/chat`, {
+        cookie,
+        body: { message: { id: 'm-3', role: 'user', parts: [{ type: 'text', text: 'Und 3 + 3?' }] }, credentialId: credential.id, modelId: model },
+      });
+      expect(await fresh.text()).toContain('Zwei.');
+      const summarised = await server.request('POST', `/api/conversations/${id}/compact`, { cookie, body: { credentialId: credential.id, modelId: model } });
+      expect(summarised.status).toBe(200);
+      const beside = bodies.slice(titled).filter((body) => !Array.isArray(body.tools));
+      expect(beside).toHaveLength(2);
+      for (const call of beside) {
+        expect(call.provider).toEqual({ order: ['no-cache'], allow_fallbacks: false });
+      }
       // Another user's pin is their own.
       const other = await server.signUp('other@example.com');
       const theirs = (await (await server.request('GET', `/api/openrouter/hosts?model=${encodeURIComponent(model)}`, { cookie: other })).json()) as OpenRouterHosts;
