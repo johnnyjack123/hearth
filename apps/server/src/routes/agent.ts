@@ -271,6 +271,11 @@ export class ChunkMapper {
         if (call) {
           this.#usage = withCall(this.#usage, call);
         }
+        // pi summarizes after a turn, so no later model call of the reply
+        // would correct the size the meter shows.
+        if (event.state === 'done' && event.tokensAfter !== undefined && this.#usage) {
+          this.#usage = { ...this.#usage, contextTokens: event.tokensAfter };
+        }
         return [{ type: 'data-compaction', id: `compaction-agent-${this.#compactions}`, data: agentCompaction(event) }];
       }
       case 'error':

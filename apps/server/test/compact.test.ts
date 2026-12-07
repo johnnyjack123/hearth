@@ -2,7 +2,7 @@ import type { ConversationDetail, ConversationSummary, ProviderCredential } from
 import { simulateReadableStream } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { compactionRange, latestCompaction, shouldCompact, withCompaction } from '../src/compact.ts';
+import { compactionRange, contextAfter, estimateTokens, latestCompaction, shouldCompact, withCompaction } from '../src/compact.ts';
 import { effortOptions } from '../src/effort.ts';
 import type { ChatMessage } from '../src/services/conversations.ts';
 import { createMockLlm, createTestServer, eventually, type MockLlm, ORIGIN, type TestServer } from './helpers.ts';
@@ -51,6 +51,17 @@ describe('compaction rules', () => {
     // A summary whose last message is gone no longer counts.
     expect(latestCompaction(summarized.filter((m) => m.id !== 'a1'))).toBeNull();
     expect(withCompaction(chat)).toBe(chat);
+  });
+
+  it('estimates the context a summary on request leaves', () => {
+    const tokens = (list: ChatMessage[]) => list.reduce((sum, m) => sum + estimateTokens(m), 0);
+    const all = tokens(chat);
+    const kept = tokens(withCompaction(chat, { through: 'a2', summary: 'Kurz gesagt' }));
+    // System prompt and tools stay as the last reply measured them.
+    expect(contextAfter(chat, { through: 'a2', summary: 'Kurz gesagt' }, all + 3_000)).toBe(kept + 3_000);
+    expect(kept).toBeLessThan(all / 5);
+    // Without a measured size, the estimate alone.
+    expect(contextAfter(chat, { through: 'a2', summary: 'Kurz gesagt' }, undefined)).toBe(kept);
   });
 
   it('summarizes automatically only when the context runs full', () => {
@@ -289,6 +300,10 @@ describe('effort and summaries in chats', () => {
     expect(updated.id).toBe(before[3]?.id);
     expect(updated.parts.at(-1)).toMatchObject({ type: 'data-compaction', data: { state: 'done', trigger: 'manual', through: before[1]?.id } });
     expect(updated.metadata?.usage?.helpers?.find((call) => call.purpose === 'compact')).toBeDefined();
+    // The meter starts from the summary, not from the whole chat.
+    expect(updated.metadata?.usage?.contextTokens).toBe(
+      contextAfter(before, { through: before[1]?.id ?? '', summary: 'Bisher: Kaffee wird bei 200 °C geröstet.' }, before[3]?.metadata?.usage?.contextTokens),
+    );
     // Stored, and the model reads the latest turn and the summary only.
     expect((await load(conversationId)).messages[3]).toEqual(updated);
     await readChunks(await chat(conversationId, openai.id, 'Dritte Frage'));

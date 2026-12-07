@@ -232,6 +232,8 @@ describe('ChunkMapper', () => {
         data: { state: 'done', trigger: 'auto', agent: true, summary: 'Bisher: README gelesen.', tokens: 150_000, tokensAfter: 32_000, cost: 0.03 },
       },
     ]);
+    // pi summarizes after a turn: the meter shows the smaller context at once.
+    expect(mapper.usage?.contextTokens).toBe(32_000);
     // A failure without a start still gets a place of its own.
     expect(mapper.map({ type: 'compaction', state: 'failed', trigger: 'auto', error: 'model down' })).toMatchObject([
       { id: 'compaction-agent-2', data: { state: 'failed', error: 'model down' } },
@@ -1416,6 +1418,8 @@ data: [DONE]
       { input: 1100, cacheRead: 0, cacheWrite: 0, output: 80, tools: [], model: 'mock-1', purpose: 'compact', cost: { total: 0.002 } },
     ]);
     expect(stored[3]?.metadata?.usage?.cost).toBeCloseTo(0.012);
+    // The next message starts from pi's smaller context.
+    expect(stored[3]?.metadata?.usage?.contextTokens).toBe(300);
 
     // pi refuses (too little to summarize): the chat says why and stays as it was.
     device.onCompact = (request) =>

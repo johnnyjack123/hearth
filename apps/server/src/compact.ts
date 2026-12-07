@@ -261,6 +261,24 @@ export async function summarize(
 }
 
 /**
+ * The context a chat starts its next message from once a summary written
+ * on request is stored: what the model no longer reads leaves, the summary
+ * comes in, and the rest (system prompt, tools, the error of the estimate)
+ * stays as the last reply measured it. Without that the context meter kept
+ * showing the full size until the next reply.
+ *
+ * @param messages - The conversation before the summary.
+ * @param summary - The new summary.
+ * @param contextBefore - Context after the last reply, if known.
+ * @returns Estimated tokens.
+ */
+export function contextAfter(messages: ChatMessage[], summary: { through: string; summary: string }, contextBefore: number | undefined): number {
+  const estimate = (list: ChatMessage[]) => list.reduce((sum, message) => sum + estimateTokens(message), 0);
+  const overhead = contextBefore === undefined ? 0 : Math.max(0, contextBefore - estimate(withCompaction(messages)));
+  return overhead + estimate(withCompaction(messages, summary));
+}
+
+/**
  * The conversation as the model reads it: messages up to the latest
  * summary are left out, and the summary leads the first user message after
  * them. Always the same text, for the provider's cache.
