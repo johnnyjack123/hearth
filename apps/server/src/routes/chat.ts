@@ -73,6 +73,9 @@ const INSTRUCTIONS = [
   'You are a helpful assistant inside Hearth, a self-hosted chat application.',
   'Answer in the language the user writes in.',
   'Use Markdown for structure and fenced code blocks with a language tag for code.',
+  // Wish of the user (7.12.): short answers had lost their headings even
+  // where they had parts that headings would have separated.
+  'Give an answer with several distinct parts short headings, also when it is fairly short; one or two paragraphs on a single point need none, so do not force them.',
   // The web app renders these as formulas (KaTeX); a single $ stays text,
   // so prices are never read as math.
   'Write mathematics in LaTeX: \\( … \\) inline and \\[ … \\] for formulas on their own lines. Never use single dollar signs for math.',
@@ -115,7 +118,7 @@ const NOTE_INSTRUCTIONS =
  */
 const VERBOSITY_INSTRUCTIONS = [
   'Answer length: unless a note says otherwise, give a focused answer of medium length that covers what was asked with the details that matter, without padding or repetition.',
-  'A note can set it: "short" means a few sentences or a short list with only what was asked, no background, no headings, no closing summary or offers;',
+  'A note can set it: "short" means a few sentences or a short list with only what was asked, no background, no closing summary or offers, formatted like any other answer;',
   '"detailed" means a thorough answer with background, reasoning, examples and caveats; "medium" goes back to the default.',
   'Code, and content the user asked for in full (a letter, a whole file), is never cut short.',
 ].join(' ');
