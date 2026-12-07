@@ -37,7 +37,8 @@ use hearth_core::tunnel::{
     AgentEvent, ApprovalState, AppsReport, CompactionState, CompactionTrigger, Decision,
     DeviceMessage, HOST_HARNESS, MAX_NOTICE, NoticeLevel, ProgressState, Prompt, PromptFile,
     RemoteProject, ServerMessage, TUNNEL_PATH, TUNNEL_VERSION, TakeoverReport, TakeoverRequest,
-    TakeoverState, VERSION_APP_VERSION, VERSION_APPS, VERSION_VM_CONTROL, VmStatus, truncate,
+    TakeoverState, VERSION_APP_VERSION, VERSION_APPS, VERSION_VM_CONTROL,
+    VERSION_WORKSPACE_REFRESH, VmStatus, truncate,
 };
 use hearth_core::{Provider, tr};
 use tungstenite::client::IntoClientRequest as _;
@@ -262,6 +263,7 @@ fn keep_connected(
         status,
         apps: Mutex::new(AppsState::default()),
         pi_models: Mutex::new(Vec::new()),
+        workspaces: crate::workspaces::Workspaces::load(config),
     });
     let projects = offered(config);
     print_offer(mode, &projects);
@@ -459,6 +461,8 @@ struct Shared {
     /// Models chats chose that pi's catalog lacks; every pi gets them in
     /// its `models.json`.
     pi_models: Mutex<Vec<ExtraModel>>,
+    /// What the chats last heard about each project's workspace.
+    workspaces: crate::workspaces::Workspaces,
 }
 
 /// What the browser knows about this computer's apps.
@@ -677,6 +681,12 @@ fn serve(
                 && let Some(report) = changed_apps(shared, &projects)
             {
                 let _ = out.send(DeviceMessage::Apps { report });
+            }
+            // A merge in a terminal changes what the chats should show.
+            if version >= VERSION_WORKSPACE_REFRESH {
+                for message in shared.workspaces.merged(&shared.config) {
+                    let _ = out.send(message);
+                }
             }
         }
         // Sent on change only: the stop time is a fixed instant until
@@ -1115,13 +1125,15 @@ fn start_takeover(shared: &Arc<Shared>, out: &Sender<DeviceMessage>, request: Ta
 
 /// What the user's folder lacks of the agent's work, from the running
 /// instance; `None` if that cannot be found out (no instance, no clone),
-/// which the chat then simply does not show.
+/// which the chat then simply does not show. Remembered, so a merge in a
+/// terminal later reaches the chats too.
 fn workspace_event(shared: &Shared, project: &Project) -> Option<AgentEvent> {
     let provider = PodmanProvider::for_machine(&shared.machine).ok()?;
     let host = hearth_core::sync::HostRepo::open(&project.path).ok();
-    let unsaved =
-        hearth_core::rescue::unsaved_in(&provider, &project.name.instance(), host.as_ref())
+    let (unsaved, head) =
+        hearth_core::rescue::unsaved_at(&provider, &project.name.instance(), host.as_ref())
             .ok()??;
+    shared.workspaces.reported(&project.name, &head, unsaved);
     Some(AgentEvent::Workspace {
         commits: unsaved.commits,
         changes: unsaved.changes,
