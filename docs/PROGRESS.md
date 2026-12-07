@@ -1,6 +1,6 @@
 # Progress
 
-_Last updated: 2026-12-03 · Release v0.4.2: Behebungen der vollständigen Sicherheitsprüfung vom 1.12. und ihrer Gegenprüfung vom 3.12. (Berichte bis zum Update des Servers in `.security/`), Temperatur 0,3 für DeepSeek über OpenRouter. Davor: Release v0.4.1 (Rechte des Direktmodus, Recherche-Antworten enden immer mit Text); vollständige Sicherheitsprüfung durch einen frischen Agenten läuft, ab jetzt bei jedem Versionssprung (CLAUDE.md); Versionsplan in ROADMAP.md. Davor: Offline lesen und Entwürfe je Chat in der Web-App; Direktmodus auf dem Linux-Laptop geprüft. Davor: Rechte des Direktmodus geschärft und sichtbar (Geheimnisse nie, Systemordner gesperrt, Jev bewertet Befehle, Chat-Freigaben zurücknehmbar; Protokoll 12), noch nicht veröffentlicht. Davor: Phase 6 (Direktmodus, Desktop-App, macOS und Linux): Client baut unter Linux und macOS, Direktmodus Ende zu Ende gebaut und unter Windows echt geprüft, Sandbox unter Linux in der CI geprüft, Desktop-App mit Netz und Programmen und im Startmenü. Standardmodell für neue Chats ist fertig. Release v0.4.0 mit Paketen für Windows, Linux und macOS._
+_Last updated: 2026-12-07 · Liste des Nutzers vom 7.12. abgearbeitet (PWA nach App-Wechsel, Modellwahl in der Kopfzeile auf dem Handy, Enter = neue Zeile, Kontext nach dem Zusammenfassen, Überschriften, Jev fragt nichts doppelt, Zitieren, tägliche Vorschläge, Merge im Terminal erreicht den Chat mit Tunnel-Protokoll 13). Alles in `main`, noch kein Release. Davor: Release v0.4.2 mit den Behebungen der Sicherheitsprüfung vom 1.12. (Berichte bis zum Update des Servers in `.security/`)._
 
 ## Where we are
 
@@ -19,6 +19,7 @@ Schnelltest für eine neue Sitzung: `pnpm -r typecheck`, `pnpm --filter @hearth/
 
 ## Next step
 
+0. **Neu (7.12.): Rückmeldung des Nutzers zur Liste vom 7.12.** Alles ist in `main`, der Server bekommt es mit dem nächsten Image (`docker compose pull`, `docker compose up -d --no-deps server`). Zwei Teile laufen auf dem Rechner und brauchen ein neues hearth-Release: der Jev-Speicher für den Diff (`jev_cache.rs`) und die Meldung nach einem Merge im Terminal (`workspaces.rs`, Protokoll 13). Release nur auf Wunsch des Nutzers; 0.4.3 ohne eigene Prüfung, 0.5.0 erst nach einer Diff-Prüfung (CLAUDE.md „Sicherheitsprüfungen“). Der neue Schritt „Merge im Terminal erreicht den Chat“ in `scripts/smoke-connect.sh` ist noch nie gelaufen (braucht die VM und ein aktuelles Gateway-Image; vorher den Stand des Nutzers sichern, Stolpersteine „TLS im Gateway“).
 1. **Rückmeldung des Nutzers von echten Geräten:** Der Live-Abgleich zwischen Handy und Laptop geht (18.11.). Die Foto-Auswahl war ausgegraut, weil im Chat DeepSeek V4 Pro gewählt war; laut models.dev liest es nur Text. Seit `fix/photo-hint` steht der Grund im Menü (gemergt 18.11.). Offen ist noch die Tastatur auf dem iPhone.
 2. **Erledigt (21.11.): Standardmodell für neue Chats.** Einstellungen → Chat, gilt auf allen Geräten. Der Nutzer stellt dort einmal DeepSeek V4.1 Flash über OpenRouter ein, sobald der Server aktualisiert ist.
 3. **Erledigt (21.11.): Kleine Client-Texte** (`pi.toml`-Kommentar, Hinweis in `hearth init`) sind in v0.4.0.
@@ -85,32 +86,26 @@ Nichts Halbes. Alles ist committet, nach `main` gemergt und gepusht. Auf dem Lin
 
 ## Verification state
 
+Stand 7.12. (Branches `feat/phone-chat` … `feat/workspace-refresh`, alle in `main`):
+- `pnpm -r typecheck`, Server-Tests (367) und Browser-E2E (alle Schritte, neu: Abbruch mitten in der Antwort über `POST :8093/drop`, Zitieren auf Desktop und Handy, Vorschläge und Schalter) grün.
+- Rust: `cargo fmt --check`, `cargo clippy --all-targets` ohne Warnungen, Unit-Tests von `hearth-core` und `hearth-cli` grün (neu: `workspaces::`, `jev_cache::`, `tunnel::`).
+- Echter Lauf ohne VM für Protokoll 13 (Skript nur im Scratchpad der Sitzung): Server aus den Quellen, `hearth login`, `hearth init`, Hintergrunddienst unter `HEARTH_HOME`, gespeicherte Antwort mit „1 Commit fehlt“, `git merge --ff-only agent/<projekt>` → Chat zeigt nach ≤ 10 s `commits: 0`, Text der Antwort unverändert. Alle Prüfungen grün.
+- Nicht geprüft: `smoke-connect.sh` (VM), die PWA auf dem Handy des Nutzers, echter Jev für die Caches (nur Stand-ins), Vorschläge mit einem echten Modell.
+
 Stand 26.11. (Branch `feat/offline-drafts`, danach `main`):
 - `pnpm --filter @hearth/web typecheck`, Browser-E2E (Dev-Modus, alle Schritte) grün.
 - Neu: `e2e:offline` gegen den Produktions-Build: chatten, Entwurf übersteht Neuladen und Chatwechsel, Service Worker übernimmt, Server gestoppt → Chat, Liste und Entwurf da, Band „Keine Verbindung“, Senden gesperrt; Server wieder da → Band weg; Abmelden löscht Chats im Cache, Entwürfe und gemerktes Konto.
 - Linux-Laptop: `cargo test -p hearth-core --lib host::` (24), `cargo test -p hearth-app` mit Bildern, `smoke-host.sh` (40 Prüfungen) über einen SSH-Rückwärtstunnel gegen Server und Mock unter Windows.
 - Nicht geprüft: Offline auf echten Handys, Sandbox auf dem Laptop (kein Podman installiert).
 
-Stand 25.11. (Branch `feat/host-rights`, danach `main`):
-- `pnpm -r typecheck`, Server-Tests (329) und Browser-E2E (Direktmodus-Schritt mit Jev-Plakette, Rechte-Liste und Zurücknehmen) grün.
-- `scripts/smoke-host.sh` unter Windows grün (40 Prüfungen, neu: `.env` per Werkzeug und per Befehl abgelehnt, Chat-Freigabe am Rechner und im Browser sichtbar und aus dem Browser zurückgenommen).
-- Rust: `cargo fmt --check`, `cargo clippy --all-targets` ohne Warnungen, Unit-Tests von `hearth-core` (`host::`, `tunnel::`) und `hearth-app` grün, App-Bilder angesehen.
-- Nicht geprüft: Linux-Laptop, echter Jev (nur der Stand-in), echte Freigaben mit dem Nutzer.
-
-Stand 21.11. abends (Branch `feat/unix-sandbox`, danach `main`):
-- `pnpm -r typecheck`, Server-Tests (325) und Browser-E2E (25/25) nach dem Direktmodus grün; seitdem kein Server- oder Web-Code geändert.
-- `scripts/smoke-host.sh` unter Windows 26/26.
-- Rust unter Windows: `cargo fmt --check`, `cargo clippy --all-targets` ohne Warnungen, Unit-Tests grün; `podman_vm` in der Windows-VM mit dem neuen Netz-Layout grün. `gateway_vm` und `instance_vm` unter Windows nicht gelaufen (dafür müssten die Images in der VM des Nutzers neu gebaut werden).
-- CI `unix.yml`: fmt, clippy, Tests auf Ubuntu x64/arm64 und macOS; Job `sandbox` (Ubuntu 24.04, rootless Podman) mit Provider, Image-Bau, `sync_vm`, `gateway_vm`, `instance_vm` grün.
-- `unix-release.yml` als Probelauf grün (Pakete gebaut, nichts veröffentlicht).
-- Desktop-App: kittest-Tests mit Bildern angesehen, Speicher gemessen (glow 78 MB).
-- Startmenü-Eintrag: PowerShell-Teil gegen eine Testdatei geprüft (anlegen, unverändert lassen, Ziel ändern); `hearth setup` selbst nicht mit dem echten Startmenü laufen lassen.
-- v0.4.0: alle Release-Workflows grün, 8 Dateien im Release. Auf dem Linux-Laptop (CachyOS, x86_64): `install.sh` mit dem Archiv aus dem Release, `hearth 0.4.0` startet, OpenSSL eingebaut, `hearth-app` findet alle Bibliotheken, `smoke-host.sh` 26/26 mit dem Release-Programm.
-- Nicht geprüft: Desktop-App auf einem echten Linux-Desktop (nur die Bibliotheken), Sandbox auf dem Laptop, macOS-Sandbox, Tray unter Linux/macOS (gibt es noch nicht), echte Handys.
-
 ---
 
 ## Log
+
+### 2026-12-07
+- Liste des Nutzers: Antworten überstehen einen App-Wechsel in der PWA (Wiederaufnahme an Ort und Stelle, „Offline“ erst nach Bestätigung), Modellwahl in der Kopfzeile und Chat-Kosten im Composer auf dem Handy, Enter macht dort eine neue Zeile, Kontext-Ring nach dem Zusammenfassen, Überschriften auch in kurzen Antworten.
+- Jev fragt nichts doppelt (Diff auf dem Rechner, Warnungen und Befehle im Server), Zitieren per Markierung, tägliche Vorschläge auf der Startseite (abschaltbar), fester OpenRouter-Anbieter auch für Titel und Zusammenfassungen.
+- Tunnel-Protokoll 13: Ein Merge im Terminal erreicht die verknüpften Chats ohne neue Antwort.
 
 ### 2026-12-03
 - Behebungen der Sicherheitsprüfung (Gerät, Server, Web), Gegenprüfung durch einen zweiten frischen Agenten und deren Funde behoben, Temperatur 0,3 für DeepSeek, Release v0.4.2.
@@ -130,13 +125,10 @@ Stand 21.11. abends (Branch `feat/unix-sandbox`, danach `main`):
 - Desktop-App `hearth-app` (egui), Pakete für Linux und macOS (`install.sh`, `unix-release.yml`), Sandbox unter Linux und macOS im Provider, Instanzen ohne DNS (Sicherheitsfund unter Podman 4), Sandbox-Job in `unix.yml`, Startmenü-Eintrag unter Windows.
 - Release v0.4.0 (Wunsch des Nutzers). `target/` mit `cargo clean` von 36,7 GB befreit; die alte VM `harness` (8,9 GB) und der Dienst `llm-harness-vmd` stehen beim Nutzer noch, Befehle zum Entfernen hat er bekommen.
 
-### 2026-11-13/14
+### 2026-11-12 bis 14
 - Live-Abgleich zwischen Geräten (`/api/events`), Foto-Auswahl auf Touch-Geräten, Sitzung bleibt bei Verbindungsfehlern, Startseite `no-cache` mit Build-Tag und Hinweis „Neu laden“, `immutable` für `/assets` kommt jetzt wirklich an.
 - Suche in den Nachrichten (Migration 0021), Neuladen statt Fehlerseite nach einem Update, Tastatur verkleinert die Seite, Modellname läuft auf Touch-Geräten von selbst durch, Abstand zu Notch und Home-Balken.
 - Freier Webzugriff je Nutzer (`webFetchOpen`). Lizenz als `LICENSE.md`. Die Historie wurde zweimal umgeschrieben (Hostnamen und Heimnetz, dann Serverpfade und Hardware).
-
-### 2026-11-12
-- AGPL-3.0-or-later, PWA installierbar, persönliche Angaben in `CLAUDE.local.md`, erste Umschreibung der Historie (noreply-Adresse).
 
 ### 2026-11-08 bis 11 (v0.1.20 bis v0.3.0)
 - Server bereit fürs Internet, Zwei-Faktor-Anmeldung, Umbenennung in Hearth (v0.2.0), Sicherheitsblock nach der Client-Prüfung (v0.2.2), Lebenszeichen in Streams (v0.3.0).
