@@ -28,6 +28,7 @@ mod terminal;
 mod uploads;
 mod vm;
 mod vmd;
+mod workspaces;
 
 use std::process::ExitCode;
 

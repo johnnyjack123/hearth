@@ -38,8 +38,10 @@ import type { InjectionAssessment, InjectionFinding, WebFetchAnswer } from './we
  * (`writes`), the device reports a chat's "for this chat" answers
  * (`host.grants`) and takes one back on request (`host.revoke`), and a
  * command's call carries Jev's rating of it (`assessment`).
+ * Version 13: the device reports a project's workspace again when it changed
+ * without a reply (`workspace`), e.g. after the user merged in a terminal.
  */
-export const TUNNEL_VERSION = 12;
+export const TUNNEL_VERSION = 13;
 
 /** Oldest device protocol the server still accepts. */
 export const MIN_TUNNEL_VERSION = 1;
@@ -91,6 +93,9 @@ export const VERSION_HOST = 11;
 
 /** First protocol that shows the rights of the direct mode (`writes`, `host.grants`, `host.revoke`, rated commands). */
 export const VERSION_HOST_RIGHTS = 12;
+
+/** First protocol in which the device reports a project's workspace on its own (`workspace`). */
+export const VERSION_WORKSPACE_REFRESH = 13;
 
 /**
  * The pseudo-harness of the direct mode: the server's chat model is the
@@ -535,6 +540,16 @@ export const deviceMessageSchema = z.discriminatedUnion('type', [
     .strict(),
   // Protocol 12: a chat's "for this chat" answers, whenever they change.
   z.object({ type: z.literal('host.grants'), session: sessionId, grants: z.array(hostGrantSchema).max(500) }).strict(),
+  // Protocol 13: what the user's folder lacks of a project's agent work changed
+  // without a reply, e.g. the user merged it in a terminal.
+  z
+    .object({
+      type: z.literal('workspace'),
+      project: projectNameSchema,
+      commits: z.number().int().nonnegative().max(1_000_000),
+      changes: z.number().int().nonnegative().max(1_000_000),
+    })
+    .strict(),
   z
     .object({
       type: z.literal('apps.result'),

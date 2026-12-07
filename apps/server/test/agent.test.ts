@@ -1342,6 +1342,64 @@ data: [DONE]
     const unlinked = await server.request('POST', `/api/conversations/${(await newConversation()).id}/takeover`, { cookie });
     expect(unlinked.status).toBe(400);
   });
+  it('shows a merge in the terminal in the linked chats, without a reply', async () => {
+    const { deviceId, userId } = await pair();
+    const device = connect(server.hub, deviceId, userId);
+    device.hello([PROJECT, { name: 'other', harnesses: ['pi'] }]);
+    const linked = async (project: string) => {
+      const conversation = await newConversation();
+      await server.request('PUT', `/api/conversations/${conversation.id}/link`, { cookie, body: { deviceId, project, harness: 'pi' } });
+      return conversation;
+    };
+    const demo = await linked('demo');
+    const other = await linked('other');
+    const quiet = await linked('demo');
+    device.onPrompt = (prompt) =>
+      device.emit(
+        prompt.session,
+        { type: 'text.start', id: 't' },
+        { type: 'text.delta', id: 't', delta: 'Erledigt.' },
+        { type: 'text.end', id: 't' },
+        { type: 'workspace', commits: 2, changes: 1 },
+        { type: 'done', aborted: false },
+      );
+    for (const conversation of [demo, other]) {
+      await (await chat(conversation.id, 'Mach was')).text();
+      await eventually(async () => (await load(conversation.id)).messages.length === 2);
+    }
+    const seen: string[] = [];
+    const stop = server.events.subscribe(userId, (event) => {
+      if (event.type === 'chat') {
+        seen.push(`${event.id}:${event.change}`);
+      }
+    });
+
+    // The user merged demo's work in a terminal; the clone's changes stay.
+    device.say({ type: 'workspace', project: 'demo', commits: 0, changes: 1 });
+    await eventually(async () => seen.length === 1);
+    expect(seen).toEqual([`${demo.id}:changed`]);
+    const [question, answer] = (await load(demo.id)).messages;
+    expect(answer?.parts.filter((part) => part.type === 'data-workspace')).toEqual([
+      { type: 'data-workspace', id: 'workspace', data: { commits: 0, changes: 1 } },
+    ]);
+    expect(answer?.parts[0]).toMatchObject({ type: 'text', text: 'Erledigt.' });
+    expect(question?.role).toBe('user');
+    // Another project, and a chat with no report yet, stay as they are.
+    expect((await load(other.id)).messages[1]?.parts.at(-1)).toMatchObject({ data: { commits: 2, changes: 1 } });
+    expect((await load(quiet.id)).messages).toHaveLength(0);
+
+    // The same state again changes nothing; another device cannot touch these chats.
+    device.say({ type: 'workspace', project: 'demo', commits: 0, changes: 1 });
+    const stranger = await pair();
+    const foreign = connect(server.hub, stranger.deviceId, stranger.userId);
+    foreign.hello();
+    foreign.say({ type: 'workspace', project: 'demo', commits: 7, changes: 7 });
+    device.say({ type: 'workspace', project: 'other', commits: 0, changes: 0 });
+    await eventually(async () => seen.length === 2);
+    expect(seen).toEqual([`${demo.id}:changed`, `${other.id}:changed`]);
+    expect((await load(demo.id)).messages[1]?.parts.at(-1)).toMatchObject({ data: { commits: 0, changes: 1 } });
+    stop();
+  });
 
   it("passes the chat's thinking level to pi and has pi summarize on request", async () => {
     const { deviceId, userId } = await pair();

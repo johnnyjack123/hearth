@@ -329,6 +329,15 @@ check "Freigabe bleibt offen" test -f "$HEARTH_HOME/merge-requests/$REQUEST.json
 check "unbekannte ID abgelehnt" bash -c "! '$H' merge --approve ZZZZZZ < /dev/null > /dev/null 2>&1"
 api PATCH "/api/conversations/$CONVERSATION/link" '{"autosync":false}' > /dev/null
 
+echo "== Merge im Terminal erreicht den Chat"
+# The user merges the held commit by hand; the computer notices it without
+# a reply, and the chat shows the work as saved.
+git merge -q --ff-only "agent/$NAME"
+workspace_saved() {
+  test "$(api GET "/api/conversations/$CONVERSATION" | json "JSON.stringify(v.messages.findLast(m => m.parts.some(p => p.type === 'data-workspace')).parts.findLast(p => p.type === 'data-workspace').data)")" = '{"commits":0,"changes":0}'
+}
+check "Merge im Terminal im Chat gesehen" wait_for 30 workspace_saved
+
 echo "== web_fetch von pi über den Server"
 say_in_chat m4 '?https://example.com/' &
 FETCH=$!

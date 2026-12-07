@@ -13,7 +13,7 @@ use crate::config::AppSource;
 
 /// Protocol version of this hearth. The server greets with its own; the
 /// device speaks the lower of both and only sends what that version knows.
-pub const TUNNEL_VERSION: u32 = 12;
+pub const TUNNEL_VERSION: u32 = 13;
 
 /// Version that brought VM activity, the idle time and `vm.stop`.
 pub const VERSION_VM_CONTROL: u32 = 2;
@@ -66,6 +66,11 @@ pub const VERSION_HOST: u32 = 11;
 /// ([`DeviceMessage::HostGrants`], [`ServerMessage::HostRevoke`]) and Jev's
 /// rating of a command with its call.
 pub const VERSION_HOST_RIGHTS: u32 = 12;
+
+/// Version in which the device reports a project's workspace on its own
+/// ([`DeviceMessage::Workspace`]) when it changed without a reply, e.g. the
+/// user merged the agent's work in a terminal.
+pub const VERSION_WORKSPACE_REFRESH: u32 = 13;
 
 /// The pseudo-harness of the direct mode (`HOST_HARNESS` in
 /// `@hearth/shared`): the server's chat model is the agent, and this
@@ -586,6 +591,7 @@ impl DeviceMessage {
                 ..
             } if version < VERSION_WORKSPACE => return None,
             DeviceMessage::HostGrants { .. } if version < VERSION_HOST_RIGHTS => return None,
+            DeviceMessage::Workspace { .. } if version < VERSION_WORKSPACE_REFRESH => return None,
             // Older servers know neither `source` (6) nor `pending` (7).
             DeviceMessage::Apps { mut report } if version < VERSION_APP_FILES => {
                 report.pending.clear();
@@ -732,6 +738,17 @@ pub enum DeviceMessage {
         session: String,
         /// What the user allowed, oldest first.
         grants: Vec<crate::host::Grant>,
+    },
+    /// What a project's folder lacks of the agent's work changed without a
+    /// reply (protocol 13); the server shows it in the project's chats.
+    #[serde(rename = "workspace")]
+    Workspace {
+        /// The project.
+        project: String,
+        /// Commits of the agent the folder lacks.
+        commits: u32,
+        /// Uncommitted files in the agent's clone.
+        changes: u32,
     },
     /// Answer to [`ServerMessage::AppsSet`] (protocol 5) and
     /// [`ServerMessage::AppsFile`] (protocol 7), after the new
@@ -1544,6 +1561,17 @@ mod tests {
         );
         assert_eq!(grants.clone().for_version(VERSION_HOST), None);
         assert!(grants.for_version(VERSION_HOST_RIGHTS).is_some());
+        let workspace = DeviceMessage::Workspace {
+            project: "demo".into(),
+            commits: 0,
+            changes: 1,
+        };
+        assert_eq!(
+            serde_json::to_value(&workspace).unwrap(),
+            json!({ "type": "workspace", "project": "demo", "commits": 0, "changes": 1 })
+        );
+        assert_eq!(workspace.clone().for_version(VERSION_HOST_RIGHTS), None);
+        assert!(workspace.for_version(VERSION_WORKSPACE_REFRESH).is_some());
         let decide: ServerMessage = serde_json::from_value(json!({
             "type": "host.decide", "session": "c1", "approval": "ABC234", "decision": "chat"
         }))

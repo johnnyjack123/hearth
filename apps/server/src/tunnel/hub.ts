@@ -86,6 +86,11 @@ export interface HubListener {
   templates?(userId: string): DeviceAppTemplate[] | Promise<DeviceAppTemplate[]>;
   /** A device said which version of hearth it runs (protocol 10). */
   version?(deviceId: string, harness: string): void | Promise<void>;
+  /**
+   * What a project's folder lacks of the agent's work changed without a
+   * reply (protocol 13), e.g. the user merged in a terminal.
+   */
+  workspace?(deviceId: string, project: string, state: { commits: number; changes: number }): void | Promise<void>;
 }
 
 /** Callbacks for one socket, returned by {@link DeviceHub.attach}. */
@@ -1051,6 +1056,14 @@ export class DeviceHub {
         }
         return;
       }
+      case 'workspace':
+        // The listener changes only chats linked to this device and project.
+        void Promise.resolve(
+          this.listener.workspace?.(deviceId, message.project, { commits: message.commits, changes: message.changes }),
+        ).catch((error: unknown) => {
+          console.warn('[tunnel] workspace not refreshed:', error instanceof Error ? error.message : error);
+        });
+        return;
       case 'session.closed': {
         const active = this.#runs.get(message.session);
         if (active?.deviceId === deviceId) {

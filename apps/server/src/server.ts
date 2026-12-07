@@ -5,12 +5,14 @@ import { loadConfig, type ServerConfig } from './config.ts';
 import { createSecretBox } from './crypto.ts';
 import { createDatabase, parseDatabaseUrl } from './db/index.ts';
 import { migrateToLatest } from './db/migrations.ts';
+import { LiveEvents } from './events.ts';
 import type { AppDeps } from './http/context.ts';
 import { createLlmGateway } from './llm.ts';
 import { PricingCatalog } from './pricing.ts';
 import { forDevice, listAppTemplates } from './services/app-templates.ts';
 import { saveDeviceApps, saveDeviceProjects, saveDeviceVersion } from './services/devices.ts';
 import { countUsers } from './services/settings.ts';
+import { refreshWorkspace } from './services/workspace.ts';
 import { DeviceHub } from './tunnel/hub.ts';
 import { attachTunnel } from './tunnel/socket.ts';
 
@@ -27,18 +29,25 @@ export interface StartServerOptions {
 
 /**
  * The device hub with what it keeps in the database: reported projects and
- * apps stay visible while a device is offline. Tests build theirs here too,
- * so nothing is wired only in production.
+ * apps stay visible while a device is offline, and a project's workspace
+ * state reaches its chats. Tests build theirs here too, so nothing is wired
+ * only in production.
  *
  * @param db - Open database.
+ * @param events - Live events of the app, to tell pages about refreshed chats.
  * @returns The hub.
  */
-export function createDeviceHub(db: AppDeps['database']['db']): DeviceHub {
+export function createDeviceHub(db: AppDeps['database']['db'], events: LiveEvents): DeviceHub {
   return new DeviceHub({
     projects: (deviceId, projects) => saveDeviceProjects(db, deviceId, projects),
     apps: (deviceId, report) => saveDeviceApps(db, deviceId, report),
     version: (deviceId, harness) => saveDeviceVersion(db, deviceId, harness),
     templates: async (userId) => (await listAppTemplates(db, userId)).map(forDevice),
+    workspace: async (deviceId, project, state) => {
+      for (const chat of await refreshWorkspace(db, deviceId, project, state)) {
+        events.chat(chat.userId, chat.conversationId, 'changed');
+      }
+    },
   });
 }
 
@@ -88,7 +97,8 @@ export async function startServer(options: StartServerOptions = {}): Promise<Ret
   await migrateAuth(config, database);
   await migrateToLatest(database.db);
   const auth = createAuth(config, database);
-  const hub = createDeviceHub(database.db);
+  const events = new LiveEvents();
+  const hub = createDeviceHub(database.db, events);
   const pricing = new PricingCatalog();
   void pricing.refresh();
 
@@ -101,6 +111,7 @@ export async function startServer(options: StartServerOptions = {}): Promise<Ret
       llm: createLlmGateway(),
       hub,
       pricing,
+      events,
       ...(options.webFetch ? { webFetch: options.webFetch } : {}),
       ...(options.helpers ? { helpers: options.helpers } : {}),
     },

@@ -20,7 +20,7 @@ import { createDeviceHub } from '../src/server.ts';
 import { updateServerSettings } from '../src/services/settings.ts';
 import { OpenRouterRouting } from '../src/openrouter.ts';
 import { HostProber } from '../src/openrouter-access.ts';
-import type { LiveEvents } from '../src/events.ts';
+import { LiveEvents } from '../src/events.ts';
 import type { DeviceHub } from '../src/tunnel/hub.ts';
 import type { WebFetchConfig } from '../src/webfetch/tool.ts';
 import type { SearchEndpoints } from '../src/websearch/providers.ts';
@@ -112,6 +112,8 @@ export interface TestServer {
   llm: MockLlm;
   /** Device tunnels; tests attach fake sockets. */
   hub: DeviceHub;
+  /** Live events for the users' pages. */
+  events: LiveEvents;
   /** The app itself, e.g. to serve it on a real port. */
   app: ReturnType<typeof createApp>;
   /**
@@ -196,7 +198,8 @@ export async function createTestServer(
   const auth = createAuth(config, database);
 
   const llm = options.llm ?? createMockLlm();
-  const hub = createDeviceHub(database.db);
+  const events = options.events ?? new LiveEvents();
+  const hub = createDeviceHub(database.db, events);
   // A tiny catalog instead of models.dev: tests never go online.
   const pricing = new PricingCatalog(async () => ({
     openai: {
@@ -224,7 +227,7 @@ export async function createTestServer(
     openRouter: options.openRouter ?? new OpenRouterRouting(async () => null, Date.now, async () => null),
     // Nor probes OpenRouter for the account's hosts.
     hostProber: options.hostProber ?? new HostProber(async () => 'unknown'),
-    ...(options.events ? { events: options.events } : {}),
+    events,
   });
 
   const request: TestServer['request'] = (method, url, options = {}) => {
@@ -263,6 +266,7 @@ export async function createTestServer(
     database,
     llm,
     hub,
+    events,
     app,
     request,
     async signUp(email) {

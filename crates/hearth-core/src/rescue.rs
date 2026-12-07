@@ -87,6 +87,17 @@ pub fn unsaved_in(
     container: &str,
     host: Option<&HostRepo>,
 ) -> Result<Option<Unsaved>> {
+    Ok(unsaved_at(provider, container, host)?.map(|(unsaved, _)| unsaved))
+}
+
+/// [`unsaved_in`] with the commit the clone's `HEAD` is on (empty without
+/// one), to see later whether the user's folder has it by then. It comes
+/// from the container: only [`HostRepo::contains`] should read it.
+pub fn unsaved_at(
+    provider: &dyn Provider,
+    container: &str,
+    host: Option<&HostRepo>,
+) -> Result<Option<(Unsaved, String)>> {
     let output = run(provider, container, CHECK_SCRIPT, &[])?;
     match value(&output, "result") {
         Some("no-workspace") => Ok(None),
@@ -101,10 +112,11 @@ pub fn unsaved_in(
             if commits > 0 && host.is_some_and(|host| host.contains(head).unwrap_or(false)) {
                 commits = 0;
             }
-            Ok(Some(Unsaved {
+            let unsaved = Unsaved {
                 commits,
                 changes: count("changes")?,
-            }))
+            };
+            Ok(Some((unsaved, head.to_owned())))
         }
         _ => Err(unexpected(&output)),
     }
