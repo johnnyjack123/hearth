@@ -59,8 +59,19 @@ export interface ComposerProps {
 }
 
 /**
+ * Whether the primary pointer is a finger: phones and tablets, where the
+ * on-screen keyboard has no Shift+Enter.
+ *
+ * @returns True on touch screens.
+ */
+function touchScreen(): boolean {
+  return window.matchMedia('(pointer: coarse)').matches;
+}
+
+/**
  * Chat input: auto-growing textarea, toolbar and send/stop button.
- * Enter sends, Shift+Enter inserts a newline, IME composition is respected.
+ * Enter sends, Shift+Enter inserts a newline, IME composition is respected;
+ * on touch screens Enter inserts a newline and only the button sends.
  *
  * @param props - See {@link ComposerProps}.
  * @returns The composer form.
@@ -144,7 +155,9 @@ export function Composer({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+    // On a touch screen the keyboard's Enter starts a new line, as in a
+    // messenger; the send button sends.
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !touchScreen()) {
       event.preventDefault();
       submit();
     }

@@ -123,7 +123,7 @@ export function ContextMeter({ messages, onCompact, busy = false, agent }: Conte
     >
       {percent === null ? null : <Ring percent={percent} warn={warn} />}
       <span className={cn(warn && 'text-destructive')}>{percent === null ? used : `${percent} %`}</span>
-      {cost === undefined ? null : <span className="max-sm:hidden">· {formatCost(locale, cost)}</span>}
+      {cost === undefined ? null : <span>· {formatCost(locale, cost)}</span>}
     </button>
   );
   if (!onCompact) {

@@ -77,7 +77,17 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+/** Options of {@link request}. */
+interface RequestOptions {
+  /**
+   * Only the server's current answer counts: a copy the service worker
+   * kept is refused like a network error. Bringing a chat up to date from
+   * an old copy would take back what the page already showed.
+   */
+  live?: boolean;
+}
+
+async function request<T>(method: string, path: string, body?: unknown, options: RequestOptions = {}): Promise<T> {
   let response: Response;
   try {
     response = await fetch(`/api${path}`, {
@@ -91,7 +101,11 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     throw new ApiError(0, 'network', error instanceof Error ? error.message : 'Network error');
   }
   // The service worker marks what it answers from its cache.
-  noteReachable(response.headers.get('x-hearth-offline') !== '1');
+  const kept = response.headers.get('x-hearth-offline') === '1';
+  noteReachable(!kept);
+  if (kept && options.live) {
+    throw new ApiError(0, 'network', 'Only a kept copy is available');
+  }
   if (!response.ok) {
     const payload = (await response.json().catch(() => null)) as ApiErrorBody | null;
     throw new ApiError(response.status, payload?.error.code ?? 'internal', payload?.error.message ?? response.statusText);
@@ -204,7 +218,8 @@ export const api = {
   conversations: {
     list: () => request<ConversationSummary[]>('GET', '/conversations'),
     search: (query: string) => request<ConversationSearchResult>('GET', `/conversations/search?q=${encodeURIComponent(query)}`),
-    get: (id: string) => request<ConversationDetail<ChatMessage>>('GET', `/conversations/${encodeURIComponent(id)}`),
+    get: (id: string, options?: RequestOptions) =>
+      request<ConversationDetail<ChatMessage>>('GET', `/conversations/${encodeURIComponent(id)}`, undefined, options),
     create: (input: CreateConversationInput) => request<ConversationSummary>('POST', '/conversations', input),
     rename: (id: string, title: string) =>
       request<ConversationSummary>('PATCH', `/conversations/${encodeURIComponent(id)}`, { title }),

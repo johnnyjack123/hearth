@@ -60,7 +60,7 @@ import { describeFile, fileStore } from '../files/store.ts';
 import { DEFAULT_WEB_FETCH_CONFIG } from '../webfetch/tool.ts';
 import { sharedCalculator } from '../calculator/engine.ts';
 import { DEFAULT_SEARCH_ENDPOINTS } from '../websearch/providers.ts';
-import { compactionRange, shouldCompact, summarize } from '../compact.ts';
+import { compactionRange, contextAfter, shouldCompact, summarize } from '../compact.ts';
 import { shouldCondense } from '../condense.ts';
 import { defaultTemperature, effortOptions } from '../effort.ts';
 import { agentCallCost, agentModelInfo, callUsage, catalogProvider, type HostRates, pricesAt, withHelpers } from '../pricing.ts';
@@ -253,12 +253,16 @@ export function conversationRoutes(deps: AppDeps) {
     const last = (await loadMessages(db, conversationId)).at(-1);
     const part = { type: 'data-compaction' as const, id: `compaction-${uuidv7()}`, data: agentCompaction(result) };
     const call = result.state === 'done' ? compactionCall(result, last?.metadata?.modelId) : null;
+    const counted = call ? withCall(last?.role === 'assistant' ? last.metadata?.usage : undefined, call) : last?.role === 'assistant' ? last.metadata?.usage : undefined;
+    // pi says how large its context is now; the meter shows that until the next reply.
+    const usage =
+      result.state === 'done' && result.tokensAfter !== undefined ? { ...(counted ?? {}), contextTokens: result.tokensAfter } : counted;
     const message: ChatMessage =
       last?.role === 'assistant'
         ? {
             ...last,
             parts: [...last.parts, part],
-            ...(call ? { metadata: { ...last.metadata, usage: withCall(last.metadata?.usage, call) } } : {}),
+            ...(usage ? { metadata: { ...last.metadata, usage } } : {}),
           }
         : {
             id: uuidv7(),
@@ -267,7 +271,7 @@ export function conversationRoutes(deps: AppDeps) {
             metadata: {
               createdAt: Date.now(),
               agent: { project: link.project, harness: link.harness },
-              ...(call ? { usage: withCall(undefined, call) } : {}),
+              ...(usage ? { usage } : {}),
             },
           };
     await saveMessage(db, conversationId, message);
@@ -870,12 +874,15 @@ export function conversationRoutes(deps: AppDeps) {
       const pricing = await deps.pricing.lookup(row.kind, row.baseUrl, body.modelId);
       const call = { ...callUsage(written.usage, pricing, [], written.billed), model: body.modelId, purpose: 'compact' as const };
       const usage = last.metadata?.usage;
+      const { through, summary } = written.compaction;
+      // The next message starts from the summary, not from the full chat.
+      const context = through && summary ? { contextTokens: contextAfter(messages, { through, summary }, usage?.contextTokens) } : {};
       const message: ChatMessage = {
         ...last,
         parts: [...last.parts, { type: 'data-compaction', id: `compaction-${uuidv7()}`, data: written.compaction }],
         metadata: {
           ...last.metadata,
-          usage: usage ? withHelpers(usage, [call]) : { helpers: [call], ...(call.cost ? { cost: call.cost.total } : {}) },
+          usage: usage ? { ...withHelpers(usage, [call]), ...context } : { helpers: [call], ...(call.cost ? { cost: call.cost.total } : {}), ...context },
         },
       };
       await saveMessage(db, conversation.id, message);

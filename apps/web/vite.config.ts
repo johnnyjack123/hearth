@@ -29,7 +29,22 @@ export default defineConfig({
     strictPort: true,
     // The API runs separately in dev; the proxy keeps cookies same-origin.
     // HEARTH_API_URL lets a second instance (e.g. end-to-end tests) use another server.
-    proxy: { '/api': { target: process.env.HEARTH_API_URL ?? 'http://127.0.0.1:8080' } },
+    proxy: {
+      '/api': {
+        target: process.env.HEARTH_API_URL ?? 'http://127.0.0.1:8080',
+        // A reply the API breaks off ends for the browser too, as behind
+        // nginx; the proxy would otherwise keep the page waiting forever.
+        configure: (proxy) => {
+          proxy.on('proxyRes', (proxyRes, _request, response) => {
+            proxyRes.on('close', () => {
+              if (!proxyRes.complete) {
+                response.destroy();
+              }
+            });
+          });
+        },
+      },
+    },
   },
   build: {
     target: 'es2022',

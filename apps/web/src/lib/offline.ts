@@ -13,7 +13,15 @@ const SESSION_KEY = 'hearth.offlineSession';
 /** The worker's cache of API reads (`DATA` in `public/sw.js`). */
 const DATA_CACHE = 'hearth-data-v1';
 
+/**
+ * Before the app calls itself offline, it asks the server again after these
+ * waits: a phone that brings the app back from the background wakes its
+ * network a moment later, and the requests of that moment fail.
+ */
+const CONFIRM_WAITS_MS = [1_000, 2_500];
+
 let unreachable = false;
+let confirming = false;
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -22,33 +30,93 @@ function emit(): void {
   }
 }
 
+function setUnreachable(value: boolean): void {
+  if (unreachable === value) {
+    return;
+  }
+  unreachable = value;
+  emit();
+}
+
+/** Whether the server answers its health route, without noting anything. */
+async function healthy(): Promise<boolean> {
+  try {
+    return (await fetch('/api/health', { cache: 'no-store' })).ok;
+  } catch {
+    return false;
+  }
+}
+
+async function confirmUnreachable(): Promise<void> {
+  for (const wait of CONFIRM_WAITS_MS) {
+    await new Promise((resolve) => window.setTimeout(resolve, wait));
+    if (await healthy()) {
+      setUnreachable(false);
+      return;
+    }
+  }
+  setUnreachable(true);
+}
+
 /**
- * Notes whether the last request reached the server.
+ * Notes whether the last request reached the server. A failure counts only
+ * once the server stays silent on a second and third try; until then the
+ * app does not flash "offline".
  *
  * @param reached - False for a network error or an answer from the worker's cache.
  */
 export function noteReachable(reached: boolean): void {
-  if (unreachable === !reached) {
+  if (reached) {
+    setUnreachable(false);
     return;
   }
-  unreachable = !reached;
-  emit();
+  if (unreachable || confirming) {
+    return;
+  }
+  confirming = true;
+  void confirmUnreachable().finally(() => {
+    confirming = false;
+  });
+}
+
+/**
+ * The browser's own word that there is no network counts once it holds
+ * this long: phones report "offline" for a moment when an app comes back.
+ */
+const BROWSER_OFFLINE_MS = 2_000;
+
+let browserOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+let browserTimer: number | undefined;
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    window.clearTimeout(browserTimer);
+    if (browserOffline) {
+      browserOffline = false;
+      emit();
+    }
+  });
+  window.addEventListener('offline', () => {
+    window.clearTimeout(browserTimer);
+    browserTimer = window.setTimeout(() => {
+      if (!navigator.onLine && !browserOffline) {
+        browserOffline = true;
+        emit();
+      }
+    }, BROWSER_OFFLINE_MS);
+  });
 }
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
-  window.addEventListener('online', listener);
-  window.addEventListener('offline', listener);
   return () => {
     listeners.delete(listener);
-    window.removeEventListener('online', listener);
-    window.removeEventListener('offline', listener);
   };
 }
 
 /** @returns Whether the app shows what it kept rather than the server's current state. */
 export function isOffline(): boolean {
-  return unreachable || !navigator.onLine;
+  return unreachable || browserOffline;
 }
 
 /** @returns Whether the app is offline, and re-renders when that changes. */
@@ -118,12 +186,10 @@ export async function clearOfflineData(): Promise<void> {
  * @returns Whether it answered.
  */
 export async function serverReachable(): Promise<boolean> {
-  try {
-    const response = await fetch('/api/health', { cache: 'no-store' });
-    noteReachable(response.ok);
-    return response.ok;
-  } catch {
-    noteReachable(false);
-    return false;
+  const ok = await healthy();
+  // Asked while already offline: the answer settles it.
+  if (ok || unreachable) {
+    setUnreachable(!ok);
   }
+  return ok;
 }

@@ -39,6 +39,9 @@ function findBrowser() {
 }
 
 const problems = [];
+// The step that cuts the connections on purpose; its broken stream is no problem.
+let cutting = false;
+const cutStream = (text) => cutting && text.includes('ERR_INCOMPLETE_CHUNKED_ENCODING');
 const browser = await puppeteer.launch({
   executablePath: findBrowser(),
   headless: true,
@@ -47,13 +50,13 @@ const browser = await puppeteer.launch({
 });
 const page = await browser.newPage();
 page.on('console', (message) => {
-  if (message.type() === 'error' || message.type() === 'warn') {
+  if ((message.type() === 'error' || message.type() === 'warn') && !cutStream(message.text())) {
     problems.push(`[console.${message.type()}] ${message.text()}`);
   }
 });
 page.on('pageerror', (error) => problems.push(`[pageerror] ${error.message}`));
 page.on('requestfailed', (request) => {
-  if (!request.url().includes('/@vite') && !request.url().includes('hot-update')) {
+  if (!request.url().includes('/@vite') && !request.url().includes('hot-update') && !cutStream(request.failure()?.errorText ?? '')) {
     problems.push(`[requestfailed] ${request.method()} ${request.url()} ${request.failure()?.errorText}`);
   }
 });
@@ -386,8 +389,19 @@ try {
       await page.removeScriptToEvaluateOnNewDocument(quietScript.identifier);
       await page.evaluate(() => localStorage.removeItem('hearth.liveEvents'));
       await page.goto(`${BASE}${conversationPath}`, { waitUntil: 'networkidle2' });
+      // On a phone the model sits in the header, next to the new-chat button.
+      await phone.waitForSelector(`[data-header-slot] ${text('mock-model')}`, { timeout: 5_000 });
+      if (await phone.$(`form ${text('mock-model')}`)) {
+        throw new Error('the phone shows the model picker in the composer too');
+      }
+      // Enter on the phone's keyboard starts a new line; the button sends.
       await phone.type('textarea', 'Gruß vom Handy');
       await phone.keyboard.press('Enter');
+      const typed = await phone.$eval('textarea', (area) => area.value);
+      if (typed !== `Gruß vom Handy${String.fromCharCode(10)}`) {
+        throw new Error(`Enter on the phone left ${JSON.stringify(typed)}`);
+      }
+      await phone.tap('form button[type=submit]');
       // The laptop shows the message and follows the reply as it streams.
       await page.waitForSelector(text('Gruß vom Handy'), { timeout: 10_000 });
       await page.waitForFunction(() => document.body.innerText.split('Punkt zwei').length - 1 >= 3, { timeout: 15_000 });
@@ -461,6 +475,30 @@ try {
     // stream stays open, so the network never goes idle here.
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForSelector(text('Das Modell möchte eine Seite von 127.0.0.1 laden'), { timeout: 15_000 });
+    // The connection breaks (a phone puts the app in the background): the
+    // page picks the reply up again, without an error or "offline" in between.
+    const seen = await page.evaluate(() => {
+      window.recoverySeen = { reconnecting: false, error: false, offline: false };
+      const observer = new MutationObserver(() => {
+        window.recoverySeen.reconnecting ||= Boolean(document.querySelector('[data-reconnecting]'));
+        window.recoverySeen.error ||= Boolean(document.querySelector('[data-chat-scroll] [role=alert]'));
+        window.recoverySeen.offline ||= Boolean(document.querySelector('[data-offline]'));
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      return true;
+    });
+    // The test server cuts every connection; the reply goes on there.
+    cutting = true;
+    await fetch('http://127.0.0.1:8093/drop', { method: 'POST' });
+    await new Promise((resolve) => setTimeout(resolve, 4_000));
+    cutting = false;
+    await page.waitForSelector('[data-reconnecting]', { hidden: true, timeout: 15_000 });
+    await page.waitForSelector(text('Das Modell möchte eine Seite von 127.0.0.1 laden'), { timeout: 15_000 });
+    const recovery = await page.evaluate(() => window.recoverySeen);
+    console.log(`     connection break: ${JSON.stringify(recovery)}`);
+    if (!seen || !recovery.reconnecting || recovery.error || recovery.offline) {
+      throw new Error(`after a break in the connection: ${JSON.stringify(recovery)}`);
+    }
     await page.click(text('Einmal erlauben'));
     await page.waitForSelector(text('Laut der Testseite werden Kaffeebohnen'), { timeout: 15_000 });
     await page.waitForSelector(text('Möglicher Prompt-Injection-Versuch'), { timeout: 5_000 });

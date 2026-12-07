@@ -2,10 +2,13 @@
 // except that web fetch may also reach the mock LLM's test page on
 // 127.0.0.1:8091, and helper models (Jev, embeddings) of users with an
 // OpenRouter key go there too. Every other non-public address stays blocked.
+import { createServer, type Server } from 'node:http';
 import { startServer } from '../src/server.ts';
 import { isPublicAddress } from '../src/webfetch/address.ts';
 
 const MOCK_PORT = 8091;
+/** `POST /drop` here breaks every connection to the server, as a phone does with an app in the background. */
+const CONTROL_PORT = 8093;
 
 startServer({
   webFetch: {
@@ -14,7 +17,19 @@ startServer({
   },
   // Jev and embeddings of users with an OpenRouter key go to the mock as well.
   helpers: { apiUrl: `http://127.0.0.1:${MOCK_PORT}/api/v1` },
-}).catch((error: unknown) => {
-  console.error('[server] failed to start', error);
-  process.exit(1);
-});
+})
+  .then((server) => {
+    createServer((request, response) => {
+      if (request.method === 'POST' && request.url === '/drop') {
+        // Replies go on on the server; only the pages lose them.
+        (server as Server).closeAllConnections();
+        response.end('dropped');
+        return;
+      }
+      response.writeHead(404).end();
+    }).listen(CONTROL_PORT, '127.0.0.1');
+  })
+  .catch((error: unknown) => {
+    console.error('[server] failed to start', error);
+    process.exit(1);
+  });
