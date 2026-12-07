@@ -100,6 +100,12 @@ export interface ChatFeatures {
   /** The progress list in ordinary chats: the model shows its plan for tasks with several steps. */
   progress: boolean;
   /**
+   * Suggestions on the start page, written once a day from the titles of
+   * the user's recent chats and their confirmed memories; off shows the
+   * fixed ones. Costs one small call of the user's model a day.
+   */
+  suggestions: boolean;
+  /**
    * OpenRouter requests go to the host that is cheapest right now (its
    * discounts, cache prices and hours included), the next ones as fallback;
    * off leaves the choice to OpenRouter.
@@ -116,6 +122,7 @@ export const DEFAULT_CHAT_FEATURES: ChatFeatures = {
   calculator: true,
   memory: true,
   progress: true,
+  suggestions: true,
   // The user's wish (1.11.): always the cheapest host. 4-bit hosts stay in,
   // they are often the cheapest.
   openRouterCheapest: true,
@@ -130,6 +137,7 @@ export const updateChatFeaturesSchema = z
     calculator: z.boolean(),
     memory: z.boolean(),
     progress: z.boolean(),
+    suggestions: z.boolean(),
     openRouterCheapest: z.boolean(),
     openRouterNoFourBit: z.boolean(),
   })
@@ -138,6 +146,23 @@ export const updateChatFeaturesSchema = z
 
 /** See {@link updateChatFeaturesSchema}. */
 export type UpdateChatFeatures = z.infer<typeof updateChatFeaturesSchema>;
+
+/** A way to start a new chat, offered on the start page. */
+export interface Suggestion {
+  /** A few words on the card. */
+  title: string;
+  /** The text that goes into the composer, as the user would write it. */
+  prompt: string;
+}
+
+/** Today's suggestions of a user (`GET /api/suggestions`). */
+export interface SuggestionsResponse {
+  /** Null when they are off, nothing is known about the user yet, or the model failed: the page shows the fixed ones. */
+  suggestions: Suggestion[] | null;
+}
+
+/** Query of `GET /api/suggestions`: the language the page shows. */
+export const suggestionsQuerySchema = z.object({ lang: z.enum(['de', 'en']).default('en') });
 
 /**
  * The model a user's new chats start with (Settings → Chat), or null for

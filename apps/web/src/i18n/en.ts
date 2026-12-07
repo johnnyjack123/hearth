@@ -661,6 +661,9 @@ export const en: Messages = {
     progress: 'Progress list',
     progressHint:
       'For tasks with several steps the model shows its plan in ordinary chats as a list above the message box and checks off what is done. Switch it off if a model cannot use tools.',
+    suggestions: 'Suggestions on the start page',
+    suggestionsHint:
+      'New ideas for a chat every day, written by your default model (else the one of your latest chat) from the titles of your recent chats and your memories. Costs one small call a day. Off: the fixed suggestions.',
     openRouterTitle: 'Hosts on OpenRouter',
     openRouterDescription: 'How requests through your OpenRouter credentials find a host when you did not pick a fixed one in the chat.',
     openRouterCheapest: 'Always the cheapest host',

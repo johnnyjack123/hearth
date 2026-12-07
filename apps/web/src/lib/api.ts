@@ -36,6 +36,7 @@ import type {
   SearchTestResult,
   ServerActivity,
   ServerSettings,
+  SuggestionsResponse,
   UpdateAppTemplateInput,
   UpdateChatFeatures,
   UpdateDeviceInput,
@@ -181,6 +182,10 @@ export const api = {
     update: (patch: UpdateChatFeatures) => request<ChatFeatures>('PATCH', '/features', patch),
     defaultModel: () => request<DefaultModel>('GET', '/features/default-model'),
     setDefaultModel: (model: DefaultModel) => request<DefaultModel>('PUT', '/features/default-model', model),
+  },
+  suggestions: {
+    /** Today's suggestions for the start page, in the page's language. */
+    today: (lang: 'de' | 'en') => request<SuggestionsResponse>('GET', `/suggestions?lang=${lang}`),
   },
   admin: {
     activity: () => request<ServerActivity>('GET', '/admin/activity'),
