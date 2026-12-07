@@ -208,6 +208,51 @@ try {
     await shot('07-second-reply');
   });
 
+  await step('a passage selected in a reply goes into the composer as a quote', async () => {
+    // Select the words of the newest reply that mention "Punkt zwei".
+    await page.evaluate(() => {
+      const blocks = [...document.querySelectorAll('[data-quotable]')];
+      const block = blocks.findLast((element) => element.textContent.includes('Punkt zwei'));
+      const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+      let node = walker.nextNode();
+      while (node && !node.textContent.includes('Punkt zwei')) {
+        node = walker.nextNode();
+      }
+      const range = document.createRange();
+      range.selectNodeContents(node.parentElement);
+      const selection = document.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    await page.waitForSelector('[data-quote-selection]', { visible: true, timeout: 5_000 });
+    await shot('07a-quote-button');
+    await page.click('[data-quote-selection]');
+    await page.waitForSelector('[data-quote-selection]', { hidden: true, timeout: 5_000 });
+    const quoted = await page.$eval('textarea', (element) => ({ value: element.value, focused: document.activeElement === element }));
+    const newline = String.fromCharCode(10);
+    if (!quoted.value.startsWith('> ') || !quoted.value.includes('Punkt zwei') || !quoted.value.endsWith(newline + newline) || !quoted.focused) {
+      throw new Error(`quote: ${JSON.stringify(quoted)}`);
+    }
+    // Text outside a reply (the user's own message) offers no quote.
+    await page.evaluate(() => {
+      const own = [...document.querySelectorAll('[data-chat-scroll] div')].find((element) => element.textContent === 'Und noch eine Frage');
+      const range = document.createRange();
+      range.selectNodeContents(own);
+      document.getSelection().removeAllRanges();
+      document.getSelection().addRange(range);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    if (await page.$('[data-quote-selection]')) {
+      throw new Error('a quote button for the own message');
+    }
+    await page.evaluate(() => document.getSelection().removeAllRanges());
+    await page.click('textarea', { count: 3 });
+    await page.keyboard.down('Control');
+    await page.keyboard.press('a');
+    await page.keyboard.up('Control');
+    await page.keyboard.press('Backspace');
+  });
+
   await step('history is persisted on the server', async () => {
     const id = conversationPath.split('/').at(-1);
     const detail = await page.evaluate(async (conversationId) => {
@@ -394,6 +439,31 @@ try {
       if (await phone.$(`form ${text('mock-model')}`)) {
         throw new Error('the phone shows the model picker in the composer too');
       }
+      // Quoting works by touch too; the button sits below the selection,
+      // clear of the phone's own copy menu above it.
+      const selected = await phone.evaluate(() => {
+        const block = [...document.querySelectorAll('[data-quotable]')].findLast((element) => element.textContent.includes('Punkt zwei'));
+        const range = document.createRange();
+        range.selectNodeContents(block.querySelector('li, p') ?? block);
+        document.getSelection().removeAllRanges();
+        document.getSelection().addRange(range);
+        return range.getBoundingClientRect().bottom;
+      });
+      await phone.waitForSelector('[data-quote-selection]', { visible: true, timeout: 5_000 });
+      const buttonTop = await phone.$eval('[data-quote-selection]', (element) => element.getBoundingClientRect().top);
+      if (buttonTop < selected) {
+        throw new Error(`the quote button covers the selection: ${buttonTop} < ${selected}`);
+      }
+      await phone.screenshot({ path: path.join(OUT, '07g-quote-phone.png') });
+      await phone.tap('[data-quote-selection]');
+      const phoneQuote = await phone.$eval('textarea', (area) => area.value);
+      if (!phoneQuote.startsWith('> ')) {
+        throw new Error(`quote on the phone: ${JSON.stringify(phoneQuote)}`);
+      }
+      await phone.keyboard.down('Control');
+      await phone.keyboard.press('a');
+      await phone.keyboard.up('Control');
+      await phone.keyboard.press('Backspace');
       // Enter on the phone's keyboard starts a new line; the button sends.
       await phone.type('textarea', 'Gruß vom Handy');
       await phone.keyboard.press('Enter');
@@ -503,6 +573,8 @@ try {
     await page.waitForSelector(text('Laut der Testseite werden Kaffeebohnen'), { timeout: 15_000 });
     await page.waitForSelector(text('Möglicher Prompt-Injection-Versuch'), { timeout: 5_000 });
     await page.waitForSelector(text('Einmal erlaubt'));
+    // While the reply streams, the chat scrolls along and a click can miss.
+    await page.waitForSelector('[aria-busy=false]', { timeout: 15_000 });
     await page.click('[aria-label="Inhalt zeigen"]');
     await page.waitForSelector(text('Kaffeebohnen werden bei etwa 200 °C geröstet.'), { timeout: 5_000 });
     // Only the article reached the model, not navigation or sidebar.

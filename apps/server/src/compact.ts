@@ -14,6 +14,7 @@
  */
 import { type Compaction, type CompactSettings, WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from '@hearth/shared';
 import { generateText, type LanguageModel, type LanguageModelUsage } from 'ai';
+import type { EffortOptions } from './effort.ts';
 import { type BilledCost, billedCost } from './pricing.ts';
 import type { ChatMessage } from './services/conversations.ts';
 
@@ -218,6 +219,8 @@ export interface Summary {
  * @param range - What to cover, see {@link compactionRange}.
  * @param trigger - Automatic or asked for.
  * @param signal - Ends the call, e.g. with the request.
+ * @param providerOptions - The chat's routing, e.g. the OpenRouter host the
+ *   user pinned the model to; the summary reads the whole chat.
  * @returns The finished summary.
  * @throws When the model fails.
  */
@@ -227,6 +230,7 @@ export async function summarize(
   range: CompactionRange,
   trigger: Compaction['trigger'],
   signal?: AbortSignal,
+  providerOptions?: EffortOptions['providerOptions'],
 ): Promise<Summary> {
   const previous = latestCompaction(messages);
   const covered = messages.slice(range.from, range.to);
@@ -240,6 +244,7 @@ export async function summarize(
     instructions: INSTRUCTIONS,
     prompt,
     ...(signal ? { abortSignal: signal } : {}),
+    ...(providerOptions ? { providerOptions } : {}),
   });
   const summary = text.trim();
   if (!summary) {

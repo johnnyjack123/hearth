@@ -23,6 +23,7 @@ import { useOpenRouterHost } from './openrouter-host.tsx';
 import { ContextMeter } from './context-meter.tsx';
 import { latestWorkspace, useChatEnvironment, useLinkOnline } from './environment.tsx';
 import { MessageList } from './messages.tsx';
+import { appendQuote, QuoteSelection } from './quote-selection.tsx';
 import { HeaderPortal, useHeaderSlot } from '@/features/shell/header-slot.tsx';
 import { ModelPicker } from './model-picker.tsx';
 import { linkPlaceholder } from './host-parts.tsx';
@@ -99,6 +100,8 @@ function ChatView({ conversation }: { conversation: ConversationDetail<ChatMessa
   entry.tone.current = tone;
   // What the user typed here stays in the browser until it is sent.
   const [draft, setDraft] = useDraft(conversation.id);
+  // Counts quotes taken from a reply; each one moves the focus to the composer.
+  const [quotes, setQuotes] = useState(0);
   const offline = useOffline();
   const [initialIds] = useState(() => new Set(entry.chat.messages.map((message) => message.id)));
   const { ref: scrollRef, atBottom, scrollToBottom } = useStickToBottom();
@@ -226,6 +229,7 @@ function ChatView({ conversation }: { conversation: ConversationDetail<ChatMessa
             busy={busy}
             blockedReason={offline ? t('offline.cannotSend') : selection ? (link && online === false ? t('agent.offlineHint') : null) : t('chat.modelRequired')}
             autoFocus
+            focusKey={quotes}
             placeholder={link ? linkPlaceholder(t, link) : undefined}
             files={{ images }}
             status={
@@ -258,6 +262,13 @@ function ChatView({ conversation }: { conversation: ConversationDetail<ChatMessa
           {/* On phones the model sits in the header, which leaves the
               composer room for what the chat cost. */}
           {headerSlot ? <HeaderPortal slot={headerSlot}>{picker}</HeaderPortal> : null}
+          <QuoteSelection
+            container={scrollRef}
+            onQuote={(quote) => {
+              setDraft(appendQuote(draft, quote));
+              setQuotes((count) => count + 1);
+            }}
+          />
           {environment.dialogs}
           <ComposerHint />
         </div>

@@ -286,6 +286,7 @@ export const en: Messages = {
     reasoning: 'Reasoning',
     copyMessage: 'Copy response',
     regenerate: 'Regenerate response',
+    quote: 'Quote',
     reconnecting: 'Connection lost, picking the reply up again …',
     streamError: 'The response could not be generated.',
     keyEnter: 'Enter',

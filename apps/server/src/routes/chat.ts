@@ -449,6 +449,8 @@ function cleanTitle(raw: string): string {
  * @param model - Model of the current request; titles cost the user's tokens,
  *   so no separate model is configured.
  * @param firstMessage - Text of the first user message.
+ * @param providerOptions - The OpenRouter host the user pinned the model to
+ *   (`pinnedOptions`); the title reads the message too.
  * @returns Usage and billed cost of the title call, for the cost of the
  *   first reply; null if the model failed.
  */
@@ -457,6 +459,7 @@ export async function assignTitle(
   conversationId: string,
   model: LanguageModel,
   firstMessage: string,
+  providerOptions?: EffortOptions['providerOptions'],
 ): Promise<TitleCall | null> {
   const fallback = fallbackTitle(firstMessage);
   await db.updateTable('conversation').set({ title: fallback }).where('id', '=', conversationId).execute();
@@ -467,6 +470,7 @@ export async function assignTitle(
       prompt: firstMessage.slice(0, 2_000),
       reasoning: 'minimal',
       abortSignal: AbortSignal.timeout(30_000),
+      ...(providerOptions ? { providerOptions } : {}),
     });
     const title = cleanTitle(text);
     if (title) {
@@ -820,7 +824,9 @@ export async function streamChat(options: StreamChatOptions): Promise<Response> 
     const id = `compaction-${uuidv7()}`;
     streamWriter.write({ type: 'data-compaction', id, data: { state: 'running', trigger: 'auto' } });
     try {
-      const written = await summarize(model, previous, range, 'auto', abortSignal);
+      // The chat's routing (a pinned host), not its thinking or cache key.
+      const provider = options.effort?.providerOptions?.openrouter?.provider;
+      const written = await summarize(model, previous, range, 'auto', abortSignal, provider ? { openrouter: { provider } } : undefined);
       streamWriter.write({ type: 'data-compaction', id, data: written.compaction });
       compactCalls.push({ ...callUsage(written.usage, pricing, [], written.billed, options.hostRates), model: modelId, purpose: 'compact' });
       const { through, summary } = written.compaction;
