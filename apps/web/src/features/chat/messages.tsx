@@ -291,11 +291,14 @@ function AssistantMessage({
         }
         if (part.type === 'text') {
           return (
-            <Suspense key={index} fallback={<p className="whitespace-pre-wrap text-base leading-7">{part.text}</p>}>
-              <Markdown animating={streaming} sources={known}>
-                {part.text}
-              </Markdown>
-            </Suspense>
+            // Text selected here can be quoted in the reply (QuoteSelection).
+            <div key={index} data-quotable>
+              <Suspense fallback={<p className="whitespace-pre-wrap text-base leading-7">{part.text}</p>}>
+                <Markdown animating={streaming} sources={known}>
+                  {part.text}
+                </Markdown>
+              </Suspense>
+            </div>
           );
         }
         return null;

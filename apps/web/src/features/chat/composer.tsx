@@ -8,6 +8,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -49,6 +50,8 @@ export interface ComposerProps {
   status?: ReactNode;
   /** Focus the input on mount. */
   autoFocus?: boolean;
+  /** Focuses the input with the caret at the end whenever it changes, e.g. after a quote went in. */
+  focusKey?: number;
   /** Placeholder instead of the default one, e.g. for a linked agent. */
   placeholder?: string;
   /**
@@ -86,6 +89,7 @@ export function Composer({
   toolbar,
   status,
   autoFocus,
+  focusKey,
   placeholder,
   files,
 }: ComposerProps) {
@@ -94,6 +98,16 @@ export function Composer({
   const pickerRef = useRef<HTMLInputElement>(null);
   const photosRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const textarea = textareaRef.current;
+    if (!focusKey || !textarea) {
+      return;
+    }
+    textarea.focus();
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    textarea.scrollTop = textarea.scrollHeight;
+  }, [focusKey]);
   const attachments = useAttachments();
   const [dragging, setDragging] = useState(false);
   // A blind model gets no images; the user removes them or picks another model.
