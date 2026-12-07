@@ -16,13 +16,14 @@ import { usePreferences, useT } from '@/lib/preferences.tsx';
 import { api } from '@/lib/api.ts';
 import { useConversation, usePublicSettings } from '@/lib/queries.ts';
 import { ChecklistPanel, currentChecklist, hiddenChecklists, hideChecklist } from './agent-checklist.tsx';
-import { compactChat, getChat, resumeReply, stopReply, upsertMessage } from './chat-store.ts';
+import { compactChat, getChat, resumeReply, stopReply, upsertMessage, useReconnecting } from './chat-store.ts';
 import { Composer, ComposerHint } from './composer.tsx';
 import { ChatOptions } from './chat-options.tsx';
 import { useOpenRouterHost } from './openrouter-host.tsx';
 import { ContextMeter } from './context-meter.tsx';
 import { latestWorkspace, useChatEnvironment, useLinkOnline } from './environment.tsx';
 import { MessageList } from './messages.tsx';
+import { HeaderPortal, useHeaderSlot } from '@/features/shell/header-slot.tsx';
 import { ModelPicker } from './model-picker.tsx';
 import { linkPlaceholder } from './host-parts.tsx';
 import { useModelSelection } from './model-selection.ts';
@@ -102,7 +103,21 @@ function ChatView({ conversation }: { conversation: ConversationDetail<ChatMessa
   const [initialIds] = useState(() => new Set(entry.chat.messages.map((message) => message.id)));
   const { ref: scrollRef, atBottom, scrollToBottom } = useStickToBottom();
 
-  const { messages, sendMessage, regenerate, status, error } = useChat<ChatMessage>({ chat: entry.chat });
+  // A replay after a break arrives at once; rendering it in a few steps
+  // keeps it from flickering through every chunk.
+  const { messages, sendMessage, regenerate, status, error } = useChat<ChatMessage>({ chat: entry.chat, throttle: 50 });
+  const reconnecting = useReconnecting(conversation.id);
+  const headerSlot = useHeaderSlot();
+  const picker = (
+    <ModelPicker
+      selection={selection}
+      onSelect={select}
+      groups={models.data}
+      loading={models.isPending}
+      recent={recent}
+      side={headerSlot ? 'bottom' : 'top'}
+    />
+  );
   // After a reload the server may still be writing the reply.
   useEffect(() => {
     void resumeReply(conversation.id);
@@ -165,7 +180,9 @@ function ChatView({ conversation }: { conversation: ConversationDetail<ChatMessa
         <MessageList
           messages={messages}
           status={status}
-          error={error}
+          // A broken connection is picked up again; no error meanwhile.
+          error={reconnecting ? undefined : error}
+          reconnecting={reconnecting}
           initialIds={initialIds}
           onRegenerate={() => void regenerate()}
           onApprove={(id, decision) => api.conversations.approve(conversation.id, id, decision)}
@@ -234,10 +251,13 @@ function ChatView({ conversation }: { conversation: ConversationDetail<ChatMessa
                   onToneChange={setTone}
                   host={host}
                 />
-                <ModelPicker selection={selection} onSelect={select} groups={models.data} loading={models.isPending} recent={recent} />
+                {headerSlot ? null : picker}
               </>
             }
           />
+          {/* On phones the model sits in the header, which leaves the
+              composer room for what the chat cost. */}
+          {headerSlot ? <HeaderPortal slot={headerSlot}>{picker}</HeaderPortal> : null}
           {environment.dialogs}
           <ComposerHint />
         </div>

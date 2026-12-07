@@ -80,9 +80,9 @@ export function startupNotes(config: ServerConfig, users: number): string[] {
  * serves the app until SIGINT or SIGTERM.
  *
  * @param options - See {@link StartServerOptions}.
- * @returns Resolves once the server listens.
+ * @returns The HTTP server, once it listens.
  */
-export async function startServer(options: StartServerOptions = {}): Promise<void> {
+export async function startServer(options: StartServerOptions = {}): Promise<ReturnType<typeof serve>> {
   const config = loadConfig();
   const database = createDatabase(config.databaseUrl);
   await migrateAuth(config, database);
@@ -128,4 +128,5 @@ export async function startServer(options: StartServerOptions = {}): Promise<voi
   };
   process.on('SIGINT', () => shutdown('SIGINT'));
   process.on('SIGTERM', () => shutdown('SIGTERM'));
+  return server;
 }

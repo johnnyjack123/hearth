@@ -8,6 +8,7 @@ import { serverReachable, useOffline } from '@/lib/offline.ts';
 import { useT } from '@/lib/preferences.tsx';
 import { queryClient } from '@/lib/query-client.ts';
 import { queryKeys } from '@/lib/queries.ts';
+import { HeaderSlotContext } from './header-slot.tsx';
 import { Sidebar } from './sidebar.tsx';
 import { useLiveSync } from './use-live-sync.ts';
 
@@ -58,6 +59,8 @@ function OfflineBanner() {
 export function AppShell() {
   const t = useT();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // Pages put controls here on phones (the model picker of a chat).
+  const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   useLiveSync();
 
@@ -86,9 +89,10 @@ export function AppShell() {
           <Button variant="ghost" size="icon" aria-label={t('nav.openMenu')} onClick={() => setDrawerOpen(true)}>
             <Menu />
           </Button>
-          <Link to="/" className="flex-1 rounded-md">
+          <Link to="/" className="shrink-0 rounded-md">
             <Logo withWordmark />
           </Link>
+          <div ref={setHeaderSlot} data-header-slot className="flex min-w-0 flex-1 justify-end" />
           <Button variant="ghost" size="icon" aria-label={t('nav.newChat')} asChild>
             <Link to="/">
               <SquarePen />
@@ -97,7 +101,9 @@ export function AppShell() {
         </header>
         <OfflineBanner />
         <main className="flex min-h-0 flex-1 flex-col">
-          <Outlet />
+          <HeaderSlotContext.Provider value={headerSlot}>
+            <Outlet />
+          </HeaderSlotContext.Provider>
         </main>
       </div>
     </div>

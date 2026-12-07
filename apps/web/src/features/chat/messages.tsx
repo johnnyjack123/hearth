@@ -9,7 +9,7 @@ import {
   WEB_FETCH_TOOL,
   WEB_SEARCH_TOOL,
 } from '@hearth/shared';
-import { Brain, Check, ChevronRight, CircleAlert, Container, Copy, FoldVertical, Receipt, RefreshCw } from 'lucide-react';
+import { Brain, Check, ChevronRight, CircleAlert, Container, Copy, FoldVertical, LoaderCircle, Receipt, RefreshCw } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { lazy, Suspense, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button.tsx';
@@ -56,6 +56,8 @@ export interface MessageListProps {
   status: 'submitted' | 'streaming' | 'ready' | 'error';
   /** Error of the last request, if any. */
   error: Error | undefined;
+  /** The connection broke and the running reply is being picked up again. */
+  reconnecting?: boolean;
   /** Ids rendered at mount; they skip the entrance animation. */
   initialIds: ReadonlySet<string>;
   /** Re-runs the last request after an error or for a new reply. */
@@ -76,7 +78,18 @@ export interface MessageListProps {
  * @param props - See {@link MessageListProps}.
  * @returns The message column.
  */
-export function MessageList({ messages, status, error, initialIds, onRegenerate, onApprove, onHostDecide, onAssess, onInspect }: MessageListProps) {
+export function MessageList({
+  messages,
+  status,
+  error,
+  reconnecting = false,
+  initialIds,
+  onRegenerate,
+  onApprove,
+  onHostDecide,
+  onAssess,
+  onInspect,
+}: MessageListProps) {
   const lastAssistantId = messages.findLast((message) => message.role === 'assistant')?.id;
   const busy = status === 'submitted' || status === 'streaming';
   // Links of a reply are checked against everything the chat read or found.
@@ -119,6 +132,7 @@ export function MessageList({ messages, status, error, initialIds, onRegenerate,
         return null;
       })}
       <AnimatePresence>{status === 'submitted' ? <TypingIndicator key="typing" /> : null}</AnimatePresence>
+      {reconnecting && !busy ? <Reconnecting /> : null}
       {error && !busy ? <StreamError error={error} onRetry={onRegenerate} /> : null}
     </div>
   );
@@ -572,6 +586,16 @@ export function streamErrorText(t: TranslateFn, message: string): string {
     // Not JSON: shown as it is.
   }
   return message;
+}
+
+function Reconnecting() {
+  const t = useT();
+  return (
+    <p role="status" data-reconnecting className="flex items-center gap-2 text-sm text-muted-foreground">
+      <LoaderCircle className="size-4 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+      {t('chat.reconnecting')}
+    </p>
+  );
 }
 
 function StreamError({ error, onRetry }: { error: Error; onRetry: () => void }) {

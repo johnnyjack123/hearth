@@ -284,6 +284,7 @@ export const de = {
     reasoning: 'Gedankengang',
     copyMessage: 'Antwort kopieren',
     regenerate: 'Antwort neu erzeugen',
+    reconnecting: 'Verbindung unterbrochen, die Antwort wird weiter geladen …',
     streamError: 'Die Antwort konnte nicht erzeugt werden.',
     keyEnter: 'Enter',
     keyShift: 'Umschalt',
