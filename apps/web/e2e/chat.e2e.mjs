@@ -396,6 +396,35 @@ try {
     }
   });
 
+  await step('the start page suggests from recent chats, or fixed ideas when that is off', async () => {
+    await page.goto(BASE, { waitUntil: 'networkidle0' });
+    await page.waitForSelector('[data-suggestions=written]', { timeout: 15_000 });
+    await page.waitForSelector(text('Röstgrad wählen'));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await shot('07b-suggestions');
+    await page.click(text('Röstgrad wählen'));
+    const drafted = await page.$eval('textarea', (area) => area.value);
+    if (drafted !== 'Welcher Röstgrad passt zu meinem Espresso?') {
+      throw new Error(`suggestion put ${JSON.stringify(drafted)}`);
+    }
+    await page.click('textarea');
+    await page.keyboard.down('Control');
+    await page.keyboard.press('a');
+    await page.keyboard.up('Control');
+    await page.keyboard.press('Backspace');
+    // Switched off, the start page shows the fixed ideas.
+    const toggle = async (on) => {
+      await page.goto(`${BASE}/settings?tab=chat`, { waitUntil: 'networkidle0' });
+      await page.click('button[role=switch][aria-label="Vorschläge auf der Startseite"]');
+      await page.waitForFunction(async (wanted) => (await (await fetch('/api/features')).json()).suggestions === wanted, { timeout: 5_000 }, on);
+    };
+    await toggle(false);
+    await page.goto(BASE, { waitUntil: 'networkidle0' });
+    await page.waitForSelector('[data-suggestions=fixed]', { timeout: 5_000 });
+    await page.waitForSelector(text('Erklär mir etwas'));
+    await toggle(true);
+  });
+
   await step('a chat open on phone and laptop shows what the other one writes', async () => {
     // Another browser stands in for the phone: its own sign-in and connection.
     const context = await browser.createBrowserContext();

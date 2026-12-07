@@ -14,7 +14,7 @@ import { DefaultModelCard } from './default-model.tsx';
 type Feature = keyof ChatFeatures;
 
 /** The switches of one card, each with its label and hint. */
-const TOOLS: Feature[] = ['webFetch', 'webFetchOpen', 'calculator', 'memory', 'progress'];
+const TOOLS: Feature[] = ['webFetch', 'webFetchOpen', 'calculator', 'memory', 'progress', 'suggestions'];
 
 /** Switches that only mean something while another one is on. */
 const DEPENDS_ON: Partial<Record<Feature, Feature>> = {
@@ -49,8 +49,12 @@ function useChatFeatures() {
       queryClient.setQueryData(queryKeys.features, context?.previous);
       toast.error(errorMessage(t, error));
     },
-    onSuccess: (next) => {
+    onSuccess: (next, patch) => {
       queryClient.setQueryData(queryKeys.features, next);
+      if (patch.suggestions !== undefined) {
+        // The start page asks again: written ones, or the fixed ones.
+        void queryClient.invalidateQueries({ queryKey: ['suggestions'] });
+      }
       toast.success(t('features.saved'));
     },
   });

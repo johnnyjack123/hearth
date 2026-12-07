@@ -20,6 +20,7 @@ export const queryKeys = {
   hostCheck: ['openrouter-access', 'status'] as const,
   features: ['features'] as const,
   defaultModel: ['features', 'default-model'] as const,
+  suggestions: (lang: string) => ['suggestions', lang] as const,
   activity: ['admin', 'activity'] as const,
   conversations: ['conversations'] as const,
   conversation: (id: string) => ['conversations', id] as const,

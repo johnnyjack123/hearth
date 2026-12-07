@@ -20,6 +20,7 @@ import { llmRoutes } from './routes/llm.ts';
 import { costRoutes } from './routes/costs.ts';
 import { featureRoutes } from './routes/features.ts';
 import { memoryRoutes } from './routes/memories.ts';
+import { suggestionRoutes } from './routes/suggestions.ts';
 import { openRouterRoutes } from './routes/openrouter.ts';
 import { tagRoutes } from './routes/tags.ts';
 import { providerRoutes } from './routes/providers.ts';
@@ -184,6 +185,7 @@ export function createApp(given: AppDeps, options: CreateAppOptions = {}) {
   api.route('/devices', deviceRoutes(deps));
   api.route('/app-templates', appTemplateRoutes(deps));
   api.route('/memories', memoryRoutes(deps));
+  api.route('/suggestions', suggestionRoutes(deps));
   api.route('/costs', costRoutes(deps));
   api.route('/openrouter', openRouterRoutes(deps));
   api.route('/tags', tagRoutes(deps));

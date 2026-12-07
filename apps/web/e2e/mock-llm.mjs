@@ -346,8 +346,9 @@ http
         const payload = JSON.parse(body || '{}');
         console.log(`[mock] #${requestCount} stream=${Boolean(payload.stream)} messages=${payload.messages?.length}`);
         if (!payload.stream) {
-          // A summary of the chat, or else a title.
+          // A summary of the chat, the start page's suggestions, or else a title.
           const summary = JSON.stringify(payload.messages ?? []).includes('You summarize the earlier part of a chat');
+          const suggestions = JSON.stringify(payload.messages ?? []).includes('You suggest four ways');
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(
             JSON.stringify({
@@ -360,7 +361,16 @@ http
                   index: 0,
                   message: {
                     role: 'assistant',
-                    content: summary ? '**Bisher:** Es ging um die Denkstufe des Modells und eine weitere Frage.' : 'Testgespräch mit Mock',
+                    content: summary
+                      ? '**Bisher:** Es ging um die Denkstufe des Modells und eine weitere Frage.'
+                      : suggestions
+                        ? JSON.stringify([
+                            { title: 'Röstgrad wählen', prompt: 'Welcher Röstgrad passt zu meinem Espresso?' },
+                            { title: 'Testmodell verstehen', prompt: 'Wie antwortet das Testmodell auf Markdown?' },
+                            { title: 'Mehr Fragen stellen', prompt: 'Welche Fragen sollte ich noch stellen?' },
+                            { title: 'Mahlgrad prüfen', prompt: 'Woran erkenne ich, dass der Mahlgrad stimmt?' },
+                          ])
+                        : 'Testgespräch mit Mock',
                   },
                   finish_reason: 'stop',
                 },

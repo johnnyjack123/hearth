@@ -1,8 +1,8 @@
 import type { ConversationDetail, ConversationSummary, EffortLevel, LinkConversationInput, Tone, Verbosity } from '@hearth/shared';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { FileUIPart } from 'ai';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
-import { Bug, KeyRound, Lightbulb, ListChecks, PenLine } from 'lucide-react';
+import { Bug, KeyRound, Lightbulb, ListChecks, PenLine, Sparkles } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useState } from 'react';
 import { toast } from 'sonner';
@@ -31,6 +31,65 @@ const SUGGESTIONS: { icon: typeof Lightbulb; title: MessageKey; prompt: MessageK
   { icon: PenLine, title: 'chat.suggestions.draftTitle', prompt: 'chat.suggestions.draftPrompt' },
   { icon: ListChecks, title: 'chat.suggestions.planTitle', prompt: 'chat.suggestions.planPrompt' },
 ];
+
+/** Cards while today's suggestions are being written (the first visit of a day). */
+const SKELETONS = [0, 1, 2, 3];
+
+/**
+ * The cards above the composer: today's suggestions written from the
+ * user's recent chats (Settings → Chat), else the fixed ones.
+ *
+ * @param props - What to do with the prompt of a picked card.
+ * @returns The list of cards.
+ */
+function StartSuggestions({ onPick }: { onPick: (prompt: string) => void }) {
+  const t = useT();
+  const { locale } = usePreferences();
+  const daily = useQuery({
+    queryKey: queryKeys.suggestions(locale),
+    queryFn: () => api.suggestions.today(locale),
+    staleTime: 30 * 60_000,
+    retry: false,
+  });
+  if (daily.isPending) {
+    return (
+      <ul className="grid gap-2 sm:grid-cols-2" aria-busy="true" data-suggestions="loading">
+        {SKELETONS.map((index) => (
+          <li key={index}>
+            <Skeleton className="h-16 rounded-xl" />
+          </li>
+        ))}
+      </ul>
+    );
+  }
+  const written = daily.data?.suggestions;
+  const items = written
+    ? written.map((suggestion) => ({ icon: Sparkles, title: suggestion.title, prompt: suggestion.prompt }))
+    : SUGGESTIONS.map((suggestion) => ({ icon: suggestion.icon, title: t(suggestion.title), prompt: t(suggestion.prompt) }));
+  return (
+    <ul className="grid gap-2 sm:grid-cols-2" data-suggestions={written ? 'written' : 'fixed'}>
+      {items.map((suggestion, index) => (
+        <motion.li
+          key={`${index}-${suggestion.title}`}
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0, transition: { ...transitions.enter, delay: durations.stagger * (index + 1) } }}
+        >
+          <button
+            type="button"
+            onClick={() => onPick(suggestion.prompt)}
+            className="group flex h-full w-full items-start gap-3 rounded-xl border border-border bg-card p-3 text-start transition-[background-color,box-shadow] duration-(--duration-fast) ease-standard hover:bg-accent hover:shadow-elevation-1"
+          >
+            <suggestion.icon className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
+            <span className="flex min-w-0 flex-col gap-0.5">
+              <span className="text-sm font-medium text-foreground">{suggestion.title}</span>
+              <span className="line-clamp-1 text-xs text-muted-foreground">{suggestion.prompt}</span>
+            </span>
+          </button>
+        </motion.li>
+      ))}
+    </ul>
+  );
+}
 
 /**
  * Start page (`/`): welcome, prompt suggestions and the composer. Sending
@@ -152,27 +211,7 @@ export function NewChatPage() {
           </Card>
         ) : (
           <div className="flex flex-col gap-6">
-            <ul className="grid gap-2 sm:grid-cols-2">
-              {SUGGESTIONS.map((suggestion, index) => (
-                <motion.li
-                  key={suggestion.title}
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0, transition: { ...transitions.enter, delay: durations.stagger * (index + 1) } }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setDraft(t(suggestion.prompt))}
-                    className="group flex h-full w-full items-start gap-3 rounded-xl border border-border bg-card p-3 text-start transition-[background-color,box-shadow] duration-(--duration-fast) ease-standard hover:bg-accent hover:shadow-elevation-1"
-                  >
-                    <suggestion.icon className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
-                    <span className="flex min-w-0 flex-col gap-0.5">
-                      <span className="text-sm font-medium text-foreground">{t(suggestion.title)}</span>
-                      <span className="line-clamp-1 text-xs text-muted-foreground">{t(suggestion.prompt)}</span>
-                    </span>
-                  </button>
-                </motion.li>
-              ))}
-            </ul>
+            <StartSuggestions onPick={setDraft} />
             <div>
               <Composer
                 value={draft}

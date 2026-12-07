@@ -661,6 +661,9 @@ export const de = {
     progress: 'Fortschrittsliste',
     progressHint:
       'Bei Aufgaben mit mehreren Schritten zeigt das Modell in normalen Chats seinen Plan als Liste über dem Eingabefeld und hakt ab, was erledigt ist. Ausschalten, falls ein Modell keine Werkzeuge kann.',
+    suggestions: 'Vorschläge auf der Startseite',
+    suggestionsHint:
+      'Jeden Tag neue Ideen für einen Chat, geschrieben von deinem Standardmodell (sonst dem deines letzten Chats) aus den Titeln deiner letzten Chats und deinen Erinnerungen. Kostet einmal am Tag einen kleinen Aufruf. Aus: die festen Vorschläge.',
     openRouterTitle: 'Anbieter bei OpenRouter',
     openRouterDescription: 'Wie Anfragen über deine OpenRouter-Zugänge einen Anbieter finden, wenn du im Chat keinen festen gewählt hast.',
     openRouterCheapest: 'Immer der günstigste Anbieter',
