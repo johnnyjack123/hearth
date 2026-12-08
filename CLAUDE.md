@@ -695,7 +695,7 @@ VM-Befehle für den Nutzer: nach `hearth vmd install` einfach `hearth vmd start|
 
 ### Sicherheitsprüfung vom 1.12. (Gerät, 0.4.2)
 
-Was sich durch die Behebungen am Verhalten geändert hat; Bericht `docs/security/review-2026-12-01.md` (bis zum Release nur in `.security/`).
+Was sich durch die Behebungen am Verhalten geändert hat; Berichte `docs/security/review-2026-12-01.md` und `review-2026-12-03-fixes.md` (Gegenprüfung), je mit „Stand der Behebung“.
 
 - **Merge-Prüfung und Merge nehmen einen Commit, nie den Branch** (`HostRepo::incoming(commit)`, `merge(branch, commit)`, `Checked.commit`): Was nach der Prüfung auf `agent/<projekt>` kommt, bleibt draußen. Volle Objekt-IDs sind Pflicht.
 - **Der Patch wird Hunk für Hunk gelesen** (Zeilenzahlen aus `@@ -a,b +c,d @@`), Binärdateien kommen aus `--numstat -z`, Präfixe sind fest (`--src-prefix=a/ --dst-prefix=b/`, `-c diff.noprefix=false`). `package.json` liest die Prüfung ganz (`IncomingFile::texts`, serde_json): Skripte und Hook-Schlüssel (`lint-staged`, `simple-git-hooks` …) zählen unabhängig vom Zeilenumbruch.
