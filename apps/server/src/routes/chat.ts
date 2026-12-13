@@ -49,6 +49,7 @@ import type { EffortOptions } from '../effort.ts';
 import { assessCommand } from '../helpers/command.ts';
 import { type Helpers } from '../helpers/openrouter.ts';
 import { withOpenRouter } from '../openrouter.ts';
+import { messageQuote } from '../quote.ts';
 import { addUsage, type BilledCost, billedCost, callUsage, type HostRates, type ModelPricing, usageMetadata, withHelpers } from '../pricing.ts';
 import { withFileContents } from '../files/model.ts';
 import { attachedFileIds, createReadDocumentTool, DocumentError, isLongDocument, READ_DOCUMENT_TOOL } from '../files/read.ts';
@@ -658,13 +659,18 @@ export function localDate(now: Date): string {
   return new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
 }
 
-/** User messages with their stored notes in front, as the model reads them. */
+/**
+ * User messages with their stored notes and the passage they reply to in
+ * front, as the model reads them. Both come from the stored message, so
+ * every later request starts the same way.
+ */
 function withNotes(messages: ChatMessage[]): ChatMessage[] {
-  return messages.map((message) =>
-    message.role === 'user' && message.metadata?.note
-      ? { ...message, parts: [{ type: 'text', text: message.metadata.note }, ...message.parts] }
-      : message,
-  );
+  return messages.map((message) => {
+    const front = [message.role === 'user' ? message.metadata?.note : undefined, messageQuote(message)].filter(
+      (text): text is string => Boolean(text),
+    );
+    return front.length > 0 ? { ...message, parts: [...front.map((text) => ({ type: 'text' as const, text })), ...message.parts] } : message;
+  });
 }
 
 /**

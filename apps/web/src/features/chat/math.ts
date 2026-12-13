@@ -73,3 +73,41 @@ function convert(text: string): string {
     )
     .join('');
 }
+
+/** A piece of quoted text: plain text, or a formula with its TeX. */
+export type MathPiece = { text: string } | { tex: string; display: boolean };
+
+/** `\( … \)`, `\[ … \]` or `$$ … $$`, the forms a quote carries formulas in. */
+const FORMULA = /\\\(([\s\S]+?)\\\)|\\\[([\s\S]+?)\\\]|\$\$([\s\S]+?)\$\$/g;
+
+/**
+ * Splits plain text with formulas (a quoted passage, see `selection-text.ts`)
+ * into text and formulas, in order. Unlike {@link normalizeMath} the text is
+ * no Markdown: nothing else in it has a meaning.
+ *
+ * @param text - The text.
+ * @returns Its pieces; empty text gives none.
+ */
+export function splitMath(text: string): MathPiece[] {
+  const pieces: MathPiece[] = [];
+  let at = 0;
+  for (const match of text.matchAll(FORMULA)) {
+    const tex = (match[1] ?? match[2] ?? match[3] ?? '').trim();
+    if (match.index > at) {
+      pieces.push({ text: text.slice(at, match.index) });
+    }
+    pieces.push(tex ? { tex, display: match[1] === undefined } : { text: match[0] });
+    at = match.index + match[0].length;
+  }
+  if (at < text.length) {
+    pieces.push({ text: text.slice(at) });
+  }
+  return pieces;
+}
+
+/**
+ * Bounds for KaTeX wherever it renders text from a model. KaTeX takes sizes
+ * as written: `\rule{100000em}{100000em}` drew a box over the whole page.
+ * Capped at 10 em (security review 1.12., finding 33).
+ */
+export const KATEX_LIMITS = { maxSize: 10, maxExpand: 100 } as const;

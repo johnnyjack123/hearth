@@ -1,9 +1,11 @@
+import { MAX_QUOTE_CHARS } from '@hearth/shared';
 import { TextQuote } from 'lucide-react';
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { Button } from '@/components/ui/button.tsx';
 import { useT } from '@/lib/preferences.tsx';
+import { selectionText } from '@/lib/selection-text.ts';
 
 /** How long the button stays after the selection collapsed; a tap on it collapses the selection first. */
 const HIDE_DELAY_MS = 300;
@@ -15,45 +17,30 @@ const TOUCH_GAP_PX = 36;
 const HALF_WIDTH_PX = 64;
 
 /**
- * Turns selected text into a Markdown quote: every line behind `> `, one
- * empty quote line between paragraphs.
+ * Tidies selected text for a reply: line ends as `\n`, no blanks at the end
+ * of lines, at most one empty line in a row, cut to what a message may
+ * quote.
  *
- * @param text - The selected text.
+ * @param text - The selected text, formulas as TeX.
  * @returns The quote, or an empty string for blank text.
  */
-export function quoteText(text: string): string {
-  const lines = text
+export function cleanQuote(text: string): string {
+  return text
     .replace(/\r\n?/g, '\n')
-    .trim()
     .split('\n')
-    .map((line) => line.trimEnd());
-  const quoted: string[] = [];
-  for (const line of lines) {
-    if (line.trim()) {
-      quoted.push(`> ${line.trim()}`);
-    } else if (quoted.length > 0 && quoted[quoted.length - 1] !== '>') {
-      quoted.push('>');
-    }
-  }
-  return quoted.join('\n');
-}
-
-/**
- * Puts a quote at the end of a draft, with an empty line before what the
- * user writes next.
- *
- * @param draft - What the composer holds now.
- * @param quote - The quote from {@link quoteText}.
- * @returns The new draft.
- */
-export function appendQuote(draft: string, quote: string): string {
-  const before = draft.trimEnd();
-  return before ? `${before}\n\n${quote}\n\n` : `${quote}\n\n`;
+    .map((line) => line.trimEnd())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+    .slice(0, MAX_QUOTE_CHARS);
 }
 
 interface Placement {
-  /** The selected text. */
-  text: string;
+  /**
+   * A copy of the selected range: a tap on the button collapses the
+   * selection on touch screens before the click arrives.
+   */
+  range: Range;
   /** Centre of the button, in viewport pixels. */
   left: number;
   /** Top edge of the button, in viewport pixels. */
@@ -78,6 +65,7 @@ function place(container: HTMLElement): Placement | null {
     return null;
   }
   const text = selection.toString();
+  const copy = range.cloneRange();
   const rects = [...range.getClientRects()].filter((rect) => rect.width > 0 || rect.height > 0);
   const first = rects[0];
   const last = rects[rects.length - 1];
@@ -89,14 +77,15 @@ function place(container: HTMLElement): Placement | null {
   const touch = window.matchMedia('(pointer: coarse)').matches;
   const view = container.getBoundingClientRect();
   if (!touch && first.top - GAP_PX > view.top + GAP_PX) {
-    return { text, left: clamp(first.left + first.width / 2), top: first.top - GAP_PX, above: true };
+    return { range: copy, left: clamp(first.left + first.width / 2), top: first.top - GAP_PX, above: true };
   }
-  return { text, left: clamp(last.left + last.width / 2), top: last.bottom + (touch ? TOUCH_GAP_PX : GAP_PX), above: false };
+  return { range: copy, left: clamp(last.left + last.width / 2), top: last.bottom + (touch ? TOUCH_GAP_PX : GAP_PX), above: false };
 }
 
 /**
  * A "Quote" button next to text selected in a reply (inside an element
- * with `data-quotable`); it hands the selection on as a Markdown quote.
+ * with `data-quotable`); it hands the selection on as plain text with
+ * formulas as TeX, see {@link cleanQuote}.
  *
  * @param props - The scrolling chat (`container`) and what to do with the quote.
  * @returns The floating button while there is a selection to quote.
@@ -143,7 +132,7 @@ export function QuoteSelection({ container, onQuote }: { container: RefObject<HT
       // Keeps the selection on desktop; the click still follows.
       onPointerDown={(event) => event.preventDefault()}
       onClick={() => {
-        const quote = quoteText(placement.text);
+        const quote = cleanQuote(selectionText(placement.range));
         setPlacement(null);
         document.getSelection()?.removeAllRanges();
         if (quote) {

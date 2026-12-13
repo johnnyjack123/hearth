@@ -158,6 +158,8 @@ export function getChat(
       prepareSendMessagesRequest: ({ messages }) => ({
         body: {
           message: messages.at(-1),
+          // The server keeps no metadata of the page; the quote goes on its own.
+          ...(messages.at(-1)?.metadata?.quote ? { quote: messages.at(-1)?.metadata?.quote } : {}),
           credentialId: selection.current?.credentialId,
           modelId: selection.current?.modelId,
           research: research.current,

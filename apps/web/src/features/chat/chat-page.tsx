@@ -9,7 +9,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button.tsx';
 import { EmptyState, Skeleton } from '@/components/ui/display.tsx';
 import { ApiError, type ChatMessage, errorMessage } from '@/lib/api.ts';
-import { useDraft } from '@/lib/drafts.ts';
+import { useDraft, useDraftQuote } from '@/lib/drafts.ts';
 import { useOffline } from '@/lib/offline.ts';
 import { fade } from '@/lib/motion.ts';
 import { usePreferences, useT } from '@/lib/preferences.tsx';
@@ -23,7 +23,7 @@ import { useOpenRouterHost } from './openrouter-host.tsx';
 import { ContextMeter } from './context-meter.tsx';
 import { latestWorkspace, useChatEnvironment, useLinkOnline } from './environment.tsx';
 import { MessageList } from './messages.tsx';
-import { appendQuote, QuoteSelection } from './quote-selection.tsx';
+import { QuoteSelection } from './quote-selection.tsx';
 import { HeaderPortal, useHeaderSlot } from '@/features/shell/header-slot.tsx';
 import { ModelPicker } from './model-picker.tsx';
 import { linkPlaceholder } from './host-parts.tsx';
@@ -100,6 +100,8 @@ function ChatView({ conversation }: { conversation: ConversationDetail<ChatMessa
   entry.tone.current = tone;
   // What the user typed here stays in the browser until it is sent.
   const [draft, setDraft] = useDraft(conversation.id);
+  // The passage the next message replies to; it waits with the draft.
+  const [quote, setQuote] = useDraftQuote(conversation.id);
   // Counts quotes taken from a reply; each one moves the focus to the composer.
   const [quotes, setQuotes] = useState(0);
   const offline = useOffline();
@@ -169,12 +171,15 @@ function ChatView({ conversation }: { conversation: ConversationDetail<ChatMessa
 
   function submit(text: string, files: FileUIPart[]) {
     setDraft('');
+    setQuote('');
     scrollToBottom('auto');
     setLastResearch(research);
     setLastEffort(effort);
     setLastVerbosity(verbosity);
     setLastTone(tone);
-    void sendMessage({ text, files });
+    // In the message for the chat to show at once; the transport sends it
+    // on to the server, also when the message goes again (retry).
+    void sendMessage({ text, files, ...(quote ? { metadata: { quote } } : {}) });
   }
 
   return (
@@ -230,6 +235,7 @@ function ChatView({ conversation }: { conversation: ConversationDetail<ChatMessa
             blockedReason={offline ? t('offline.cannotSend') : selection ? (link && online === false ? t('agent.offlineHint') : null) : t('chat.modelRequired')}
             autoFocus
             focusKey={quotes}
+            quote={quote ? { text: quote, onRemove: () => setQuote('') } : null}
             placeholder={link ? linkPlaceholder(t, link) : undefined}
             files={{ images }}
             status={
@@ -264,8 +270,9 @@ function ChatView({ conversation }: { conversation: ConversationDetail<ChatMessa
           {headerSlot ? <HeaderPortal slot={headerSlot}>{picker}</HeaderPortal> : null}
           <QuoteSelection
             container={scrollRef}
-            onQuote={(quote) => {
-              setDraft(appendQuote(draft, quote));
+            onQuote={(passage) => {
+              // A new quote replaces the old one, as in a messenger.
+              setQuote(passage);
               setQuotes((count) => count + 1);
             }}
           />

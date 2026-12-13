@@ -208,7 +208,7 @@ try {
     await shot('07-second-reply');
   });
 
-  await step('a passage selected in a reply goes into the composer as a quote', async () => {
+  await step('a passage selected in a reply goes above the composer as a quote', async () => {
     // Select the words of the newest reply that mention "Punkt zwei".
     await page.evaluate(() => {
       const blocks = [...document.querySelectorAll('[data-quotable]')];
@@ -228,11 +228,19 @@ try {
     await shot('07a-quote-button');
     await page.click('[data-quote-selection]');
     await page.waitForSelector('[data-quote-selection]', { hidden: true, timeout: 5_000 });
-    const quoted = await page.$eval('textarea', (element) => ({ value: element.value, focused: document.activeElement === element }));
-    const newline = String.fromCharCode(10);
-    if (!quoted.value.startsWith('> ') || !quoted.value.includes('Punkt zwei') || !quoted.value.endsWith(newline + newline) || !quoted.focused) {
+    // Above the message box, as in a messenger; the text stays the user's.
+    const quoted = await page.$eval('form', (form) => ({
+      quote: form.querySelector('[data-reply-quote]')?.innerText ?? '',
+      value: form.querySelector('textarea').value,
+      focused: document.activeElement === form.querySelector('textarea'),
+    }));
+    if (!quoted.quote.includes('Antwort auf diese Stelle') || !quoted.quote.includes('Punkt zwei') || quoted.value !== '' || !quoted.focused) {
       throw new Error(`quote: ${JSON.stringify(quoted)}`);
     }
+    await shot('07b-reply-quote');
+    // Escape drops it again.
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('form [data-reply-quote]', { hidden: true, timeout: 5_000 });
     // Text outside a reply (the user's own message) offers no quote.
     await page.evaluate(() => {
       const own = [...document.querySelectorAll('[data-chat-scroll] div')].find((element) => element.textContent === 'Und noch eine Frage');
@@ -246,11 +254,6 @@ try {
       throw new Error('a quote button for the own message');
     }
     await page.evaluate(() => document.getSelection().removeAllRanges());
-    await page.click('textarea', { count: 3 });
-    await page.keyboard.down('Control');
-    await page.keyboard.press('a');
-    await page.keyboard.up('Control');
-    await page.keyboard.press('Backspace');
   });
 
   await step('history is persisted on the server', async () => {
@@ -485,14 +488,11 @@ try {
       }
       await phone.screenshot({ path: path.join(OUT, '07g-quote-phone.png') });
       await phone.tap('[data-quote-selection]');
-      const phoneQuote = await phone.$eval('textarea', (area) => area.value);
-      if (!phoneQuote.startsWith('> ')) {
-        throw new Error(`quote on the phone: ${JSON.stringify(phoneQuote)}`);
-      }
-      await phone.keyboard.down('Control');
-      await phone.keyboard.press('a');
-      await phone.keyboard.up('Control');
-      await phone.keyboard.press('Backspace');
+      await phone.waitForSelector('form [data-reply-quote]', { visible: true, timeout: 5_000 });
+      await phone.screenshot({ path: path.join(OUT, '07h-reply-quote-phone.png') });
+      // The × takes it away again.
+      await phone.tap(`form [data-reply-quote] button[aria-label="Zitat entfernen"]`);
+      await phone.waitForSelector('form [data-reply-quote]', { hidden: true, timeout: 5_000 });
       // Enter on the phone's keyboard starts a new line; the button sends.
       await phone.type('textarea', 'Gruß vom Handy');
       await phone.keyboard.press('Enter');
@@ -1004,6 +1004,76 @@ try {
       await insecure.waitForFunction(() => window.__copied.some((copied) => copied.includes('const preis = 250 * 0.81;')), { timeout: 5_000 });
     } finally {
       await insecure.close();
+    }
+  });
+
+  await step('formulas copy as TeX, and a reply to a passage keeps them', async () => {
+    // The chat of the step before is still open.
+    const backslash = String.fromCharCode(92);
+    const inline = `${backslash}(250 - 0.19 ${backslash}cdot 250 = 202.5${backslash})`;
+    const display = `${backslash}[${backslash}frac{a}{b} = c${backslash}]`;
+    // Select the sentence with the inline formula and the formula below it.
+    const selectPassage = () =>
+      page.evaluate(() => {
+        const paragraph = [...document.querySelectorAll('[data-quotable] p')].findLast((element) => element.textContent.includes('Laut Rechner'));
+        const range = document.createRange();
+        range.setStartBefore(paragraph.firstChild);
+        range.setEndAfter([...document.querySelectorAll('[data-quotable] .katex-display')].at(-1));
+        document.getSelection().removeAllRanges();
+        document.getSelection().addRange(range);
+      });
+    const copy = () =>
+      page.evaluate(() => {
+        const data = new DataTransfer();
+        document.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }));
+        return { text: data.getData('text/plain'), html: data.getData('text/html') };
+      });
+    await selectPassage();
+    const whole = await copy();
+    // KaTeX's glyphs (the dot of \cdot) and the MathML repeat stay out.
+    if (!whole.text.includes(`Laut Rechner sind es 202,5 € (${inline})`) || !whole.text.includes(display) || whole.text.includes('⋅') || !whole.html.includes('frac')) {
+      throw new Error(`copied: ${JSON.stringify(whole)}`);
+    }
+    // Half a formula copies as the whole formula.
+    const half = await page.evaluate(() => {
+      const formula = [...document.querySelectorAll('[data-quotable] p .katex')].at(-1);
+      const glyphs = [...formula.querySelectorAll('.katex-html .mord')];
+      const range = document.createRange();
+      range.setStart(glyphs[1], 0);
+      range.setEnd(glyphs[3], glyphs[3].childNodes.length);
+      document.getSelection().removeAllRanges();
+      document.getSelection().addRange(range);
+      const data = new DataTransfer();
+      document.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }));
+      return data.getData('text/plain');
+    });
+    if (half !== inline) {
+      throw new Error(`half a formula copied as ${JSON.stringify(half)}`);
+    }
+
+    // Quoted, the formulas render in the box above the composer.
+    await selectPassage();
+    await page.waitForSelector('[data-quote-selection]', { visible: true, timeout: 5_000 });
+    await page.click('[data-quote-selection]');
+    await page.waitForFunction(() => document.querySelectorAll('form [data-reply-quote] .katex').length >= 2, { timeout: 10_000 });
+    const box = await page.$eval('form [data-reply-quote]', (element) => element.innerText);
+    if (box.includes(`${String.fromCharCode(92)}(`)) {
+      throw new Error(`raw TeX in the quote: ${JSON.stringify(box)}`);
+    }
+    await shot('42b-reply-quote-math');
+    await page.type('textarea', 'Warum durch b?');
+    await page.keyboard.press('Enter');
+    // The sent message shows the passage; the model got it as a quote.
+    await page.waitForFunction(() => [...document.querySelectorAll('[data-chat-scroll] [data-reply-quote] .katex')].length >= 2, { timeout: 10_000 });
+    await page.waitForSelector('form [data-reply-quote]', { hidden: true, timeout: 5_000 });
+    await waitForText('Zur zitierten Stelle', 15_000);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await shot('42c-reply-quote-sent');
+    const stored = await page.evaluate(async (id) => (await fetch(`/api/conversations/${id}`)).json(), page.url().split('/').at(-1));
+    const question = stored.messages.findLast((message) => message.role === 'user');
+    const answer = stored.messages.at(-1).parts.find((part) => part.type === 'text')?.text ?? '';
+    if (!question.metadata?.quote?.includes(display) || !answer.includes(`Zur zitierten Stelle: Laut Rechner sind es 202,5 € (${inline})`)) {
+      throw new Error(`stored: ${JSON.stringify({ quote: question.metadata?.quote, answer })}`);
     }
   });
 

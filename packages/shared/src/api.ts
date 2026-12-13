@@ -474,6 +474,12 @@ export interface MessageMetadata {
   verbosity?: Verbosity;
   /** Tone a user message was sent with; missing for {@link DEFAULT_TONE}. */
   tone?: Tone;
+  /**
+   * The passage of the chat a user message replies to (selected and quoted
+   * in a reply), as plain text with formulas in TeX. The model reads it in
+   * front of the message, marked as a quote.
+   */
+  quote?: string;
   /** Date (YYYY-MM-DD) a user message of an ordinary chat was sent on, for the notes. */
   date?: string;
   /**
@@ -799,6 +805,12 @@ export const updateConversationSchema = z
   .strict();
 
 /**
+ * Longest passage a message can reply to. A whole long reply fits; more
+ * would only cost tokens in every later request of the chat.
+ */
+export const MAX_QUOTE_CHARS = 20_000;
+
+/**
  * Validates the body of a chat request. The message itself is validated with
  * the AI SDK on the server, so it is only checked for presence here.
  */
@@ -817,6 +829,8 @@ export const chatRequestSchema = z.object({
   verbosity: z.enum(VERBOSITY_LEVELS).optional(),
   /** Tone; missing for {@link DEFAULT_TONE}. */
   tone: z.enum(TONES).optional(),
+  /** The passage the message replies to; stored as {@link MessageMetadata.quote}. */
+  quote: z.string().max(MAX_QUOTE_CHARS).optional(),
   /** Jev judges prompt injection warnings right away (needs an OpenRouter key). */
   assess: z.boolean().optional(),
 });

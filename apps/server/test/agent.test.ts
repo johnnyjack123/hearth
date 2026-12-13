@@ -932,6 +932,29 @@ data: [DONE]
     expect((await load(conversation.id)).messages[1]?.parts.at(-1)).toMatchObject({ type: 'text', text: 'Teil eins' });
   });
 
+  it('puts the passage a message replies to right before it, for pi too', async () => {
+    const { deviceId, userId } = await pair();
+    const device = connect(server.hub, deviceId, userId);
+    device.hello();
+    const conversation = await newConversation();
+    await server.request('PUT', `/api/conversations/${conversation.id}/link`, { cookie, body: { deviceId, project: 'demo', harness: 'pi' } });
+    device.onPrompt = (prompt) => device.emit(prompt.session, { type: 'done', aborted: false });
+    const reply = await server.request('POST', `/api/conversations/${conversation.id}/chat`, {
+      cookie,
+      body: {
+        message: { id: 'm-quote', role: 'user', parts: [{ type: 'text', text: 'Warum so?' }] },
+        credentialId: credential.id,
+        modelId: 'mock-1',
+        quote: 'npm test läuft\n\nin der Sandbox',
+      },
+    });
+    await reply.text();
+    expect(device.received.filter((m) => m.type === 'session.prompt').at(-1)).toMatchObject({
+      text: '[Hearth: The user is replying to this passage from earlier in the chat:]\n> npm test läuft\n>\n> in der Sandbox\n\nWarum so?',
+    });
+    expect((await load(conversation.id)).messages[0]?.metadata?.quote).toBe('npm test läuft\n\nin der Sandbox');
+  });
+
   it('lets the agent search only while a reply runs in research mode', async () => {
     const fetched: string[] = [];
     const page = createServer((request, response) => {

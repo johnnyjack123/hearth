@@ -32,6 +32,7 @@ import { type Density, usePreferences } from '@/lib/preferences.tsx';
 import { ChatOptions } from '@/features/chat/chat-options.tsx';
 import type { EnvironmentOption } from '@/features/chat/environment.tsx';
 import { HostList } from '@/features/chat/openrouter-host.tsx';
+import { ReplyQuote } from '@/features/chat/reply-quote.tsx';
 
 const COLOR_PAIRS: [string, string | null][] = [
   ['background', 'foreground'],
@@ -81,6 +82,10 @@ const DESIGN_HOSTS: OpenRouterHosts = {
     { slug: 'novita', name: 'Novita', headquarters: null, datacenters: [], rates: { input: 0.2, output: 0.8 }, quantizations: ['bf16'], available: false },
   ],
 };
+
+/** A quoted passage with an inline and a displayed formula. */
+const DESIGN_QUOTE = String.raw`Der Winkel zwischen den Ebenen: \(\cos\theta = \frac{|\vec{n_1}\cdot\vec{n_2}|}{|\vec{n_1}|\cdot|\vec{n_2}|}\), also
+\[\theta \approx 54{,}7^\circ\]`;
 
 const DESIGN_ENVIRONMENT: EnvironmentOption = {
   link: null,
@@ -264,6 +269,17 @@ export function DesignPage() {
               onToneChange={() => undefined}
               host={null}
             />
+          </Row>
+          <Row label="ReplyQuote">
+            <div className="flex w-full max-w-md flex-col gap-3">
+              <div className="rounded-2xl bg-card pb-3 ring-1 ring-border">
+                <ReplyQuote text={DESIGN_QUOTE} onRemove={() => undefined} className="mx-3 mt-3 bg-muted text-muted-foreground" />
+              </div>
+              <div className="self-end rounded-2xl rounded-ee-sm bg-bubble px-4 py-2.5 text-bubble-foreground">
+                <ReplyQuote text={DESIGN_QUOTE} className="mb-2 bg-background/60 text-muted-foreground" />
+                {t('design.sampleLabel')}
+              </div>
+            </div>
           </Row>
           <Row label="SegmentedControl">
             <SegmentedControl
