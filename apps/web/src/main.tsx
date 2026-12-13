@@ -10,6 +10,7 @@ import { router } from './app/router.tsx';
 import { Toaster } from './components/ui/toaster.tsx';
 import { TooltipProvider } from './components/ui/menu.tsx';
 import { installClipboardFallback } from './lib/clipboard.ts';
+import { installMathCopy } from './lib/selection-text.ts';
 import { registerServiceWorker } from './lib/offline.ts';
 import { adoptOldPreferences, PreferencesProvider } from './lib/preferences.tsx';
 import { queryClient } from './lib/query-client.ts';
@@ -17,6 +18,8 @@ import { installStaleBuildReload } from './lib/stale-build.ts';
 
 // Before anything renders a copy button.
 installClipboardFallback();
+// Formulas copy as TeX.
+installMathCopy();
 adoptOldPreferences();
 installStaleBuildReload();
 registerServiceWorker();
