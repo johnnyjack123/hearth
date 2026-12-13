@@ -7,6 +7,7 @@ import { type ChatMessage, saveMessage, updateConversation } from '../services/c
 import type { AgentRun } from '../tunnel/hub.ts';
 import { agentWarning, type Assessor } from '../assess.ts';
 import type { Helpers } from '../helpers/openrouter.ts';
+import { messageQuote } from '../quote.ts';
 import { type AgentCallTokens, withHelpers } from '../pricing.ts';
 
 type Chunk = InferUIMessageChunk<ChatMessage>;
@@ -50,7 +51,8 @@ export function transcript(messages: ChatMessage[]): string | null {
     if (!text || (message.role !== 'user' && message.role !== 'assistant')) {
       return [];
     }
-    return [`${message.role === 'user' ? 'User' : 'Assistant'}: ${text}`];
+    const quote = messageQuote(message);
+    return [`${message.role === 'user' ? 'User' : 'Assistant'}: ${quote ? `${quote}\n\n${text}` : text}`];
   });
   if (lines.length === 0) {
     return null;

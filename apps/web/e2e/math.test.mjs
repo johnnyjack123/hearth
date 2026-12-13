@@ -4,7 +4,7 @@
 // String.raw keeps the backslashes LaTeX needs.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { normalizeMath } from '../src/features/chat/math.ts';
+import { normalizeMath, splitMath } from '../src/features/chat/math.ts';
 
 const r = String.raw;
 
@@ -31,4 +31,19 @@ test('amounts, code and unfinished formulas stay as they are', () => {
   ]) {
     assert.equal(normalizeMath(input), input);
   }
+});
+
+test('a quote splits into text and formulas', () => {
+  assert.deepEqual(splitMath(r`Winkel \(\cos\theta\) und` + '\n' + r`\[\frac{a}{b}\]` + ' fertig'), [
+    { text: 'Winkel ' },
+    { tex: r`\cos\theta`, display: false },
+    { text: ' und\n' },
+    { tex: r`\frac{a}{b}`, display: true },
+    { text: ' fertig' },
+  ]);
+  assert.deepEqual(splitMath('$$x^2$$'), [{ tex: 'x^2', display: true }]);
+  // Without formulas, and with an empty or unclosed one, it is all text.
+  assert.deepEqual(splitMath('Kostet $5 (oder mehr)'), [{ text: 'Kostet $5 (oder mehr)' }]);
+  assert.deepEqual(splitMath(r`leer \( \) und offen \(x`), [{ text: 'leer ' }, { text: r`\( \)` }, { text: r` und offen \(x` }]);
+  assert.deepEqual(splitMath(''), []);
 });

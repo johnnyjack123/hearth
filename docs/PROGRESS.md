@@ -1,6 +1,6 @@
 # Progress
 
-_Last updated: 2026-12-07 · Liste des Nutzers vom 7.12. abgearbeitet (PWA nach App-Wechsel, Modellwahl in der Kopfzeile auf dem Handy, Enter = neue Zeile, Kontext nach dem Zusammenfassen, Überschriften, Jev fragt nichts doppelt, Zitieren, tägliche Vorschläge, Merge im Terminal erreicht den Chat mit Tunnel-Protokoll 13). Alles in `main`, noch kein Release. Davor: Release v0.4.2 mit den Behebungen der Sicherheitsprüfung vom 1.12. (Berichte bis zum Update des Servers in `.security/`)._
+_Last updated: 2026-12-13 · Zitieren wie in einem Messenger (Karte über dem Eingabefeld, beim Modell als markiertes Zitat), Formeln kopieren als TeX, KaTeX-Darstellung repariert (CSS aus 0.19 auf HTML aus 0.16: Vektorpfeile unter dem Buchstaben, `\boxed` als Strich). Davor: Liste des Nutzers vom 7.12. abgearbeitet (PWA nach App-Wechsel, Modellwahl in der Kopfzeile auf dem Handy, Enter = neue Zeile, Kontext nach dem Zusammenfassen, Überschriften, Jev fragt nichts doppelt, Zitieren, tägliche Vorschläge, Merge im Terminal erreicht den Chat mit Tunnel-Protokoll 13). Alles in `main`, noch kein Release. Davor: Release v0.4.2 mit den Behebungen der Sicherheitsprüfung vom 1.12. (Berichte bis zum Update des Servers in `.security/`)._
 
 ## Where we are
 
@@ -19,6 +19,7 @@ Schnelltest für eine neue Sitzung: `pnpm -r typecheck`, `pnpm --filter @hearth/
 
 ## Next step
 
+0a. **Neu (13.12.): Rückmeldung des Nutzers zu Zitieren und Formeln.** Kommt mit dem nächsten Server-Image (nur Web und Server, kein Client).
 0. **Neu (7.12.): Rückmeldung des Nutzers zur Liste vom 7.12.** Alles ist in `main`, der Server bekommt es mit dem nächsten Image (`docker compose pull`, `docker compose up -d --no-deps server`). Zwei Teile laufen auf dem Rechner und brauchen ein neues hearth-Release: der Jev-Speicher für den Diff (`jev_cache.rs`) und die Meldung nach einem Merge im Terminal (`workspaces.rs`, Protokoll 13). Release nur auf Wunsch des Nutzers; 0.4.3 ohne eigene Prüfung, 0.5.0 erst nach einer Diff-Prüfung (CLAUDE.md „Sicherheitsprüfungen“). Der neue Schritt „Merge im Terminal erreicht den Chat“ in `scripts/smoke-connect.sh` ist noch nie gelaufen (braucht die VM und ein aktuelles Gateway-Image; vorher den Stand des Nutzers sichern, Stolpersteine „TLS im Gateway“).
 1. **Rückmeldung des Nutzers von echten Geräten:** Der Live-Abgleich zwischen Handy und Laptop geht (18.11.). Die Foto-Auswahl war ausgegraut, weil im Chat DeepSeek V4 Pro gewählt war; laut models.dev liest es nur Text. Seit `fix/photo-hint` steht der Grund im Menü (gemergt 18.11.). Offen ist noch die Tastatur auf dem iPhone.
 2. **Erledigt (21.11.): Standardmodell für neue Chats.** Einstellungen → Chat, gilt auf allen Geräten. Der Nutzer stellt dort einmal DeepSeek V4.1 Flash über OpenRouter ein, sobald der Server aktualisiert ist.
@@ -86,6 +87,11 @@ Nichts Halbes. Alles ist committet, nach `main` gemergt und gepusht. Auf dem Lin
 
 ## Verification state
 
+Stand 13.12. (Branch `feat/reply-quote`, danach `main`):
+- `pnpm -r typecheck`, Server-Tests (372), Node-Tests der Web-App (18, neu: gleiche KaTeX-Version für CSS und HTML, Zitat im Entwurf, Formeln im Zitat) und Browser-E2E (29 Schritte, neu: Zitat als Karte auf Desktop und Handy, Formeln kopieren als TeX, Antwort auf eine Stelle mit Formeln bis zum Modell) grün.
+- KaTeX vorher und nachher in Edge verglichen (`\vec`, Indizes, `\boxed`, `\overline`, `\sqrt[3]`, `\hline`).
+- Nicht geprüft: echte Modelle mit Zitat, Kopieren in andere Programme (nur das `copy`-Ereignis im Browser).
+
 Stand 7.12. (Branches `feat/phone-chat` … `feat/workspace-refresh`, alle in `main`):
 - `pnpm -r typecheck`, Server-Tests (367) und Browser-E2E (alle Schritte, neu: Abbruch mitten in der Antwort über `POST :8093/drop`, Zitieren auf Desktop und Handy, Vorschläge und Schalter) grün.
 - Rust: `cargo fmt --check`, `cargo clippy --all-targets` ohne Warnungen, Unit-Tests von `hearth-core` und `hearth-cli` grün (neu: `workspaces::`, `jev_cache::`, `tunnel::`).
@@ -101,6 +107,10 @@ Stand 26.11. (Branch `feat/offline-drafts`, danach `main`):
 ---
 
 ## Log
+
+### 2026-12-13
+- Zitieren wie in einem Messenger: Karte über dem Eingabefeld (Formeln gerendert, × oder Esc), wartet mit dem Entwurf, gesendet in `metadata.quote`, beim Modell und bei Agents als markiertes Zitat vor der Nachricht.
+- Formeln kopieren als TeX (`\(…\)`, `\[…\]`) statt KaTeX-Glyphen. KaTeX-CSS passt wieder zum HTML (Vektorpfeile, Indizes, `\boxed`, `\overline`, `\hline`), ein Test hält die Versionen gleich.
 
 ### 2026-12-07
 - Liste des Nutzers: Antworten überstehen einen App-Wechsel in der PWA (Wiederaufnahme an Ort und Stelle, „Offline“ erst nach Bestätigung), Modellwahl in der Kopfzeile und Chat-Kosten im Composer auf dem Handy, Enter macht dort eine neue Zeile, Kontext-Ring nach dem Zusammenfassen, Überschriften auch in kurzen Antworten.

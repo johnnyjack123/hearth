@@ -6,16 +6,15 @@ import { type Components, defaultRehypePlugins, type ExtraProps, Streamdown } fr
 import { useT } from '@/lib/preferences.tsx';
 import { type KnownSource, pageKey, rehypeSourceBadges, SOURCE_BADGE_TAG } from './citations.ts';
 import { DROPPED_TAGS, rehypeNoClobber, safeImageSource } from './markdown-safety.ts';
-import { normalizeMath } from './math.ts';
+import { KATEX_LIMITS, normalizeMath } from './math.ts';
 import { MERMAID_CONFIG } from './mermaid-config.ts';
 import { SourceBadge, SourcesContext } from './source-badge.tsx';
 
-// KaTeX takes sizes as written: `\rule{100000em}{100000em}` draws a box
-// over the whole page. Capped at 10 em (security review 1.12., finding 33).
+// KaTeX with the bounds of KATEX_LIMITS.
 const [rehypeKatex, katexOptions] = math.rehypePlugin as unknown as [unknown, Record<string, unknown>];
 const boundedMath: typeof math = {
   ...math,
-  rehypePlugin: [rehypeKatex, { ...katexOptions, maxSize: 10, maxExpand: 100 }] as typeof math.rehypePlugin,
+  rehypePlugin: [rehypeKatex, { ...katexOptions, ...KATEX_LIMITS }] as typeof math.rehypePlugin,
 };
 
 const plugins = { code, math: boundedMath, mermaid: createMermaidPlugin({ config: MERMAID_CONFIG }) };

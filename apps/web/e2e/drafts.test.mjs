@@ -14,7 +14,7 @@ globalThis.localStorage = {
   setItem: (key, value) => store.set(key, String(value)),
   removeItem: (key) => store.delete(key),
 };
-const { clearDrafts, loadDraft, NEW_CHAT_DRAFT, saveDraft, setDraftAccount } = await import('../src/lib/drafts.ts');
+const { clearDrafts, loadDraft, loadDraftQuote, NEW_CHAT_DRAFT, saveDraft, saveDraftQuote, setDraftAccount } = await import('../src/lib/drafts.ts');
 
 test('drafts belong to the account that typed them', () => {
   // Security review 1.12., finding 52: the next person on a shared browser
@@ -28,5 +28,18 @@ test('drafts belong to the account that typed them', () => {
   setDraftAccount('user-a');
   assert.equal(loadDraft(NEW_CHAT_DRAFT), 'Geheimer Entwurf');
   clearDrafts();
+  assert.equal(store.size, 0);
+});
+
+test('a quote stays with the draft, and both go only when both are empty', () => {
+  setDraftAccount('user-a');
+  saveDraftQuote('chat-1', 'Die Stelle');
+  assert.equal(loadDraftQuote('chat-1'), 'Die Stelle');
+  assert.equal(loadDraft('chat-1'), '');
+  saveDraft('chat-1', 'Warum?');
+  assert.equal(loadDraftQuote('chat-1'), 'Die Stelle');
+  saveDraft('chat-1', '');
+  assert.equal(loadDraftQuote('chat-1'), 'Die Stelle');
+  saveDraftQuote('chat-1', '');
   assert.equal(store.size, 0);
 });

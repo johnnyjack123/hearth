@@ -35,6 +35,8 @@ export const NEW_CHAT_DRAFT = 'new';
 
 interface Stored {
   text: string;
+  /** The passage the message will reply to, if the user quoted one. */
+  quote?: string;
   /** When it was last changed, epoch milliseconds. */
   at: number;
 }
@@ -46,7 +48,14 @@ function read(stored: string): Stored | null {
       return null;
     }
     const parsed = JSON.parse(raw) as Partial<Stored>;
-    return typeof parsed.text === 'string' ? { text: parsed.text, at: typeof parsed.at === 'number' ? parsed.at : 0 } : null;
+    if (typeof parsed.text !== 'string') {
+      return null;
+    }
+    return {
+      text: parsed.text,
+      ...(typeof parsed.quote === 'string' && parsed.quote ? { quote: parsed.quote } : {}),
+      at: typeof parsed.at === 'number' ? parsed.at : 0,
+    };
   } catch {
     return null;
   }
@@ -87,26 +96,54 @@ export function loadDraft(key: string): string {
 }
 
 /**
- * Keeps or, when empty, forgets the draft of a chat.
+ * The passage the draft of a chat replies to.
  *
  * @param key - The conversation id, or {@link NEW_CHAT_DRAFT}.
- * @param text - What the message box holds.
+ * @returns The quote; empty without one.
  */
-export function saveDraft(key: string, text: string): void {
+export function loadDraftQuote(key: string): string {
+  return read(storageKey(key))?.quote ?? '';
+}
+
+/** Stores a draft, or forgets it when it holds neither text nor quote. */
+function write(key: string, change: { text?: string; quote?: string }): void {
   try {
-    if (text.trim() === '') {
+    const stored = read(storageKey(key));
+    const text = change.text ?? stored?.text ?? '';
+    const quote = change.quote ?? stored?.quote ?? '';
+    if (text.trim() === '' && quote === '') {
       localStorage.removeItem(storageKey(key));
       return;
     }
-    const fresh = localStorage.getItem(storageKey(key)) === null;
-    localStorage.setItem(storageKey(key), JSON.stringify({ text, at: Date.now() } satisfies Stored));
+    localStorage.setItem(storageKey(key), JSON.stringify({ text, ...(quote ? { quote } : {}), at: Date.now() } satisfies Stored));
     // Only a new draft can push the count over the limit.
-    if (fresh) {
+    if (!stored) {
       prune();
     }
   } catch {
     // Storage blocked or full: the draft just lives as long as the page.
   }
+}
+
+/**
+ * Keeps or, when empty, forgets the text of a chat's draft; its quote stays.
+ *
+ * @param key - The conversation id, or {@link NEW_CHAT_DRAFT}.
+ * @param text - What the message box holds.
+ */
+export function saveDraft(key: string, text: string): void {
+  write(key, { text });
+}
+
+/**
+ * Keeps or, with an empty string, drops the passage a chat's draft replies
+ * to; its text stays.
+ *
+ * @param key - The conversation id, or {@link NEW_CHAT_DRAFT}.
+ * @param quote - The quote.
+ */
+export function saveDraftQuote(key: string, quote: string): void {
+  write(key, { quote });
 }
 
 /** Removes every draft of this browser, e.g. when signing out. */
@@ -144,4 +181,28 @@ export function useDraft(key: string): [string, (text: string) => void] {
     [key],
   );
   return [current.text, setText];
+}
+
+/**
+ * The passage a chat's next message replies to, kept with its draft, so
+ * it stays when the page switches chats or reloads.
+ *
+ * @param key - The conversation id.
+ * @returns The quote (empty without one) and a setter that also stores it.
+ */
+export function useDraftQuote(key: string): [string, (quote: string) => void] {
+  const [state, setState] = useState(() => ({ key, quote: loadDraftQuote(key) }));
+  let current = state;
+  if (state.key !== key) {
+    current = { key, quote: loadDraftQuote(key) };
+    setState(current);
+  }
+  const setQuote = useCallback(
+    (quote: string) => {
+      saveDraftQuote(key, quote);
+      setState({ key, quote });
+    },
+    [key],
+  );
+  return [current.quote, setQuote];
 }

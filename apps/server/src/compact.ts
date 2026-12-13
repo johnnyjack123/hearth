@@ -16,6 +16,7 @@ import { type Compaction, type CompactSettings, WEB_FETCH_TOOL, WEB_SEARCH_TOOL 
 import { generateText, type LanguageModel, type LanguageModelUsage } from 'ai';
 import type { EffortOptions } from './effort.ts';
 import { type BilledCost, billedCost } from './pricing.ts';
+import { messageQuote } from './quote.ts';
 import type { ChatMessage } from './services/conversations.ts';
 
 type Part = ChatMessage['parts'][number];
@@ -189,8 +190,7 @@ function partText(part: Part): string | null {
  */
 export function transcript(messages: ChatMessage[]): string {
   const lines = messages.flatMap((message) => {
-    const text = message.parts
-      .map(partText)
+    const text = [messageQuote(message), ...message.parts.map(partText)]
       .filter((line): line is string => line !== null && line.trim() !== '')
       .join('\n');
     return text ? [`${message.role === 'user' ? 'User' : 'Assistant'}: ${text}`] : [];

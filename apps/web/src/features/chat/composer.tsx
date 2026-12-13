@@ -27,6 +27,7 @@ import {
 import { useT } from '@/lib/preferences.tsx';
 import { cn } from '@/lib/utils.ts';
 import { AttachmentList, useAttachments } from './attachments.tsx';
+import { ReplyQuote } from './reply-quote.tsx';
 
 /**
  * Props of {@link Composer}.
@@ -52,6 +53,11 @@ export interface ComposerProps {
   autoFocus?: boolean;
   /** Focuses the input with the caret at the end whenever it changes, e.g. after a quote went in. */
   focusKey?: number;
+  /**
+   * The passage the message will reply to, shown above the input; the
+   * caller sends it along. Escape in the input drops it, as the × does.
+   */
+  quote?: { text: string; onRemove: () => void } | null;
   /** Placeholder instead of the default one, e.g. for a linked agent. */
   placeholder?: string;
   /**
@@ -90,6 +96,7 @@ export function Composer({
   status,
   autoFocus,
   focusKey,
+  quote,
   placeholder,
   files,
 }: ComposerProps) {
@@ -169,6 +176,11 @@ export function Composer({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === 'Escape' && quote && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      quote.onRemove();
+      return;
+    }
     // On a touch screen the keyboard's Enter starts a new line, as in a
     // messenger; the send button sends.
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !touchScreen()) {
@@ -216,6 +228,7 @@ export function Composer({
         dragging && 'ring-(length:--focus-ring-width) ring-ring',
       )}
     >
+      {quote ? <ReplyQuote text={quote.text} onRemove={quote.onRemove} className="mx-3 mt-3 bg-muted text-muted-foreground" /> : null}
       {files ? <AttachmentList items={attachments.items} onRemove={attachments.remove} /> : null}
       <textarea
         ref={textareaRef}

@@ -153,6 +153,16 @@ function hostStep(payload) {
   return { text: `Erledigt: ${textOf(done.at(-1).content).trim().split('\n')[0]}` };
 }
 
+/**
+ * Answers a message that replies to a passage with the passage's first
+ * line, so the test sees the quote reached the model, formulas included.
+ */
+function quoteStep(payload) {
+  const last = payload.messages?.at(-1);
+  const quoted = last?.role === 'user' ? /\[Hearth: The user is replying to this passage[^\]]*\]\n> (.+)/.exec(textOf(last.content))?.[1] : undefined;
+  return quoted ? { text: `Zur zitierten Stelle: ${quoted}` } : null;
+}
+
 /** Uses the calculator and answers with formulas and a code block, when asked to calculate. */
 function calculatorStep(payload) {
   if (!payload.tools?.some((tool) => tool.function?.name === 'calculate')) {
@@ -383,6 +393,7 @@ http
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
         const step =
           effortStep(payload) ??
+          quoteStep(payload) ??
           diagramStep(payload) ??
           hostStep(payload) ??
           calculatorStep(payload) ??

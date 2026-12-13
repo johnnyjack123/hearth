@@ -75,6 +75,7 @@ import { inspection } from '../inspect.ts';
 import { agentCompaction, type AgentPricer, type CompactionEvent, compactionCall, streamAgent, transcript, withCall } from './agent.ts';
 import { assignTitle, type ChatHosts, chatNote, localDate, parseUserMessage, streamChat } from './chat.ts';
 import { assertEndpointAllowed } from './providers.ts';
+import { messageQuote } from '../quote.ts';
 
 /** A takeover waits this long for the device (VM start, sync, checks). */
 const TAKEOVER_TIMEOUT_MS = 5 * 60_000;
@@ -609,6 +610,7 @@ export function conversationRoutes(deps: AppDeps) {
         const memoryUpdate = memory ? memoryNote(lastMemoryHash, memory) : null;
         const verbosity = body.verbosity ?? DEFAULT_VERBOSITY;
         const tone = body.tone ?? DEFAULT_TONE;
+        const quote = body.quote?.trim() ?? '';
         // Linked chats talk to an agent with its own prompt and get no other notes.
         const note = agentLink
           ? null
@@ -624,6 +626,7 @@ export function conversationRoutes(deps: AppDeps) {
             ...(body.effort ? { effort: body.effort } : {}),
             ...(verbosity !== DEFAULT_VERBOSITY ? { verbosity } : {}),
             ...(tone !== DEFAULT_TONE ? { tone } : {}),
+            ...(quote ? { quote } : {}),
             ...(note ? { note } : {}),
             ...(memory ? { memoryHash: memory.hash } : {}),
             ...(condensed ? { condensed } : {}),
@@ -675,7 +678,14 @@ export function conversationRoutes(deps: AppDeps) {
             // The agent learns about research mode and changed memories with
             // the message; the server lets its searches through only while
             // this reply runs.
-            text: [research ? AGENT_RESEARCH_NOTE : null, agentVerbosityNote(previous, verbosity), agentToneNote(previous, tone), memoryUpdate, text]
+            text: [
+              research ? AGENT_RESEARCH_NOTE : null,
+              agentVerbosityNote(previous, verbosity),
+              agentToneNote(previous, tone),
+              memoryUpdate,
+              messageQuote(stored),
+              text,
+            ]
               .filter(Boolean)
               .join('\n\n'),
             // pi's levels are the chat's. pi keeps a level for the whole
