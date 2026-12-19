@@ -11,10 +11,11 @@ import { EmptyState, Skeleton } from '@/components/ui/display.tsx';
 import { ApiError, type ChatMessage, errorMessage } from '@/lib/api.ts';
 import { useDraft, useDraftQuote } from '@/lib/drafts.ts';
 import { useOffline } from '@/lib/offline.ts';
+import { usePageVisible } from '@/lib/page-visible.ts';
 import { fade } from '@/lib/motion.ts';
 import { usePreferences, useT } from '@/lib/preferences.tsx';
 import { api } from '@/lib/api.ts';
-import { useConversation, usePublicSettings } from '@/lib/queries.ts';
+import { useConversation, useConversations, usePublicSettings } from '@/lib/queries.ts';
 import { ChecklistPanel, currentChecklist, hiddenChecklists, hideChecklist } from './agent-checklist.tsx';
 import { compactChat, getChat, resumeReply, stopReply, upsertMessage, useReconnecting } from './chat-store.ts';
 import { Composer, ComposerHint } from './composer.tsx';
@@ -24,6 +25,7 @@ import { ContextMeter } from './context-meter.tsx';
 import { latestWorkspace, useChatEnvironment, useLinkOnline } from './environment.tsx';
 import { MessageList } from './messages.tsx';
 import { QuoteSelection } from './quote-selection.tsx';
+import { markReplySeen } from './reply-seen.ts';
 import { HeaderPortal, useHeaderSlot } from '@/features/shell/header-slot.tsx';
 import { ModelPicker } from './model-picker.tsx';
 import { linkPlaceholder } from './host-parts.tsx';
@@ -129,6 +131,16 @@ function ChatView({ conversation }: { conversation: ConversationDetail<ChatMessa
   }, [conversation.id]);
 
   const busy = status === 'submitted' || status === 'streaming';
+  // A reply that finished while the user looked elsewhere is marked in the
+  // chat list until it is on screen here.
+  const visible = usePageVisible();
+  const unseen = useConversations().data?.find((item) => item.id === conversation.id)?.unseen === true;
+  const lastReply = busy ? undefined : messages.findLast((message) => message.role === 'assistant')?.id;
+  useEffect(() => {
+    if (visible && unseen && lastReply) {
+      markReplySeen(conversation.id, lastReply);
+    }
+  }, [visible, unseen, lastReply, conversation.id]);
   const { link } = conversation;
   const online = useLinkOnline(link);
   const environment = useChatEnvironment(conversation, online, latestWorkspace(messages));

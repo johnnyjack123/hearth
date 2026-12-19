@@ -1181,6 +1181,39 @@ try {
     await waitForText('Aus: Das Passwort allein reicht.');
   });
 
+  await step('the chat list marks a reply that runs, and one that finished unseen', async () => {
+    await page.goto(BASE, { waitUntil: 'networkidle0' });
+    await page.type('textarea', 'Lass dir Zeit, bitte.');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => location.pathname.startsWith('/c/'), { timeout: 10_000 });
+    const id = page.url().split('/').at(-1);
+    const item = `aside a[href="/c/${id}"]`;
+    await waitForText('Fertig nach einer Weile.', 10_000);
+    // Elsewhere, the chat list shows the reply still being written.
+    await page.click(`aside a[href="/"]`);
+    await page.waitForSelector(`${item} [data-chat-activity=replying]`, { timeout: 5_000 });
+    await shot('54-chat-replying');
+    // Then the reply is done, and new until the chat is opened.
+    await page.waitForSelector(`${item} [data-chat-activity=unseen]`, { timeout: 15_000 });
+    await shot('54b-chat-unseen');
+    // On a phone, the menu button tells of it.
+    await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1 });
+    await page.waitForSelector('[data-menu-news]', { visible: true, timeout: 5_000 });
+    await shot('54c-menu-news-phone');
+    await page.setViewport({ width: 1280, height: 820, deviceScaleFactor: 1 });
+    await page.click(item);
+    await page.waitForSelector(`${item} [data-chat-activity]`, { hidden: true, timeout: 5_000 });
+    // The server knows too, for the other devices.
+    await page.waitForFunction(
+      async (chat) => (await (await fetch('/api/conversations')).json()).find((entry) => entry.id === chat)?.unseen === false,
+      { timeout: 5_000, polling: 250 },
+      id,
+    );
+    if (await page.$('[data-menu-news]')) {
+      throw new Error('the menu still tells of a new reply');
+    }
+  });
+
   await step('the chat model shows its plan as a progress list', async () => {
     await page.goto(BASE, { waitUntil: 'networkidle0' });
     await page.type('textarea', 'Plane: Suchen; Lesen; Antworten');

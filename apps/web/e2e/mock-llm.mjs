@@ -153,6 +153,15 @@ function hostStep(payload) {
   return { text: `Erledigt: ${textOf(done.at(-1).content).trim().split('\n')[0]}` };
 }
 
+/** Takes its time for "Lass dir Zeit", so a test can look elsewhere meanwhile. */
+function slowStep(payload) {
+  const last = payload.messages?.at(-1);
+  if (last?.role !== 'user' || !textOf(last.content).includes('Lass dir Zeit')) {
+    return null;
+  }
+  return { text: `Fertig nach einer Weile.${' Noch ein Wort.'.repeat(30)}`, delayMs: 150 };
+}
+
 /**
  * Answers a message that replies to a passage with the passage's first
  * line, so the test sees the quote reached the model, formulas included.
@@ -393,6 +402,7 @@ http
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
         const step =
           effortStep(payload) ??
+          slowStep(payload) ??
           quoteStep(payload) ??
           diagramStep(payload) ??
           hostStep(payload) ??
@@ -417,7 +427,7 @@ http
         res.write(chunk({ role: 'assistant', content: '' }));
         for (const word of (step?.text ?? REPLY).split(/(?<= )/)) {
           res.write(chunk({ content: word }));
-          await new Promise((resolve) => setTimeout(resolve, 15));
+          await new Promise((resolve) => setTimeout(resolve, step?.delayMs ?? 15));
         }
         const promptTokens = step?.promptTokens ?? 12;
         res.write(chunk({}, 'stop', { prompt_tokens: promptTokens, completion_tokens: 30, total_tokens: promptTokens + 30 }));

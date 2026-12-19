@@ -9,9 +9,12 @@ import { Button } from '@/components/ui/button.tsx';
 import { ConfirmDialog, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog.tsx';
 import { EmptyState, Skeleton } from '@/components/ui/display.tsx';
 import { Input } from '@/components/ui/input.tsx';
+import { Spinner } from '@/components/ui/spinner.tsx';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/menu.tsx';
 import type { MessageKey } from '@/i18n/index.ts';
 import { api, errorMessage } from '@/lib/api.ts';
+import { useOffline } from '@/lib/offline.ts';
+import { usePageVisible } from '@/lib/page-visible.ts';
 import { springs } from '@/lib/motion.ts';
 import { usePreferences, useT } from '@/lib/preferences.tsx';
 import { queryKeys, useConversations } from '@/lib/queries.ts';
@@ -93,6 +96,59 @@ function groupByDate(conversations: ConversationSummary[]): { key: MessageKey; i
  * @param props - Search text from the sidebar.
  * @returns The list, a skeleton while loading, or an empty state.
  */
+/** What the chat list shows of a chat's reply. */
+export interface ChatActivity {
+  /** A reply is being written. */
+  replying: boolean;
+  /** A reply finished that the user has not seen. */
+  unseen: boolean;
+}
+
+/**
+ * How the chat list marks chats: a reply that runs (unless the page shows
+ * only what it kept offline), and one that is new, except in the chat on
+ * screen, which the page reports as seen.
+ *
+ * @returns A function that tells it for a chat.
+ */
+export function useChatActivity(): (conversation: ConversationSummary) => ChatActivity {
+  const params = useParams({ strict: false }) as { conversationId?: string };
+  const visible = usePageVisible();
+  const offline = useOffline();
+  return (conversation) => ({
+    replying: conversation.replying && !offline,
+    unseen: conversation.unseen && !(visible && params.conversationId === conversation.id),
+  });
+}
+
+/**
+ * The mark of a chat in the chat list: a spinner while its reply is being
+ * written, a dot when it finished and the user has not looked yet.
+ *
+ * @param props - What the reply does; nothing shows when neither.
+ * @returns The mark, or null.
+ */
+export function ActivityMark({ replying, unseen, className }: ChatActivity & { className?: string }) {
+  const t = useT();
+  if (replying) {
+    return (
+      <span data-chat-activity="replying" className={cn('flex shrink-0 items-center text-muted-foreground', className)}>
+        <Spinner className="size-3.5" />
+        <span className="sr-only">{t('nav.replying')}</span>
+      </span>
+    );
+  }
+  if (!unseen) {
+    return null;
+  }
+  return (
+    <span data-chat-activity="unseen" className={cn('flex size-3.5 shrink-0 items-center justify-center', className)}>
+      <span aria-hidden="true" className="size-2 rounded-full bg-primary" />
+      <span className="sr-only">{t('nav.unseen')}</span>
+    </span>
+  );
+}
+
 export function ConversationList({ query }: { query: string }) {
   const { t, locale } = usePreferences();
   const { data, isPending } = useConversations();
@@ -277,6 +333,11 @@ function TagFolder({
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const Icon = open ? FolderOpen : Folder;
+  // A closed folder tells what its chats do.
+  const activityOf = useChatActivity();
+  const activity = items.map(activityOf);
+  const replying = !open && activity.some((item) => item.replying);
+  const unseen = !open && activity.some((item) => item.unseen);
 
   async function remove() {
     try {
@@ -300,7 +361,10 @@ function TagFolder({
           <ChevronRight className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform duration-(--duration-fast)', open && 'rotate-90')} aria-hidden="true" />
           <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           <span className="truncate">{name}</span>
-          <span className="ms-auto shrink-0 text-xs text-muted-foreground">{items.length}</span>
+          <span className="ms-auto flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+            <ActivityMark replying={replying} unseen={unseen} />
+            {items.length}
+          </span>
         </button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -551,6 +615,7 @@ function ConversationItem({
   const [tagging, setTagging] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const title = conversation.title ?? t('nav.untitled');
+  const activity = useChatActivity()(conversation);
 
   async function remove() {
     try {
@@ -580,7 +645,10 @@ function ConversationItem({
           excerpt ? 'flex-col gap-0.5' : 'items-center',
         )}
       >
-        <span className="truncate">{title}</span>
+        <span className="flex w-full min-w-0 items-center gap-2">
+          <span className="truncate">{title}</span>
+          <ActivityMark {...activity} className="ms-auto" />
+        </span>
         {excerpt ? <Excerpt text={excerpt.snippet} marks={excerpt.marks} /> : null}
       </Link>
       <DropdownMenu>

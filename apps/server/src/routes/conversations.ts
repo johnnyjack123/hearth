@@ -12,11 +12,13 @@ import {
   compactRequestSchema,
   type ConversationDetail,
   type ConversationSearchResult,
+  type ConversationSummary,
   type EffortLevel,
   createConversationSchema,
   DEFAULT_TONE,
   DEFAULT_VERBOSITY,
   linkConversationSchema,
+  markSeenSchema,
   type TakeoverReport,
   updateConversationSchema,
   updateConversationTagsSchema,
@@ -41,6 +43,7 @@ import {
   findConversation,
   listConversations,
   loadMessages,
+  markSeen,
   searchConversations,
   removeLink,
   saveMessage,
@@ -319,6 +322,12 @@ export function conversationRoutes(deps: AppDeps) {
     return helpers && assess ? { assessor: assess, helpers } : null;
   }
 
+  /** Marks the chats whose reply is being written right now. */
+  function withReplying(conversations: ConversationSummary[]): ConversationSummary[] {
+    const replying = new Set(streams.running());
+    return conversations.map((conversation) => (replying.has(conversation.id) ? { ...conversation, replying: true } : conversation));
+  }
+
   /** Rejects a project the device does not offer (as far as it reported). */
   async function assertOffered(deviceId: string, project: string, harness: string): Promise<void> {
     // The live list counts too: the stored one follows a moment later.
@@ -337,11 +346,15 @@ export function conversationRoutes(deps: AppDeps) {
   }
 
   return new Hono<AppEnv>()
-    .get('/', async (c) => c.json(await listConversations(db, c.get('user').id)))
+    .get('/', async (c) => c.json(withReplying(await listConversations(db, c.get('user').id))))
     // Before '/:id', which would take "search" for an id.
     .get('/search', async (c) => {
       const query = (c.req.query('q') ?? '').slice(0, 200);
-      const result: ConversationSearchResult = { hits: await searchConversations(db, c.get('user').id, query) };
+      const hits = await searchConversations(db, c.get('user').id, query);
+      const replying = new Set(streams.running());
+      const result: ConversationSearchResult = {
+        hits: hits.map((hit) => ({ ...hit, conversation: { ...hit.conversation, replying: replying.has(hit.conversation.id) } })),
+      };
       return c.json(result);
     })
     .post('/', async (c) => {
@@ -972,6 +985,18 @@ export function conversationRoutes(deps: AppDeps) {
         throw notFound('Tool call');
       }
       return c.json(found);
+    })
+    .post('/:id/seen', async (c) => {
+      const user = c.get('user');
+      const conversation = await findConversation(db, user.id, c.req.param('id'));
+      if (!conversation) {
+        throw notFound('Conversation');
+      }
+      const { reply } = markSeenSchema.parse(await c.req.json());
+      await markSeen(db, conversation.id, reply);
+      // The user's other pages drop the mark too.
+      events.list(user.id, clientSource(c));
+      return c.body(null, 204);
     })
     .post('/:id/stop', async (c) => {
       const conversation = await findConversation(db, c.get('user').id, c.req.param('id'));

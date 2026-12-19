@@ -21,6 +21,7 @@ import { updateServerSettings } from '../src/services/settings.ts';
 import { OpenRouterRouting } from '../src/openrouter.ts';
 import { HostProber } from '../src/openrouter-access.ts';
 import { LiveEvents } from '../src/events.ts';
+import type { ActiveStreams } from '../src/streams.ts';
 import type { DeviceHub } from '../src/tunnel/hub.ts';
 import type { WebFetchConfig } from '../src/webfetch/tool.ts';
 import type { SearchEndpoints } from '../src/websearch/providers.ts';
@@ -169,6 +170,7 @@ export async function createTestServer(
     openRouter?: OpenRouterRouting;
     hostProber?: HostProber;
     events?: LiveEvents;
+    streams?: ActiveStreams;
     webDist?: string;
   } = {},
 ): Promise<TestServer> {
@@ -228,6 +230,7 @@ export async function createTestServer(
     // Nor probes OpenRouter for the account's hosts.
     hostProber: options.hostProber ?? new HostProber(async () => 'unknown'),
     events,
+    ...(options.streams ? { streams: options.streams } : {}),
   });
 
   const request: TestServer['request'] = (method, url, options = {}) => {

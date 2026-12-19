@@ -403,6 +403,18 @@ const migrations: Record<string, Migration> = {
       await db.schema.alterTable('message').dropColumn('searchText').execute();
     },
   },
+  // The chat list marks a reply that finished while the user looked elsewhere.
+  // Older chats have neither, so none of them shows up as new.
+  '0022_reply_seen': {
+    async up(db: Kysely<unknown>) {
+      await db.schema.alterTable('conversation').addColumn('lastReply', 'text').execute();
+      await db.schema.alterTable('conversation').addColumn('seenReply', 'text').execute();
+    },
+    async down(db: Kysely<unknown>) {
+      await db.schema.alterTable('conversation').dropColumn('seenReply').execute();
+      await db.schema.alterTable('conversation').dropColumn('lastReply').execute();
+    },
+  },
 };
 
 // Migrations are bundled into the server build, so they are provided in code

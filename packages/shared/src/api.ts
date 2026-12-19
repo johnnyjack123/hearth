@@ -698,6 +698,10 @@ export interface ConversationSummary {
   updatedAt: number;
   /** The user's tags; each one is a folder at the top of the chat list. */
   tags: string[];
+  /** A reply is being written right now (in the chat list and search only). */
+  replying: boolean;
+  /** The last reply finished after the user last looked at the chat. */
+  unseen: boolean;
 }
 
 /**
@@ -801,6 +805,17 @@ export type CreateConversationInput = z.infer<typeof createConversationSchema>;
 export const updateConversationSchema = z
   .object({
     title: z.string().trim().min(1).max(200),
+  })
+  .strict();
+
+/**
+ * Validates the body of `POST /api/conversations/:id/seen`: the reply the
+ * page showed, by the id the stream gave it. The page may tell it before
+ * the server has stored the reply.
+ */
+export const markSeenSchema = z
+  .object({
+    reply: z.string().regex(/^[\w-]{1,64}$/),
   })
   .strict();
 

@@ -244,6 +244,7 @@ export const api = {
     hostRevoke: (id: string, grant: string) =>
       request<void>('DELETE', `/conversations/${encodeURIComponent(id)}/host-grants/${encodeURIComponent(grant)}`),
     stop: (id: string) => request<void>('POST', `/conversations/${encodeURIComponent(id)}/stop`),
+    seen: (id: string, reply: string) => request<void>('POST', `/conversations/${encodeURIComponent(id)}/seen`, { reply }),
     assess: (id: string, messageId: string, toolCallId: string) =>
       request<ChatMessage>('POST', `/conversations/${encodeURIComponent(id)}/assessments`, { messageId, toolCallId }),
     inspection: (id: string, messageId: string, toolCallId: string) =>

@@ -3,7 +3,7 @@ import { createUIMessageStream, createUIMessageStreamResponse, type InferUIMessa
 import type { Kysely } from 'kysely';
 import { v7 as uuidv7 } from 'uuid';
 import type { DB } from '../db/schema.ts';
-import { type ChatMessage, saveMessage, updateConversation } from '../services/conversations.ts';
+import { type ChatMessage, noteReply, saveMessage } from '../services/conversations.ts';
 import type { AgentRun } from '../tunnel/hub.ts';
 import { agentWarning, type Assessor } from '../assess.ts';
 import type { Helpers } from '../helpers/openrouter.ts';
@@ -479,7 +479,7 @@ export function streamAgent(options: StreamAgentOptions): Response {
           ...responseMessage,
           metadata: { ...metadata, ...responseMessage.metadata },
         });
-        await updateConversation(db, conversationId, {});
+        await noteReply(db, conversationId, responseMessage.id);
       } finally {
         // Stored, its cost counts in `costDay`; or lost, and then not at all.
         // Also for a reply without parts, which would hold its share of the
