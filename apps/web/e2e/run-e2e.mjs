@@ -82,11 +82,17 @@ try {
   await waitFor('server', serverLog, /listening/);
   await waitFor('vite', viteLog, /Local/);
 
-  const test = spawnSync(process.execPath, [path.join(here, 'chat.e2e.mjs')], {
-    stdio: 'inherit',
-    env: { ...process.env, E2E_BASE: 'http://127.0.0.1:5174', E2E_OUT: outDir },
+  // Not spawnSync: it would stop this process from reading the servers'
+  // output, and on Windows a Node process whose pipe is full stops on its
+  // next log line. The server logs every request and froze once its pipe
+  // was full, late in the run (seen 19.12.).
+  exitCode = await new Promise((resolve) => {
+    const test = spawn(process.execPath, [path.join(here, 'chat.e2e.mjs')], {
+      stdio: 'inherit',
+      env: { ...process.env, E2E_BASE: 'http://127.0.0.1:5174', E2E_OUT: outDir },
+    });
+    test.on('exit', (code) => resolve(code ?? 1));
   });
-  exitCode = test.status ?? 1;
   if (exitCode !== 0) {
     console.log('\n--- server log (tail)\n' + serverLog().split('\n').slice(-30).join('\n'));
   }

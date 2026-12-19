@@ -1,6 +1,6 @@
 # Progress
 
-_Last updated: 2026-12-13 · Zitieren wie in einem Messenger (Karte über dem Eingabefeld, beim Modell als markiertes Zitat), Formeln kopieren als TeX, KaTeX-Darstellung repariert (CSS aus 0.19 auf HTML aus 0.16: Vektorpfeile unter dem Buchstaben, `\boxed` als Strich). Davor: Liste des Nutzers vom 7.12. abgearbeitet (PWA nach App-Wechsel, Modellwahl in der Kopfzeile auf dem Handy, Enter = neue Zeile, Kontext nach dem Zusammenfassen, Überschriften, Jev fragt nichts doppelt, Zitieren, tägliche Vorschläge, Merge im Terminal erreicht den Chat mit Tunnel-Protokoll 13). Alles in `main`, noch kein Release. Davor: Release v0.4.2 mit den Behebungen der Sicherheitsprüfung vom 1.12. (Berichte bis zum Update des Servers in `.security/`)._
+_Last updated: 2026-12-19 · Seitenleiste zeigt laufende und ungesehene Antworten (Spinner, Punkt, Punkt am Menüknopf auf dem Handy); Skills (Einstellungen → Skills, Anleitungen für Arten von Aufgaben, Chat-Modelle laden sie mit `use_skill`, Agents bekommen sie ganz), jedes Konto startet mit dem Skill für Obsidian- und Markdown-Notizen. Davor (13.12.): Zitieren wie in einem Messenger (Karte über dem Eingabefeld, beim Modell als markiertes Zitat), Formeln kopieren als TeX, KaTeX-Darstellung repariert (CSS aus 0.19 auf HTML aus 0.16: Vektorpfeile unter dem Buchstaben, `\boxed` als Strich). Davor: Liste des Nutzers vom 7.12. abgearbeitet (PWA nach App-Wechsel, Modellwahl in der Kopfzeile auf dem Handy, Enter = neue Zeile, Kontext nach dem Zusammenfassen, Überschriften, Jev fragt nichts doppelt, Zitieren, tägliche Vorschläge, Merge im Terminal erreicht den Chat mit Tunnel-Protokoll 13). Alles in `main`, noch kein Release. Davor: Release v0.4.2 mit den Behebungen der Sicherheitsprüfung vom 1.12. (Berichte bis zum Update des Servers in `.security/`)._
 
 ## Where we are
 
@@ -19,6 +19,7 @@ Schnelltest für eine neue Sitzung: `pnpm -r typecheck`, `pnpm --filter @hearth/
 
 ## Next step
 
+0b. **Neu (19.12.): Rückmeldung des Nutzers zu Seitenleiste und Skills.** Nur Server und Web, kommt mit dem nächsten Server-Image. Der Obsidian-Skill entsteht im Konto beim ersten Chat oder beim ersten Öffnen der Skills, in der Sprache des Browsers; danach gehört er dem Nutzer (spätere Änderungen an der Vorlage erreichen ihn nicht). Agents (pi) bekommen die Skills ganz im Hinweis vor der Nachricht, eine pi-Erweiterung zum Nachladen gibt es nicht (bräuchte ein Client-Release).
 0a. **Neu (13.12.): Rückmeldung des Nutzers zu Zitieren und Formeln.** Kommt mit dem nächsten Server-Image (nur Web und Server, kein Client).
 0. **Neu (7.12.): Rückmeldung des Nutzers zur Liste vom 7.12.** Alles ist in `main`, der Server bekommt es mit dem nächsten Image (`docker compose pull`, `docker compose up -d --no-deps server`). Zwei Teile laufen auf dem Rechner und brauchen ein neues hearth-Release: der Jev-Speicher für den Diff (`jev_cache.rs`) und die Meldung nach einem Merge im Terminal (`workspaces.rs`, Protokoll 13). Release nur auf Wunsch des Nutzers; 0.4.3 ohne eigene Prüfung, 0.5.0 erst nach einer Diff-Prüfung (CLAUDE.md „Sicherheitsprüfungen“). Der neue Schritt „Merge im Terminal erreicht den Chat“ in `scripts/smoke-connect.sh` ist noch nie gelaufen (braucht die VM und ein aktuelles Gateway-Image; vorher den Stand des Nutzers sichern, Stolpersteine „TLS im Gateway“).
 1. **Rückmeldung des Nutzers von echten Geräten:** Der Live-Abgleich zwischen Handy und Laptop geht (18.11.). Die Foto-Auswahl war ausgegraut, weil im Chat DeepSeek V4 Pro gewählt war; laut models.dev liest es nur Text. Seit `fix/photo-hint` steht der Grund im Menü (gemergt 18.11.). Offen ist noch die Tastatur auf dem iPhone.
@@ -86,6 +87,11 @@ Nichts Halbes. Alles ist committet, nach `main` gemergt und gepusht. Auf dem Lin
 - **Rechner des Entwicklers:** Bei knappem Speicher scheitert der Browser-E2E mit `ERR_INSUFFICIENT_RESOURCES`; dann einfach noch einmal laufen lassen. Windows Defender hält `hearth.exe` manchmal für einen Trojaner (Fehlalarm des maschinellen Lernens). Windows Sandbox nie ungefragt starten.
 
 ## Verification state
+
+Stand 19.12. (Branches `feat/chat-activity` und `feat/skills`, danach `main`):
+- `pnpm -r typecheck`, Server-Tests (382, neu: `reply-seen.test.ts`, `skills.test.ts` auf SQLite, Skills für pi in `agent.test.ts`), Node-Tests der Web-App (18) und Browser-E2E (31 Schritte, neu: laufende und ungesehene Antworten in der Seitenleiste samt Punkt am Menü auf dem Handy, Skills anlegen, schalten und im Chat laden) grün.
+- Das E2E fror bisher manchmal in den letzten Schritten ein: `run-e2e.mjs` las die Ausgabe des Servers nicht, solange der Test lief (`spawnSync`), und der Server blieb an der vollen Pipe hängen. Behoben (Stolpersteine „Testen ohne den Browser des Nutzers“).
+- Nicht geprüft: echte Modelle mit `use_skill`, pi mit Skills im Hinweis (nur das simulierte Gerät), Postgres für die neuen Spalten und die Tabelle `skill`.
 
 Stand 13.12. (Branch `feat/reply-quote`, danach `main`):
 - `pnpm -r typecheck`, Server-Tests (372), Node-Tests der Web-App (18, neu: gleiche KaTeX-Version für CSS und HTML, Zitat im Entwurf, Formeln im Zitat) und Browser-E2E (29 Schritte, neu: Zitat als Karte auf Desktop und Handy, Formeln kopieren als TeX, Antwort auf eine Stelle mit Formeln bis zum Modell) grün.

@@ -1,5 +1,5 @@
 import { useNavigate, useSearch } from '@tanstack/react-router';
-import { BookMarked, KeyRound, Laptop, MessageSquare, Palette, UserRound } from 'lucide-react';
+import { BookMarked, KeyRound, Laptop, MessageSquare, Palette, Sparkles, UserRound } from 'lucide-react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs.tsx';
 import { useT } from '@/lib/preferences.tsx';
 import { OwnAppsSection } from '../devices/own-apps.tsx';
@@ -11,11 +11,12 @@ import { DevicesPanel } from './devices-panel.tsx';
 import { HostCheckSection } from './host-check.tsx';
 import { MemoryPanel } from './memory-panel.tsx';
 import { ProvidersPanel } from './providers-panel.tsx';
+import { SkillsPanel } from './skills-panel.tsx';
 
 /**
  * Tabs of the settings page, also used as the `?tab=` search parameter.
  */
-export const SETTINGS_TABS = ['providers', 'chat', 'devices', 'memory', 'appearance', 'account'] as const;
+export const SETTINGS_TABS = ['providers', 'chat', 'devices', 'memory', 'skills', 'appearance', 'account'] as const;
 
 /**
  * One of {@link SETTINGS_TABS}.
@@ -24,7 +25,7 @@ export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 /**
  * Settings page (`/settings`) with tabs for API keys, chat features, paired
- * devices, the memory, appearance and account.
+ * devices, the memory, skills, appearance and account.
  *
  * @returns The settings page.
  */
@@ -53,6 +54,10 @@ export function SettingsPage() {
             <BookMarked />
             {t('settings.tabMemory')}
           </TabsTrigger>
+          <TabsTrigger value="skills">
+            <Sparkles />
+            {t('settings.tabSkills')}
+          </TabsTrigger>
           <TabsTrigger value="appearance">
             <Palette />
             {t('settings.tabAppearance')}
@@ -80,6 +85,9 @@ export function SettingsPage() {
         </TabsContent>
         <TabsContent value="memory">
           <MemoryPanel />
+        </TabsContent>
+        <TabsContent value="skills">
+          <SkillsPanel />
         </TabsContent>
         <TabsContent value="appearance">
           <AppearancePanel />

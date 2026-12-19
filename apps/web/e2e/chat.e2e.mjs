@@ -55,6 +55,16 @@ page.on('console', (message) => {
   }
 });
 page.on('pageerror', (error) => problems.push(`[pageerror] ${error.message}`));
+// The last requests, for a step that fails waiting on the network.
+const traffic = [];
+const note = (line) => {
+  traffic.push(`${new Date().toISOString().slice(11, 23)} ${line}`);
+  traffic.splice(0, traffic.length - 80);
+};
+page.on('request', (request) => note(`> ${request.method()} ${request.url()}`));
+page.on('requestfinished', (request) => note(`< ${request.response()?.status()} ${request.url()}`));
+page.on('requestfailed', (request) => note(`x ${request.failure()?.errorText} ${request.url()}`));
+page.on('framenavigated', (frame) => frame === page.mainFrame() && note(`navigated ${frame.url()}`));
 page.on('requestfailed', (request) => {
   if (!request.url().includes('/@vite') && !request.url().includes('hot-update') && !cutStream(request.failure()?.errorText ?? '')) {
     problems.push(`[requestfailed] ${request.method()} ${request.url()} ${request.failure()?.errorText}`);
@@ -73,6 +83,7 @@ const step = async (name, fn) => {
     console.log(`ok   ${name} (${Date.now() - started} ms)`);
   } catch (error) {
     console.log(`FAIL ${name}: ${error.message}`);
+    console.log(traffic.map((line) => `     ${line}`).join('\n'));
     await page.screenshot({ path: path.join(OUT, `fail-${name.replace(/\W+/g, '-')}.png`) });
     throw error;
   }
@@ -1214,6 +1225,41 @@ try {
     }
   });
 
+  await step('skills: the Obsidian one comes with the account, own ones are added, a chat loads one', async () => {
+    await page.goto(`${BASE}/settings?tab=skills`, { waitUntil: 'networkidle0' });
+    await page.waitForSelector('[data-skill="Obsidian- und Markdown-Notizen"]', { timeout: 5_000 });
+    await shot('55-skills');
+    // An own skill, switched off again from the list.
+    await page.click('::-p-text(Skill anlegen)');
+    await page.waitForSelector('[role=dialog] input[name=skill-name]');
+    await page.type('[role=dialog] input[name=skill-name]', 'Commit-Texte');
+    await page.type('[role=dialog] input[name=skill-when]', 'Wenn der Nutzer eine Commit-Nachricht will.');
+    await page.type('[role=dialog] textarea[name=skill-instructions]', 'Englisch, Imperativ, höchstens 72 Zeichen in der ersten Zeile.');
+    await shot('55b-skill-dialog');
+    await page.click('[role=dialog] button[type=submit]');
+    await page.waitForSelector('[role=dialog]', { hidden: true, timeout: 5_000 });
+    await page.waitForSelector('[data-skill="Commit-Texte"]', { timeout: 5_000 });
+    await page.click('[data-skill="Commit-Texte"] button[role=switch]');
+    await page.waitForFunction(
+      async () => (await (await fetch('/api/skills?lang=de')).json()).find((skill) => skill.name === 'Commit-Texte')?.enabled === false,
+      { timeout: 5_000, polling: 250 },
+    );
+    // A chat loads the Obsidian skill and answers as it says.
+    await page.goto(BASE, { waitUntil: 'networkidle0' });
+    await page.type('textarea', 'Mach mir eine Obsidian-Notiz zu Vektoren.');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => location.pathname.startsWith('/c/'), { timeout: 10_000 });
+    await waitForText('Skill geladen: Obsidian- und Markdown-Notizen', 15_000);
+    await waitForText('# Vektoren', 10_000);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await shot('55c-skill-in-chat');
+    // Clean up: later steps see only the skill every account has.
+    const own = await page.evaluate(async () => (await (await fetch('/api/skills?lang=de')).json()).find((skill) => skill.name === 'Commit-Texte')?.id);
+    await page.evaluate(async (id) => {
+      await fetch(`/api/skills/${id}`, { method: 'DELETE' });
+    }, own);
+  });
+
   await step('the chat model shows its plan as a progress list', async () => {
     await page.goto(BASE, { waitUntil: 'networkidle0' });
     await page.type('textarea', 'Plane: Suchen; Lesen; Antworten');
@@ -1502,7 +1548,8 @@ try {
         }, 300);
         return;
       }
-      if (message.type === 'session.prompt' && message.text === 'Denk gründlich nach') {
+      // The user's text comes last; notes (skills, memory) may stand before it.
+      if (message.type === 'session.prompt' && message.text.endsWith('Denk gründlich nach')) {
         // The chat's level reaches pi; pi summarizes on its own when full.
         const s = message.session;
         sendEvent(s, { type: 'compaction', state: 'running', trigger: 'auto' });
@@ -1522,7 +1569,7 @@ try {
         sendEvent(s, { type: 'done', aborted: false });
         return;
       }
-      if (message.type === 'session.prompt' && message.text === 'Neu mit Umgebung') {
+      if (message.type === 'session.prompt' && message.text.endsWith('Neu mit Umgebung')) {
         const s = message.session;
         sendEvent(s, { type: 'text.start', id: 'n1' });
         sendEvent(s, { type: 'text.delta', id: 'n1', delta: 'Neuer Chat läuft in demo.' });
@@ -1942,7 +1989,13 @@ try {
       await waitForText('Neuer Chat läuft in demo.');
       const prompts = received.filter((message) => message.type === 'session.prompt');
       const fresh = prompts.at(-1);
-      if (fresh?.text !== 'Neu mit Umgebung' || fresh.project !== 'demo' || fresh.session === prompts[0]?.session) {
+      // A new chat tells pi the skills whole: it has no tool to load them.
+      if (
+        !fresh?.text.endsWith('\n\nNeu mit Umgebung') ||
+        !fresh.text.includes('Skill "Obsidian- und Markdown-Notizen", for:') ||
+        fresh.project !== 'demo' ||
+        fresh.session === prompts[0]?.session
+      ) {
         throw new Error(`new chat sent ${JSON.stringify(fresh)}`);
       }
       if (fresh.thinking !== 'high') {

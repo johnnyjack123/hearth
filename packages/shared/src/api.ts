@@ -33,6 +33,8 @@ export type ApiErrorCode =
   | 'memory_rejected'
   | 'memory_protected'
   | 'memory_off'
+  | 'skill_name_taken'
+  | 'skill_limit'
   | 'cost_limit'
   | 'convert_failed'
   | 'no_text'
@@ -487,6 +489,11 @@ export interface MessageMetadata {
    * model gets them again only when it changes (empty string: none).
    */
   memoryHash?: string;
+  /**
+   * Fingerprint of the skills the message's note told the model about (empty
+   * when there were none); the next message sends them only when it changes.
+   */
+  skillsHash?: string;
   /**
    * Note of Hearth the model reads in front of a user message, such as
    * the date or a change of research mode; stored, so it never changes.
