@@ -4,7 +4,7 @@ import type { ConversationDetail, EffortLevel, Tone, Verbosity } from '@hearth/s
 import { Link, useParams } from '@tanstack/react-router';
 import { ArrowDown, MessageSquareOff } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button.tsx';
 import { EmptyState, Skeleton } from '@/components/ui/display.tsx';
@@ -132,12 +132,21 @@ function ChatView({ conversation }: { conversation: ConversationDetail<ChatMessa
 
   const busy = status === 'submitted' || status === 'streaming';
   // A reply that finished while the user looked elsewhere is marked in the
-  // chat list until it is on screen here.
+  // chat list until it is on screen here. One that streamed here counts as
+  // seen once it is done on screen: the list learns of it only after the
+  // server stored it, and the user may have moved on by then.
   const visible = usePageVisible();
   const unseen = useConversations().data?.find((item) => item.id === conversation.id)?.unseen === true;
   const lastReply = busy ? undefined : messages.findLast((message) => message.role === 'assistant')?.id;
+  const streamedHere = useRef(false);
   useEffect(() => {
-    if (visible && unseen && lastReply) {
+    if (busy) {
+      streamedHere.current = true;
+    }
+  }, [busy]);
+  useEffect(() => {
+    if (visible && lastReply && (unseen || streamedHere.current)) {
+      streamedHere.current = false;
       markReplySeen(conversation.id, lastReply);
     }
   }, [visible, unseen, lastReply, conversation.id]);
