@@ -55,6 +55,16 @@ page.on('console', (message) => {
   }
 });
 page.on('pageerror', (error) => problems.push(`[pageerror] ${error.message}`));
+// The last requests, for a step that fails waiting on the network.
+const traffic = [];
+const note = (line) => {
+  traffic.push(`${new Date().toISOString().slice(11, 23)} ${line}`);
+  traffic.splice(0, traffic.length - 80);
+};
+page.on('request', (request) => note(`> ${request.method()} ${request.url()}`));
+page.on('requestfinished', (request) => note(`< ${request.response()?.status()} ${request.url()}`));
+page.on('requestfailed', (request) => note(`x ${request.failure()?.errorText} ${request.url()}`));
+page.on('framenavigated', (frame) => frame === page.mainFrame() && note(`navigated ${frame.url()}`));
 page.on('requestfailed', (request) => {
   if (!request.url().includes('/@vite') && !request.url().includes('hot-update') && !cutStream(request.failure()?.errorText ?? '')) {
     problems.push(`[requestfailed] ${request.method()} ${request.url()} ${request.failure()?.errorText}`);
@@ -73,6 +83,7 @@ const step = async (name, fn) => {
     console.log(`ok   ${name} (${Date.now() - started} ms)`);
   } catch (error) {
     console.log(`FAIL ${name}: ${error.message}`);
+    console.log(traffic.map((line) => `     ${line}`).join('\n'));
     await page.screenshot({ path: path.join(OUT, `fail-${name.replace(/\W+/g, '-')}.png`) });
     throw error;
   }

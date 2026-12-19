@@ -88,6 +88,11 @@ Nichts Halbes. Alles ist committet, nach `main` gemergt und gepusht. Auf dem Lin
 
 ## Verification state
 
+Stand 19.12. (Branches `feat/chat-activity` und `feat/skills`, danach `main`):
+- `pnpm -r typecheck`, Server-Tests (382, neu: `reply-seen.test.ts`, `skills.test.ts` auf SQLite, Skills für pi in `agent.test.ts`), Node-Tests der Web-App (18) und Browser-E2E (31 Schritte, neu: laufende und ungesehene Antworten in der Seitenleiste samt Punkt am Menü auf dem Handy, Skills anlegen, schalten und im Chat laden) grün.
+- Das E2E fror bisher manchmal in den letzten Schritten ein: `run-e2e.mjs` las die Ausgabe des Servers nicht, solange der Test lief (`spawnSync`), und der Server blieb an der vollen Pipe hängen. Behoben (Stolpersteine „Testen ohne den Browser des Nutzers“).
+- Nicht geprüft: echte Modelle mit `use_skill`, pi mit Skills im Hinweis (nur das simulierte Gerät), Postgres für die neuen Spalten und die Tabelle `skill`.
+
 Stand 13.12. (Branch `feat/reply-quote`, danach `main`):
 - `pnpm -r typecheck`, Server-Tests (372), Node-Tests der Web-App (18, neu: gleiche KaTeX-Version für CSS und HTML, Zitat im Entwurf, Formeln im Zitat) und Browser-E2E (29 Schritte, neu: Zitat als Karte auf Desktop und Handy, Formeln kopieren als TeX, Antwort auf eine Stelle mit Formeln bis zum Modell) grün.
 - KaTeX vorher und nachher in Edge verglichen (`\vec`, Indizes, `\boxed`, `\overline`, `\sqrt[3]`, `\hline`).
