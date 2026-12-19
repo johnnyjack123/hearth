@@ -15,6 +15,7 @@ import {
   type PairingPoll,
   type PairingStart,
   type ProviderCredential,
+  type Skill,
   type ServerMessage,
   type TakeoverReport,
   TUNNEL_PATH,
@@ -594,7 +595,18 @@ describe.each(DIALECTS)('linked chats on %s', (kind) => {
       body: { kind: 'openai', label: 'Work', apiKey: 'sk-test-0123456789abcdef' },
     });
     credential = (await response.json()) as ProviderCredential;
+    await withoutSkills();
   });
+
+  /**
+   * Removes the skill every account starts with: it would stand in front of
+   * each prompt. The skills test brings its own.
+   */
+  async function withoutSkills(): Promise<void> {
+    for (const skill of (await (await server.request('GET', '/api/skills', { cookie })).json()) as Skill[]) {
+      await server.request('DELETE', `/api/skills/${skill.id}`, { cookie });
+    }
+  }
 
   afterEach(async () => {
     await server.close();
@@ -955,6 +967,34 @@ data: [DONE]
     expect((await load(conversation.id)).messages[0]?.metadata?.quote).toBe('npm test läuft\n\nin der Sandbox');
   });
 
+  it('gives pi the user’s skills whole, once', async () => {
+    await server.request('POST', '/api/skills', {
+      cookie,
+      body: { name: 'Obsidian', description: 'Für Notizen in Obsidian.', instructions: 'Formeln in $$ auf eigenen Zeilen.' },
+    });
+    const { deviceId, userId } = await pair();
+    const device = connect(server.hub, deviceId, userId);
+    device.hello();
+    const conversation = await newConversation();
+    await server.request('PUT', `/api/conversations/${conversation.id}/link`, { cookie, body: { deviceId, project: 'demo', harness: 'pi' } });
+    device.onPrompt = (prompt) => device.emit(prompt.session, { type: 'done', aborted: false });
+    const send = async (text: string) => {
+      const reply = await server.request('POST', `/api/conversations/${conversation.id}/chat`, {
+        cookie,
+        body: { message: { id: `m-${text.length}`, role: 'user', parts: [{ type: 'text', text }] }, credentialId: credential.id, modelId: 'mock-1' },
+      });
+      expect(reply.status).toBe(200);
+      await reply.text();
+      const prompt = device.received.filter((m) => m.type === 'session.prompt').at(-1);
+      return prompt?.type === 'session.prompt' ? prompt.text : '';
+    };
+    // pi has no tool to load them, so the instructions come along.
+    const first = await send('Notiz bitte');
+    expect(first).toContain('Skill "Obsidian", for: Für Notizen in Obsidian.\n~~~\nFormeln in $$ auf eigenen Zeilen.\n~~~');
+    expect(first.endsWith('Notiz bitte')).toBe(true);
+    expect(await send('Danke')).toBe('Danke');
+  });
+
   it('lets the agent search only while a reply runs in research mode', async () => {
     const fetched: string[] = [];
     const page = createServer((request, response) => {
@@ -984,6 +1024,7 @@ data: [DONE]
       credential = (await (
         await server.request('POST', '/api/providers', { cookie, body: { kind: 'openai', label: 'Work', apiKey: 'sk-test-0123456789abcdef' } })
       ).json()) as ProviderCredential;
+      await withoutSkills();
       const patched = await server.request('PATCH', '/api/admin/settings', {
         cookie,
         body: { search: { provider: 'searxng', searxngUrl: `http://127.0.0.1:${(searxng.address() as AddressInfo).port}` } },

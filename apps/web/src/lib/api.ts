@@ -30,6 +30,8 @@ import type {
   MemoryInput,
   MessageMetadata,
   PairingInfo,
+  Skill,
+  SkillInput,
   ProviderCredential,
   PublicSettings,
   RequestAppFileInput,
@@ -206,6 +208,12 @@ export const api = {
   costs: {
     get: () => request<CostStatus>('GET', '/costs'),
     setLimit: (daily: number | null) => request<CostStatus>('PUT', '/costs/limit', { daily }),
+  },
+  skills: {
+    list: (lang: string) => request<Skill[]>('GET', `/skills?lang=${encodeURIComponent(lang)}`),
+    create: (input: SkillInput) => request<Skill>('POST', '/skills', input),
+    update: (id: string, input: SkillInput) => request<Skill>('PUT', `/skills/${encodeURIComponent(id)}`, input),
+    remove: (id: string) => request<void>('DELETE', `/skills/${encodeURIComponent(id)}`),
   },
   memories: {
     list: () => request<Memory[]>('GET', '/memories'),

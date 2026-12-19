@@ -297,6 +297,21 @@ export interface ConversationTagTable {
   createdAt: number;
 }
 
+/**
+ * Row of `skill`: instructions a user wrote for a kind of task.
+ */
+export interface SkillTable {
+  id: string;
+  userId: string;
+  name: string;
+  description: string;
+  instructions: string;
+  /** 1 while chats see it, else 0. */
+  enabled: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface DB {
   user: UserTable;
   providerCredential: ProviderCredentialTable;
@@ -318,4 +333,5 @@ export interface DB {
   conversationTag: ConversationTagTable;
   userSetting: UserSettingTable;
   openRouterAccess: OpenRouterAccessTable;
+  skill: SkillTable;
 }

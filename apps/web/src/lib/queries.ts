@@ -3,6 +3,7 @@ import { ApiError, api } from './api.ts';
 import { authClient } from './auth-client.ts';
 import { setDraftAccount } from './drafts.ts';
 import { keepSession, keptSession, noteReachable } from './offline.ts';
+import { usePreferences } from './preferences.tsx';
 
 /**
  * Query keys in one place so invalidation stays consistent.
@@ -16,6 +17,7 @@ export const queryKeys = {
   devices: ['devices'] as const,
   appTemplates: ['app-templates'] as const,
   memories: ['memories'] as const,
+  skills: ['skills'] as const,
   costs: ['costs'] as const,
   hostCheck: ['openrouter-access', 'status'] as const,
   features: ['features'] as const,
@@ -148,6 +150,17 @@ export function useDevices(live = false) {
     queryFn: api.devices.list,
     refetchInterval: live ? DEVICE_REFRESH_MS : false,
   });
+}
+
+/**
+ * The user's skills; a new account gets the built-in ones in the language
+ * shown.
+ *
+ * @returns The query result.
+ */
+export function useSkills() {
+  const { locale } = usePreferences();
+  return useQuery({ queryKey: queryKeys.skills, queryFn: () => api.skills.list(locale) });
 }
 
 /**

@@ -415,6 +415,26 @@ const migrations: Record<string, Migration> = {
       await db.schema.alterTable('conversation').dropColumn('lastReply').execute();
     },
   },
+  // Instructions the user writes for kinds of tasks; chats load them on demand.
+  '0023_skills': {
+    async up(db: Kysely<unknown>) {
+      await db.schema
+        .createTable('skill')
+        .addColumn('id', 'text', (col) => col.primaryKey())
+        .addColumn('userId', 'text', (col) => col.notNull().references('user.id').onDelete('cascade'))
+        .addColumn('name', 'text', (col) => col.notNull())
+        .addColumn('description', 'text', (col) => col.notNull())
+        .addColumn('instructions', 'text', (col) => col.notNull())
+        .addColumn('enabled', 'integer', (col) => col.notNull())
+        .addColumn('createdAt', 'bigint', (col) => col.notNull())
+        .addColumn('updatedAt', 'bigint', (col) => col.notNull())
+        .execute();
+      await db.schema.createIndex('skill_userId_idx').on('skill').column('userId').execute();
+    },
+    async down(db: Kysely<unknown>) {
+      await db.schema.dropTable('skill').execute();
+    },
+  },
 };
 
 // Migrations are bundled into the server build, so they are provided in code

@@ -231,6 +231,40 @@ function memoryStep(payload) {
 }
 
 /**
+ * "Obsidian-Notiz": loads the first skill of the note with `use_skill`,
+ * then writes the note in a code block, as the skill asks.
+ */
+function skillStep(payload) {
+  if (!payload.tools?.some((tool) => tool.function?.name === 'use_skill')) {
+    return null;
+  }
+  const last = payload.messages?.at(-1);
+  if (last?.role === 'user' && textOf(last.content).includes('Obsidian-Notiz')) {
+    const note = (payload.messages ?? []).map((message) => textOf(message.content)).find((text) => text.includes('[Hearth skills:'));
+    const name = note ? /\n- (.+?): /.exec(note.slice(note.indexOf('[Hearth skills:')))?.[1] : undefined;
+    return name ? { call: { name: 'use_skill', input: { name } } } : { text: 'Kein Skill.' };
+  }
+  if (last?.role === 'tool' && textOf(last.content).startsWith('Skill "')) {
+    return {
+      text: [
+        'Hier die Notiz:',
+        '',
+        '````markdown',
+        '# Vektoren',
+        '',
+        'Der Betrag ist $|\\vec v| = \\sqrt{x^2 + y^2}$.',
+        '',
+        '$$',
+        '\\vec a \\cdot \\vec b = |\\vec a|\\,|\\vec b| \\cos \\varphi',
+        '$$',
+        '````',
+      ].join('\n'),
+    };
+  }
+  return null;
+}
+
+/**
  * Attached files: says whether an image came and what the document's text
  * (converted by the stand-in below) says, so the test sees both arrived.
  */
@@ -408,6 +442,7 @@ http
           hostStep(payload) ??
           calculatorStep(payload) ??
           memoryStep(payload) ??
+          skillStep(payload) ??
           progressStep(payload) ??
           documentStep(payload) ??
           fileStep(payload) ??

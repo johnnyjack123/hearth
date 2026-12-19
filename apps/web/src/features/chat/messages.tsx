@@ -6,6 +6,7 @@ import {
   type HostDecision,
   type Inspection,
   REMEMBER_TOOL,
+  USE_SKILL_TOOL,
   WEB_FETCH_TOOL,
   WEB_SEARCH_TOOL,
 } from '@hearth/shared';
@@ -27,6 +28,7 @@ import { CalculatorCall } from './calculator-call.tsx';
 import { DocumentRead } from './document-read.tsx';
 import { asDynamicTool, HostApprovalCard, isHostToolPart, linkLabel } from './host-parts.tsx';
 import { MemoryCall, memoryCallView } from './memory-call.tsx';
+import { SkillCall } from './skill-call.tsx';
 import { ReplyQuote } from './reply-quote.tsx';
 import { TakeoverCard } from './takeover-card.tsx';
 import { formatCost } from './context-meter.tsx';
@@ -237,6 +239,9 @@ function AssistantMessage({
         }
         if (part.type === `tool-${REMEMBER_TOOL}` || part.type === `tool-${FORGET_TOOL}`) {
           return <MemoryCall key={part.toolCallId} {...memoryCallView(part.type.slice('tool-'.length), part, streaming)} />;
+        }
+        if (part.type === `tool-${USE_SKILL_TOOL}`) {
+          return <SkillCall key={part.toolCallId} part={part} streaming={streaming} />;
         }
         if (part.type === 'tool-read_document') {
           return <DocumentRead key={part.toolCallId} part={part} streaming={streaming} />;

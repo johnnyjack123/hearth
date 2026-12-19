@@ -11,6 +11,9 @@ import {
   type Verbosity,
   type MemoryToolOutput,
   REMEMBER_TOOL,
+  type Skill,
+  type SkillToolOutput,
+  USE_SKILL_TOOL,
   type CalculatorOutput,
   chatFileId,
   MAX_FILES_PER_MESSAGE,
@@ -68,6 +71,7 @@ import { type Calculator, CalculatorError } from '../calculator/engine.ts';
 import { createHostTools, type HostCallRequest, type HostCallResult, hostInstructions } from '../host/tools.ts';
 import { calculatorText, createCalculatorTool } from '../calculator/tool.ts';
 import { createMemoryTools, MEMORY_INSTRUCTIONS, MemoryError, memoryText } from '../memory/tool.ts';
+import { createSkillTool, SKILL_INSTRUCTIONS, SkillError, skillText } from '../skills/tool.ts';
 import { createProgressTool, PROGRESS_INSTRUCTIONS, PROGRESS_TOOL, type ProgressOutput, progressText } from '../progress/tool.ts';
 
 const INSTRUCTIONS = [
@@ -320,6 +324,7 @@ const CALCULATOR_PART = `tool-${CALCULATOR_TOOL}`;
 const REMEMBER_PART = `tool-${REMEMBER_TOOL}`;
 const FORGET_PART = `tool-${FORGET_TOOL}`;
 const PROGRESS_PART = `tool-${PROGRESS_TOOL}`;
+const USE_SKILL_PART = `tool-${USE_SKILL_TOOL}`;
 const READ_DOCUMENT_PART = `tool-${READ_DOCUMENT_TOOL}`;
 const HOST_TOOL_PARTS = new Set<string>(HOST_TOOLS.map((name) => `tool-${name}`));
 
@@ -354,6 +359,10 @@ function serverToolText(part: ChatMessage['parts'][number]): string {
   }
   if (part.type === PROGRESS_PART) {
     return `[Earlier, progress${output ? `: ${progressText(output as unknown as ProgressOutput)}` : ''}]`;
+  }
+  if (part.type === USE_SKILL_PART) {
+    const outcome = error ?? (output ? skillText(output as unknown as SkillToolOutput) : '');
+    return `[Earlier, use_skill${outcome ? `: ${shorten(outcome)}` : ''}]`;
   }
   if (part.type === REMEMBER_PART || part.type === FORGET_PART) {
     const verb = part.type === REMEMBER_PART ? 'Remembered' : 'Forgot';
@@ -505,6 +514,7 @@ export function describeStreamError(error: unknown): string {
     error instanceof WebSearchError ||
     error instanceof CalculatorError ||
     error instanceof MemoryError ||
+    error instanceof SkillError ||
     error instanceof DocumentError
   ) {
     return error.message;
@@ -585,6 +595,8 @@ export interface StreamChatOptions {
   costs?: { report: (dollars: number) => boolean; stop: () => void; end: () => void } | null;
   /** Whose memories the model may change; null when an admin switched the memory off. */
   memory?: { userId: string } | null;
+  /** The user's skills switched on, which the model loads with a tool; null without any. */
+  skills?: Skill[] | null;
   /** The progress list for tasks with several steps; off when an admin switched it off. */
   progress?: boolean;
   /**
@@ -719,6 +731,7 @@ export async function streamChat(options: StreamChatOptions): Promise<Response> 
     ...(search ? { [WEB_SEARCH_TOOL]: createWebSearchTool(search, known, { helpers, question }, options.assess ? assessor(helpers, abortSignal) : null) } : {}),
     ...(options.calculator ? { [CALCULATOR_TOOL]: createCalculatorTool(options.calculator) } : {}),
     ...(options.memory ? createMemoryTools(db, options.memory.userId, conversationId) : {}),
+    ...(options.skills ? createSkillTool(options.skills) : {}),
     ...(options.progress ? { [PROGRESS_TOOL]: createProgressTool() } : {}),
     // Only in chats with a long document: the tool list changes once, when
     // the first one is attached.
@@ -751,7 +764,7 @@ export async function streamChat(options: StreamChatOptions): Promise<Response> 
   const hasTools = Object.keys(tools).length > 0;
   const stepLimit = options.host ? MAX_HOST_STEPS : research ? MAX_RESEARCH_STEPS : MAX_STEPS;
   const missing = new Set(
-    [WEB_FETCH_TOOL, WEB_SEARCH_TOOL, CALCULATOR_TOOL, REMEMBER_TOOL, FORGET_TOOL, PROGRESS_TOOL, READ_DOCUMENT_TOOL, ...HOST_TOOLS].filter(
+    [WEB_FETCH_TOOL, WEB_SEARCH_TOOL, CALCULATOR_TOOL, REMEMBER_TOOL, FORGET_TOOL, USE_SKILL_TOOL, PROGRESS_TOOL, READ_DOCUMENT_TOOL, ...HOST_TOOLS].filter(
       (name) => !(name in tools),
     ),
   );
@@ -764,6 +777,7 @@ export async function streamChat(options: StreamChatOptions): Promise<Response> 
     ...(search ? [researchInstructions(webFetch !== null)] : []),
     ...(options.calculator ? [CALCULATOR_INSTRUCTIONS] : []),
     ...(options.memory ? [MEMORY_INSTRUCTIONS] : []),
+    ...(options.skills ? [SKILL_INSTRUCTIONS] : []),
     ...(options.progress ? [PROGRESS_INSTRUCTIONS] : []),
     ...(options.host ? [hostInstructions(options.host.info)] : []),
   ].join(' ');

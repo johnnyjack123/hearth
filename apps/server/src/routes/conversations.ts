@@ -72,6 +72,8 @@ import { blockedHosts } from '../services/host-access.ts';
 import { pinnedHost } from '../services/hosts.ts';
 import { costGuard } from '../services/costs.ts';
 import { listMemories, memoryContext, memoryNote } from '../services/memories.ts';
+import { listSkills, skillsContext, skillsNote } from '../services/skills.ts';
+import { skillLang } from '../skills/builtin.ts';
 import { loadHelpers } from '../helpers/load.ts';
 import { assessor, warnedContent, withAssessment } from '../assess.ts';
 import { inspection } from '../inspect.ts';
@@ -85,18 +87,19 @@ const TAKEOVER_TIMEOUT_MS = 5 * 60_000;
 /** Longest an agent may take to summarize its context (it may start the VM first). */
 const COMPACT_TIMEOUT_MS = 10 * 60_000;
 /**
- * An agent's history with the user's memories in front, for an agent session
- * that starts anew while the chat already told it the memories.
+ * An agent's history with the user's memories and skills in front, for an
+ * agent session that starts anew while the chat already told it them.
  *
  * @param history - Earlier messages as text, if any.
- * @param memory - The memories now; null when the message carries them.
+ * @param blocks - The memories and skills now; null for those the message carries.
  * @returns The history to send.
  */
-function withMemory(history: string | null, memory: { block: string } | null): string | null {
-  if (!history || !memory?.block) {
+function withBlocks(history: string | null, blocks: (string | null | undefined)[]): string | null {
+  const front = blocks.filter((block): block is string => Boolean(block));
+  if (!history || front.length === 0) {
     return history;
   }
-  return `${memory.block}\n\n${history}`;
+  return [...front, history].join('\n\n');
 }
 
 /** pi's thinking level out of the box, for a linked chat without one. */
@@ -621,13 +624,20 @@ export function conversationRoutes(deps: AppDeps) {
         const lastMemoryHash = previous.findLast((message) => message.role === 'user' && message.metadata?.memoryHash !== undefined)?.metadata
           ?.memoryHash;
         const memoryUpdate = memory ? memoryNote(lastMemoryHash, memory) : null;
+        // The skills likewise: names for chat models, which load the rest
+        // with a tool; everything for agents, which have none.
+        const skills = skillsContext(await listSkills(db, user.id, skillLang(c.req.header('accept-language'))));
+        const lastSkillsHash = previous.findLast((message) => message.role === 'user' && message.metadata?.skillsHash !== undefined)?.metadata
+          ?.skillsHash;
+        const skillsUpdate = skillsNote(lastSkillsHash, skills, agentLink ? 'full' : 'list');
         const verbosity = body.verbosity ?? DEFAULT_VERBOSITY;
         const tone = body.tone ?? DEFAULT_TONE;
         const quote = body.quote?.trim() ?? '';
         // Linked chats talk to an agent with its own prompt and get no other notes.
         const note = agentLink
           ? null
-          : [chatNote(previous, { date, research: search ? research : null, verbosity, tone }), memoryUpdate].filter(Boolean).join('\n') || null;
+          : [chatNote(previous, { date, research: search ? research : null, verbosity, tone }), memoryUpdate, skillsUpdate].filter(Boolean).join('\n') ||
+            null;
         // Decided once and stored, so later requests condense at the same place.
         const condensed = !agentLink && shouldCondense(previous, settings.condense);
         const stored: ChatMessage = {
@@ -642,6 +652,7 @@ export function conversationRoutes(deps: AppDeps) {
             ...(quote ? { quote } : {}),
             ...(note ? { note } : {}),
             ...(memory ? { memoryHash: memory.hash } : {}),
+            ...(skills.hash || lastSkillsHash !== undefined ? { skillsHash: skills.hash } : {}),
             ...(condensed ? { condensed } : {}),
           },
         };
@@ -696,6 +707,7 @@ export function conversationRoutes(deps: AppDeps) {
               agentVerbosityNote(previous, verbosity),
               agentToneNote(previous, tone),
               memoryUpdate,
+              skillsUpdate,
               messageQuote(stored),
               text,
             ]
@@ -706,7 +718,7 @@ export function conversationRoutes(deps: AppDeps) {
             thinking: body.effort ?? AGENT_DEFAULT_THINKING,
             // An agent whose session starts anew (lost with the VM) reads the
             // history instead, with the memories in front.
-            history: withMemory(transcript(previous), memoryUpdate ? null : memory),
+            history: withBlocks(transcript(previous), [memoryUpdate ? null : memory?.block, skillsUpdate ? null : skills.full]),
             model: { credentialId: row.id, modelId: body.modelId, ...(Object.keys(info).length > 0 ? { info } : {}) },
             autosync: link.autosync,
             // The device fetches them and puts them where the agent can read them.
@@ -790,6 +802,7 @@ export function conversationRoutes(deps: AppDeps) {
           },
           files,
           memory: features.memory ? { userId: user.id } : null,
+          skills: skills.skills.length > 0 ? skills.skills : null,
           progress: features.progress,
           host:
             hostLink && hostInfo
