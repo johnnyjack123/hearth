@@ -43,6 +43,10 @@ export interface ConversationTable {
   modelId: string | null;
   createdAt: number;
   updatedAt: number;
+  /** Id of the last reply that finished, set as it is stored. */
+  lastReply: string | null;
+  /** Id of the last reply the user saw (`POST …/seen`). */
+  seenReply: string | null;
 }
 
 /**

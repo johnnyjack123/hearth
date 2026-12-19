@@ -4,17 +4,18 @@ import type { ConversationDetail, EffortLevel, Tone, Verbosity } from '@hearth/s
 import { Link, useParams } from '@tanstack/react-router';
 import { ArrowDown, MessageSquareOff } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button.tsx';
 import { EmptyState, Skeleton } from '@/components/ui/display.tsx';
 import { ApiError, type ChatMessage, errorMessage } from '@/lib/api.ts';
 import { useDraft, useDraftQuote } from '@/lib/drafts.ts';
 import { useOffline } from '@/lib/offline.ts';
+import { usePageVisible } from '@/lib/page-visible.ts';
 import { fade } from '@/lib/motion.ts';
 import { usePreferences, useT } from '@/lib/preferences.tsx';
 import { api } from '@/lib/api.ts';
-import { useConversation, usePublicSettings } from '@/lib/queries.ts';
+import { useConversation, useConversations, usePublicSettings } from '@/lib/queries.ts';
 import { ChecklistPanel, currentChecklist, hiddenChecklists, hideChecklist } from './agent-checklist.tsx';
 import { compactChat, getChat, resumeReply, stopReply, upsertMessage, useReconnecting } from './chat-store.ts';
 import { Composer, ComposerHint } from './composer.tsx';
@@ -24,6 +25,7 @@ import { ContextMeter } from './context-meter.tsx';
 import { latestWorkspace, useChatEnvironment, useLinkOnline } from './environment.tsx';
 import { MessageList } from './messages.tsx';
 import { QuoteSelection } from './quote-selection.tsx';
+import { markReplySeen } from './reply-seen.ts';
 import { HeaderPortal, useHeaderSlot } from '@/features/shell/header-slot.tsx';
 import { ModelPicker } from './model-picker.tsx';
 import { linkPlaceholder } from './host-parts.tsx';
@@ -129,6 +131,25 @@ function ChatView({ conversation }: { conversation: ConversationDetail<ChatMessa
   }, [conversation.id]);
 
   const busy = status === 'submitted' || status === 'streaming';
+  // A reply that finished while the user looked elsewhere is marked in the
+  // chat list until it is on screen here. One that streamed here counts as
+  // seen once it is done on screen: the list learns of it only after the
+  // server stored it, and the user may have moved on by then.
+  const visible = usePageVisible();
+  const unseen = useConversations().data?.find((item) => item.id === conversation.id)?.unseen === true;
+  const lastReply = busy ? undefined : messages.findLast((message) => message.role === 'assistant')?.id;
+  const streamedHere = useRef(false);
+  useEffect(() => {
+    if (busy) {
+      streamedHere.current = true;
+    }
+  }, [busy]);
+  useEffect(() => {
+    if (visible && lastReply && (unseen || streamedHere.current)) {
+      streamedHere.current = false;
+      markReplySeen(conversation.id, lastReply);
+    }
+  }, [visible, unseen, lastReply, conversation.id]);
   const { link } = conversation;
   const online = useLinkOnline(link);
   const environment = useChatEnvironment(conversation, online, latestWorkspace(messages));

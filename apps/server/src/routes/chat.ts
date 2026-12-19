@@ -55,7 +55,7 @@ import { withFileContents } from '../files/model.ts';
 import { attachedFileIds, createReadDocumentTool, DocumentError, isLongDocument, READ_DOCUMENT_TOOL } from '../files/read.ts';
 import { documentVectors } from '../files/vectors.ts';
 import type { FileStore } from '../files/store.ts';
-import { type ChatMessage, saveMessage, updateConversation } from '../services/conversations.ts';
+import { type ChatMessage, noteReply, saveMessage } from '../services/conversations.ts';
 import type { FetchApprovals } from '../webfetch/approvals.ts';
 import { WebFetchError } from '../webfetch/errors.ts';
 import { createWebFetchTool, type WebFetchConfig } from '../webfetch/tool.ts';
@@ -958,7 +958,7 @@ export async function streamChat(options: StreamChatOptions): Promise<Response> 
           metadata.usage = withHelpers(metadata.usage, [{ ...callUsage(title.usage, pricing, [], title.billed, options.hostRates), model: modelId, purpose: 'title' }]);
         }
         await saveMessage(db, conversationId, { ...responseMessage, metadata });
-        await updateConversation(db, conversationId, {});
+        await noteReply(db, conversationId, responseMessage.id);
       } finally {
         // Stored, its cost counts in `costDay`; or lost, and then not at all.
         options.costs?.end();

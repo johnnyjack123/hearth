@@ -39,6 +39,9 @@ function toSummary(row: ConversationRow, tags: string[] = []): ConversationSumma
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     tags,
+    // Only the routes know which replies run; see `withReplying`.
+    replying: false,
+    unseen: row.lastReply !== null && row.lastReply !== row.seenReply,
   };
 }
 
@@ -328,6 +331,8 @@ export async function createConversation(
     modelId: selection.modelId ?? null,
     createdAt: now,
     updatedAt: now,
+    lastReply: null,
+    seenReply: null,
   };
   await db.insertInto('conversation').values(row).execute();
   return toSummary({ ...row, linkDeviceId: null, linkDeviceName: null, linkProject: null, linkHarness: null, linkAutosync: null });
@@ -398,6 +403,30 @@ export async function updateConversation(
     .set({ ...patch, updatedAt: Date.now() })
     .where('id', '=', id)
     .execute();
+}
+
+/**
+ * Notes a reply that was just stored as the chat's latest; the chat list
+ * marks it until the user has seen it.
+ *
+ * @param db - Open database.
+ * @param id - Conversation id.
+ * @param replyId - Id of the stored reply.
+ */
+export async function noteReply(db: Kysely<DB>, id: string, replyId: string): Promise<void> {
+  await db.updateTable('conversation').set({ lastReply: replyId, updatedAt: Date.now() }).where('id', '=', id).execute();
+}
+
+/**
+ * Notes that the user saw a reply. Leaves `updatedAt` alone: looking at a
+ * chat does not move it up the list.
+ *
+ * @param db - Open database.
+ * @param id - Conversation id, already checked for ownership.
+ * @param replyId - The reply the page showed.
+ */
+export async function markSeen(db: Kysely<DB>, id: string, replyId: string): Promise<void> {
+  await db.updateTable('conversation').set({ seenReply: replyId }).where('id', '=', id).execute();
 }
 
 /**

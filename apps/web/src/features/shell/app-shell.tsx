@@ -7,7 +7,8 @@ import { Sheet } from '@/components/ui/sheet.tsx';
 import { serverReachable, useOffline } from '@/lib/offline.ts';
 import { useT } from '@/lib/preferences.tsx';
 import { queryClient } from '@/lib/query-client.ts';
-import { queryKeys } from '@/lib/queries.ts';
+import { queryKeys, useConversations } from '@/lib/queries.ts';
+import { useChatActivity } from './conversation-list.tsx';
 import { HeaderSlotContext } from './header-slot.tsx';
 import { Sidebar } from './sidebar.tsx';
 import { useLiveSync } from './use-live-sync.ts';
@@ -63,6 +64,9 @@ export function AppShell() {
   const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   useLiveSync();
+  // On a phone the list hides in the drawer; its button tells of new replies.
+  const activityOf = useChatActivity();
+  const news = (useConversations().data ?? []).some((conversation) => activityOf(conversation).unseen);
 
   // Navigating from inside the drawer should close it.
   useEffect(() => {
@@ -86,8 +90,15 @@ export function AppShell() {
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-2 md:hidden">
-          <Button variant="ghost" size="icon" aria-label={t('nav.openMenu')} onClick={() => setDrawerOpen(true)}>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={news ? t('nav.openMenuNews') : t('nav.openMenu')}
+            onClick={() => setDrawerOpen(true)}
+            className="relative"
+          >
             <Menu />
+            {news ? <span aria-hidden="true" data-menu-news className="absolute end-1.5 top-1.5 size-2 rounded-full bg-primary ring-2 ring-background" /> : null}
           </Button>
           <Link to="/" className="shrink-0 rounded-md">
             <Logo withWordmark />

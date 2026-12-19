@@ -33,6 +33,7 @@ import { ChatOptions } from '@/features/chat/chat-options.tsx';
 import type { EnvironmentOption } from '@/features/chat/environment.tsx';
 import { HostList } from '@/features/chat/openrouter-host.tsx';
 import { ReplyQuote } from '@/features/chat/reply-quote.tsx';
+import { ActivityMark } from '@/features/shell/conversation-list.tsx';
 
 const COLOR_PAIRS: [string, string | null][] = [
   ['background', 'foreground'],
@@ -279,6 +280,18 @@ export function DesignPage() {
                 <ReplyQuote text={DESIGN_QUOTE} className="mb-2 bg-background/60 text-muted-foreground" />
                 {t('design.sampleLabel')}
               </div>
+            </div>
+          </Row>
+          <Row label="ActivityMark">
+            <div className="flex w-64 flex-col gap-px rounded-lg bg-sidebar p-2 text-sm text-sidebar-foreground">
+              <span className="flex items-center gap-2 rounded-lg px-2 py-1.5">
+                <span className="truncate">{t('design.sampleLabel')}</span>
+                <ActivityMark replying unseen={false} className="ms-auto" />
+              </span>
+              <span className="flex items-center gap-2 rounded-lg px-2 py-1.5">
+                <span className="truncate">{t('design.sampleLabel')}</span>
+                <ActivityMark replying={false} unseen className="ms-auto" />
+              </span>
             </div>
           </Row>
           <Row label="SegmentedControl">

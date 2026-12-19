@@ -235,6 +235,10 @@ async function watchedFetch(entry: ChatEntry, input: RequestInfo | URL, init?: R
   entry.answered = true;
   entry.lastByte = Date.now();
   const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+  // The server runs the reply now; the chat list shows that.
+  if (url.endsWith('/chat') && response.ok) {
+    refreshConversationList();
+  }
   if (url.endsWith('/stream')) {
     entry.replayed = response.status === 200;
     entry.reached?.();
