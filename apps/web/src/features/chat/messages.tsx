@@ -30,6 +30,7 @@ import { asDynamicTool, HostApprovalCard, isHostToolPart, linkLabel } from './ho
 import { MemoryCall, memoryCallView } from './memory-call.tsx';
 import { SkillCall } from './skill-call.tsx';
 import { ReplyQuote } from './reply-quote.tsx';
+import { ChosenSkillChip } from './skill-picker.tsx';
 import { TakeoverCard } from './takeover-card.tsx';
 import { formatCost } from './context-meter.tsx';
 import { formatRate, outputRate, UsageDetails } from './usage-details.tsx';
@@ -144,6 +145,7 @@ export function MessageList({
 function UserMessage({ message, animate }: { message: ChatMessage; animate: boolean }) {
   const text = messageText(message);
   const quote = message.metadata?.quote;
+  const skill = message.metadata?.skill;
   const files = message.parts.filter((part) => part.type === 'file');
   return (
     // Full width, so the bubble's 80 % refer to the chat column: a column
@@ -151,6 +153,7 @@ function UserMessage({ message, animate }: { message: ChatMessage; animate: bool
     // stacked short messages letter by letter.
     <motion.div variants={riseIn} initial={animate ? 'initial' : false} animate="animate" className="flex w-full flex-col items-end gap-2">
       <MessageFiles parts={files} />
+      {skill ? <ChosenSkillChip name={skill.name} className="max-w-4/5" /> : null}
       {text || quote ? (
         <div className="max-w-4/5 whitespace-pre-wrap break-words rounded-2xl rounded-ee-sm bg-bubble px-4 py-2.5 text-base leading-7 text-bubble-foreground">
           {quote ? <ReplyQuote text={quote} className={cn('bg-background/60 text-muted-foreground', text && 'mb-2')} /> : null}

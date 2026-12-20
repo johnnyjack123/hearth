@@ -230,15 +230,22 @@ function memoryStep(payload) {
   return null;
 }
 
+/** A skill the user chose for the message: named in the answer. */
+function chosenSkillStep(payload) {
+  const last = payload.messages?.at(-1);
+  const chosen = last?.role === 'user' ? /the user chose the skill "([^"]+)"/.exec(textOf(last.content))?.[1] : undefined;
+  return chosen ? { text: `Gewählter Skill: ${chosen}. Schritt 1: Was ist gegeben, was gesucht?` } : null;
+}
+
 /**
  * "Obsidian-Notiz": loads the first skill of the note with `use_skill`,
  * then writes the note in a code block, as the skill asks.
  */
 function skillStep(payload) {
+  const last = payload.messages?.at(-1);
   if (!payload.tools?.some((tool) => tool.function?.name === 'use_skill')) {
     return null;
   }
-  const last = payload.messages?.at(-1);
   if (last?.role === 'user' && textOf(last.content).includes('Obsidian-Notiz')) {
     const note = (payload.messages ?? []).map((message) => textOf(message.content)).find((text) => text.includes('[Hearth skills:'));
     const name = note ? /\n- (.+?): /.exec(note.slice(note.indexOf('[Hearth skills:')))?.[1] : undefined;
@@ -435,6 +442,9 @@ http
         }
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
         const step =
+          // A chosen skill's instructions stand in the message and may hold
+          // words other steps react to.
+          chosenSkillStep(payload) ??
           effortStep(payload) ??
           slowStep(payload) ??
           quoteStep(payload) ??

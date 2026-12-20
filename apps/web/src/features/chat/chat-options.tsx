@@ -9,7 +9,7 @@ import {
   VERBOSITY_LEVELS,
   HOST_HARNESS,
 } from '@hearth/shared';
-import { AlignLeft, ArrowLeft, Brain, ChevronDown, ChevronRight, Container, MessageCircle, Server, Settings, Telescope } from 'lucide-react';
+import { AlignLeft, ArrowLeft, Brain, Check, ChevronDown, ChevronRight, Container, MessageCircle, Server, Settings, Sparkles, Telescope } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 import { Button } from '@/components/ui/button.tsx';
 import {
@@ -30,6 +30,7 @@ import { cn } from '@/lib/utils.ts';
 import { type EnvironmentOption, StatusDot, WorkspaceMark } from './environment.tsx';
 import { linkLabel } from './host-parts.tsx';
 import type { HostOption } from './openrouter-host.tsx';
+import type { SkillChoice } from './skill-picker.tsx';
 
 /** The effort slider's stops: the provider's default first, then pi's levels. */
 const EFFORT_STOPS: readonly (EffortLevel | null)[] = [null, ...EFFORT_LEVELS];
@@ -56,6 +57,8 @@ export interface ChatOptionsProps {
   onToneChange: (tone: Tone) => void;
   /** The OpenRouter host of the chat's model; null for other providers. */
   host: HostOption | null;
+  /** The skill for the next message (also chosen with `/` in the message box); missing: no skills. */
+  skill?: { choices: readonly SkillChoice[]; chosen: string; onChoose: (name: string) => void };
 }
 
 /**
@@ -78,11 +81,12 @@ export function ChatOptions({
   tone,
   onToneChange,
   host,
+  skill,
 }: ChatOptionsProps) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  // A chosen environment and the hosts have a page of their own inside the menu.
-  const [page, setPage] = useState<'main' | 'environment' | 'host'>('main');
+  // A chosen environment, the hosts and the skills have a page of their own inside the menu.
+  const [page, setPage] = useState<'main' | 'environment' | 'host' | 'skill'>('main');
   const { link, online, workspace } = environment;
   // In the direct mode the chat model itself is the agent: effort, length
   // and tone work as in an ordinary chat.
@@ -134,13 +138,25 @@ export function ChatOptions({
         side="top"
         className="flex max-h-(--radix-popover-content-available-height) w-[min(var(--spacing)*84,calc(100vw-var(--spacing)*8))] flex-col overflow-y-auto p-0"
       >
-        {(page === 'environment' && link) || (page === 'host' && host) ? (
+        {(page === 'environment' && link) || (page === 'host' && host) || (page === 'skill' && skill) ? (
           <div className="flex flex-col gap-2 p-3">
             <Button variant="ghost" size="sm" className="self-start text-muted-foreground" onClick={() => setPage('main')}>
               <ArrowLeft />
               {t('chat.options.back')}
             </Button>
-            {page === 'host' ? host?.details : environment.details(close)}
+            {page === 'host' ? (
+              host?.details
+            ) : page === 'skill' && skill ? (
+              <SkillList
+                skill={skill}
+                onChosen={(name) => {
+                  skill.onChoose(name);
+                  close();
+                }}
+              />
+            ) : (
+              environment.details(close)
+            )}
           </div>
         ) : (
           <div className="flex flex-col divide-y divide-border">
@@ -201,6 +217,24 @@ export function ChatOptions({
               note={agent ? t('chat.verbosity.agentNote', { harness: agent }) : t('chat.verbosity.note')}
             />
             <ToneSetting tone={tone} onToneChange={onToneChange} agent={agent} />
+            {skill ? (
+              <button
+                type="button"
+                data-skill-row=""
+                onClick={() => setPage('skill')}
+                className={cn(
+                  'flex w-full items-center gap-3 px-4 py-3 text-start transition-colors duration-(--duration-instant) ease-standard hover:bg-accent',
+                  'focus-visible:outline-none focus-visible:ring-(length:--focus-ring-width) focus-visible:ring-ring focus-visible:ring-inset',
+                )}
+              >
+                <Sparkles className={cn('size-4 shrink-0', skill.chosen ? 'text-primary' : 'text-muted-foreground')} aria-hidden="true" />
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="text-sm font-medium text-foreground">{t('skills.pick')}</span>
+                  <span className="truncate text-xs text-muted-foreground">{skill.chosen || t('skills.pickHint')}</span>
+                </span>
+                <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              </button>
+            ) : null}
             {host ? (
               <button
                 type="button"
@@ -222,6 +256,45 @@ export function ChatOptions({
         )}
       </PopoverContent>
     </Popover>
+  );
+}
+
+/** The skills to choose from for the next message, and "none". */
+function SkillList({
+  skill,
+  onChosen,
+}: {
+  skill: { choices: readonly SkillChoice[]; chosen: string };
+  onChosen: (name: string) => void;
+}) {
+  const t = useT();
+  const options = [{ name: '', description: t('skills.pickHint') }, ...skill.choices];
+  return (
+    <div className="flex flex-col gap-1">
+      <p className="px-1 text-sm font-medium text-foreground">{t('skills.pickTitle')}</p>
+      {skill.choices.length === 0 ? <p className="px-1 text-xs text-muted-foreground">{t('skills.pickEmpty')}</p> : null}
+      <ul className="flex flex-col">
+        {options.map((option) => (
+          <li key={option.name || '-'}>
+            <button
+              type="button"
+              data-skill-choice={option.name}
+              onClick={() => onChosen(option.name)}
+              className={cn(
+                'flex w-full items-start gap-2 rounded-lg px-2 py-2 text-start transition-colors duration-(--duration-instant) ease-standard hover:bg-accent',
+                'focus-visible:outline-none focus-visible:ring-(length:--focus-ring-width) focus-visible:ring-ring focus-visible:ring-inset',
+              )}
+            >
+              <Check className={cn('mt-0.5 size-4 shrink-0 text-primary', option.name === skill.chosen ? 'opacity-100' : 'opacity-0')} aria-hidden="true" />
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="truncate text-sm text-foreground">{option.name || t('skills.pickNone')}</span>
+                <span className="line-clamp-2 text-xs text-muted-foreground">{option.description}</span>
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

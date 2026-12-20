@@ -33,6 +33,7 @@ import { ChatOptions } from '@/features/chat/chat-options.tsx';
 import type { EnvironmentOption } from '@/features/chat/environment.tsx';
 import { HostList } from '@/features/chat/openrouter-host.tsx';
 import { ReplyQuote } from '@/features/chat/reply-quote.tsx';
+import { ChosenSkillChip, type SkillChoice, SkillMenu } from '@/features/chat/skill-picker.tsx';
 import { ActivityMark } from '@/features/shell/conversation-list.tsx';
 
 const COLOR_PAIRS: [string, string | null][] = [
@@ -85,6 +86,12 @@ const DESIGN_HOSTS: OpenRouterHosts = {
 };
 
 /** A quoted passage with an inline and a displayed formula. */
+/** Sample skills for the skill menu. */
+const DESIGN_SKILLS: SkillChoice[] = [
+  { name: 'math-flow', description: 'Mathe Schritt für Schritt erklären.', instructions: '' },
+  { name: 'flashcard-flow', description: 'Lernkarten aus einem Thema oder Text.', instructions: '' },
+];
+
 const DESIGN_QUOTE = String.raw`Der Winkel zwischen den Ebenen: \(\cos\theta = \frac{|\vec{n_1}\cdot\vec{n_2}|}{|\vec{n_1}|\cdot|\vec{n_2}|}\), also
 \[\theta \approx 54{,}7^\circ\]`;
 
@@ -280,6 +287,15 @@ export function DesignPage() {
                 <ReplyQuote text={DESIGN_QUOTE} className="mb-2 bg-background/60 text-muted-foreground" />
                 {t('design.sampleLabel')}
               </div>
+            </div>
+          </Row>
+          <Row label="SkillMenu / ChosenSkillChip">
+            <div className="flex w-full max-w-md flex-col gap-3">
+              <div className="flex flex-col rounded-2xl bg-card pb-3 ring-1 ring-border">
+                <SkillMenu choices={DESIGN_SKILLS} active={0} onPick={() => undefined} onHover={() => undefined} empty={false} />
+                <ChosenSkillChip name={DESIGN_SKILLS[0]?.name ?? ''} onRemove={() => undefined} className="mx-3 mt-3 self-start" />
+              </div>
+              <ChosenSkillChip name={DESIGN_SKILLS[1]?.name ?? ''} className="self-end" />
             </div>
           </Row>
           <Row label="ActivityMark">

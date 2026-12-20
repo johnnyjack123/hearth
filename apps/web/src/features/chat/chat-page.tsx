@@ -9,7 +9,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button.tsx';
 import { EmptyState, Skeleton } from '@/components/ui/display.tsx';
 import { ApiError, type ChatMessage, errorMessage } from '@/lib/api.ts';
-import { useDraft, useDraftQuote } from '@/lib/drafts.ts';
+import { useDraft, useDraftQuote, useDraftSkill } from '@/lib/drafts.ts';
 import { useOffline } from '@/lib/offline.ts';
 import { usePageVisible } from '@/lib/page-visible.ts';
 import { fade } from '@/lib/motion.ts';
@@ -25,6 +25,7 @@ import { ContextMeter } from './context-meter.tsx';
 import { latestWorkspace, useChatEnvironment, useLinkOnline } from './environment.tsx';
 import { MessageList } from './messages.tsx';
 import { QuoteSelection } from './quote-selection.tsx';
+import { chosenSkill, useSkillChoices } from './skill-picker.tsx';
 import { markReplySeen } from './reply-seen.ts';
 import { HeaderPortal, useHeaderSlot } from '@/features/shell/header-slot.tsx';
 import { ModelPicker } from './model-picker.tsx';
@@ -104,6 +105,8 @@ function ChatView({ conversation }: { conversation: ConversationDetail<ChatMessa
   const [draft, setDraft] = useDraft(conversation.id);
   // The passage the next message replies to; it waits with the draft.
   const [quote, setQuote] = useDraftQuote(conversation.id);
+  const [skillName, setSkillName] = useDraftSkill(conversation.id);
+  const skillChoices = useSkillChoices();
   // Counts quotes taken from a reply; each one moves the focus to the composer.
   const [quotes, setQuotes] = useState(0);
   const offline = useOffline();
@@ -191,8 +194,15 @@ function ChatView({ conversation }: { conversation: ConversationDetail<ChatMessa
   }
 
   function submit(text: string, files: FileUIPart[]) {
+    const skill = skillName ? chosenSkill(skillChoices, skillName) : undefined;
+    if (skillName && !skill) {
+      // Switched off or deleted meanwhile: the user decides without it.
+      toast.error(t('errors.skill_unknown'));
+      return;
+    }
     setDraft('');
     setQuote('');
+    setSkillName('');
     scrollToBottom('auto');
     setLastResearch(research);
     setLastEffort(effort);
@@ -200,7 +210,8 @@ function ChatView({ conversation }: { conversation: ConversationDetail<ChatMessa
     setLastTone(tone);
     // In the message for the chat to show at once; the transport sends it
     // on to the server, also when the message goes again (retry).
-    void sendMessage({ text, files, ...(quote ? { metadata: { quote } } : {}) });
+    const metadata = { ...(quote ? { quote } : {}), ...(skill ? { skill } : {}) };
+    void sendMessage({ text, files, ...(quote || skill ? { metadata } : {}) });
   }
 
   return (
@@ -257,6 +268,12 @@ function ChatView({ conversation }: { conversation: ConversationDetail<ChatMessa
             autoFocus
             focusKey={quotes}
             quote={quote ? { text: quote, onRemove: () => setQuote('') } : null}
+            skills={{
+              choices: skillChoices,
+              chosen: skillName,
+              onPick: setSkillName,
+              onRemove: () => setSkillName(''),
+            }}
             placeholder={link ? linkPlaceholder(t, link) : undefined}
             files={{ images }}
             status={
@@ -281,6 +298,14 @@ function ChatView({ conversation }: { conversation: ConversationDetail<ChatMessa
                   tone={tone}
                   onToneChange={setTone}
                   host={host}
+                  skill={{
+                    choices: skillChoices,
+                    chosen: skillName,
+                    onChoose: (name) => {
+                      setSkillName(name);
+                      setQuotes((count) => count + 1);
+                    },
+                  }}
                 />
                 {headerSlot ? null : picker}
               </>

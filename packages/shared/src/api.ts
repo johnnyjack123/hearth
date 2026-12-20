@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { type ChatLink, linkConversationSchema } from './agent.ts';
 import { PROVIDER_KINDS, type ProviderKind } from './providers.ts';
+import { type ChosenSkill, MAX_SKILL_NAME_CHARS } from './skills.ts';
 import { type SearchSettings, updateSearchSettingsSchema } from './web-search.ts';
 
 /**
@@ -35,6 +36,8 @@ export type ApiErrorCode =
   | 'memory_off'
   | 'skill_name_taken'
   | 'skill_limit'
+  | 'skill_unknown'
+  | 'skill_template_gone'
   | 'cost_limit'
   | 'convert_failed'
   | 'no_text'
@@ -482,6 +485,11 @@ export interface MessageMetadata {
    * front of the message, marked as a quote.
    */
   quote?: string;
+  /**
+   * The skill the user chose for a user message, as it was then: the model
+   * reads its instructions in front of the message, the same every time.
+   */
+  skill?: ChosenSkill;
   /** Date (YYYY-MM-DD) a user message of an ordinary chat was sent on, for the notes. */
   date?: string;
   /**
@@ -853,6 +861,8 @@ export const chatRequestSchema = z.object({
   tone: z.enum(TONES).optional(),
   /** The passage the message replies to; stored as {@link MessageMetadata.quote}. */
   quote: z.string().max(MAX_QUOTE_CHARS).optional(),
+  /** Name of a skill the user chose for this message; stored as {@link MessageMetadata.skill}. */
+  skill: z.string().trim().min(1).max(MAX_SKILL_NAME_CHARS).optional(),
   /** Jev judges prompt injection warnings right away (needs an OpenRouter key). */
   assess: z.boolean().optional(),
 });

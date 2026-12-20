@@ -435,6 +435,42 @@ const migrations: Record<string, Migration> = {
       await db.schema.dropTable('skill').execute();
     },
   },
+  // Skills made from a built-in template follow it while the user leaves
+  // them as they are; the admin's skills reach every account.
+  '0024_skill_templates': {
+    async up(db: Kysely<unknown>) {
+      await db.schema.alterTable('skill').addColumn('template', 'text').execute();
+      await db.schema.alterTable('skill').addColumn('templateLang', 'text').execute();
+      await db.schema.alterTable('skill').addColumn('templateHash', 'text').execute();
+      // One skill per template and account: two first requests at once
+      // store it once (NULLs count as distinct in SQLite and Postgres).
+      await db.schema.createIndex('skill_template_idx').unique().on('skill').columns(['userId', 'template']).execute();
+      await db.schema
+        .createTable('serverSkill')
+        .addColumn('id', 'text', (col) => col.primaryKey())
+        .addColumn('name', 'text', (col) => col.notNull())
+        .addColumn('description', 'text', (col) => col.notNull())
+        .addColumn('instructions', 'text', (col) => col.notNull())
+        .addColumn('enabled', 'integer', (col) => col.notNull())
+        .addColumn('createdAt', 'bigint', (col) => col.notNull())
+        .addColumn('updatedAt', 'bigint', (col) => col.notNull())
+        .execute();
+      await db.schema
+        .createTable('serverSkillOff')
+        .addColumn('userId', 'text', (col) => col.notNull().references('user.id').onDelete('cascade'))
+        .addColumn('skillId', 'text', (col) => col.notNull().references('serverSkill.id').onDelete('cascade'))
+        .addPrimaryKeyConstraint('serverSkillOff_pk', ['userId', 'skillId'])
+        .execute();
+    },
+    async down(db: Kysely<unknown>) {
+      await db.schema.dropTable('serverSkillOff').execute();
+      await db.schema.dropTable('serverSkill').execute();
+      await db.schema.dropIndex('skill_template_idx').execute();
+      await db.schema.alterTable('skill').dropColumn('templateHash').execute();
+      await db.schema.alterTable('skill').dropColumn('templateLang').execute();
+      await db.schema.alterTable('skill').dropColumn('template').execute();
+    },
+  },
 };
 
 // Migrations are bundled into the server build, so they are provided in code

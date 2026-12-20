@@ -37,6 +37,8 @@ interface Stored {
   text: string;
   /** The passage the message will reply to, if the user quoted one. */
   quote?: string;
+  /** The skill the user chose for the message, by name. */
+  skill?: string;
   /** When it was last changed, epoch milliseconds. */
   at: number;
 }
@@ -54,6 +56,7 @@ function read(stored: string): Stored | null {
     return {
       text: parsed.text,
       ...(typeof parsed.quote === 'string' && parsed.quote ? { quote: parsed.quote } : {}),
+      ...(typeof parsed.skill === 'string' && parsed.skill ? { skill: parsed.skill } : {}),
       at: typeof parsed.at === 'number' ? parsed.at : 0,
     };
   } catch {
@@ -95,6 +98,9 @@ export function loadDraft(key: string): string {
   return read(storageKey(key))?.text ?? '';
 }
 
+/** What a draft carries besides its text. */
+type Extra = 'quote' | 'skill';
+
 /**
  * The passage the draft of a chat replies to.
  *
@@ -105,17 +111,21 @@ export function loadDraftQuote(key: string): string {
   return read(storageKey(key))?.quote ?? '';
 }
 
-/** Stores a draft, or forgets it when it holds neither text nor quote. */
-function write(key: string, change: { text?: string; quote?: string }): void {
+/** Stores a draft, or forgets it when it holds neither text, quote nor skill. */
+function write(key: string, change: { text?: string } & Partial<Record<Extra, string>>): void {
   try {
     const stored = read(storageKey(key));
     const text = change.text ?? stored?.text ?? '';
     const quote = change.quote ?? stored?.quote ?? '';
-    if (text.trim() === '' && quote === '') {
+    const skill = change.skill ?? stored?.skill ?? '';
+    if (text.trim() === '' && quote === '' && skill === '') {
       localStorage.removeItem(storageKey(key));
       return;
     }
-    localStorage.setItem(storageKey(key), JSON.stringify({ text, ...(quote ? { quote } : {}), at: Date.now() } satisfies Stored));
+    localStorage.setItem(
+      storageKey(key),
+      JSON.stringify({ text, ...(quote ? { quote } : {}), ...(skill ? { skill } : {}), at: Date.now() } satisfies Stored),
+    );
     // Only a new draft can push the count over the limit.
     if (!stored) {
       prune();
@@ -191,18 +201,34 @@ export function useDraft(key: string): [string, (text: string) => void] {
  * @returns The quote (empty without one) and a setter that also stores it.
  */
 export function useDraftQuote(key: string): [string, (quote: string) => void] {
-  const [state, setState] = useState(() => ({ key, quote: loadDraftQuote(key) }));
+  return useDraftExtra(key, 'quote');
+}
+
+/**
+ * The skill the user chose for a chat's next message, by name, kept with
+ * its draft like a quote.
+ *
+ * @param key - The conversation id, or {@link NEW_CHAT_DRAFT}.
+ * @returns The name (empty without one) and a setter that also stores it.
+ */
+export function useDraftSkill(key: string): [string, (skill: string) => void] {
+  return useDraftExtra(key, 'skill');
+}
+
+function useDraftExtra(key: string, field: Extra): [string, (value: string) => void] {
+  const load = (of: string) => read(storageKey(of))?.[field] ?? '';
+  const [state, setState] = useState(() => ({ key, value: load(key) }));
   let current = state;
   if (state.key !== key) {
-    current = { key, quote: loadDraftQuote(key) };
+    current = { key, value: load(key) };
     setState(current);
   }
-  const setQuote = useCallback(
-    (quote: string) => {
-      saveDraftQuote(key, quote);
-      setState({ key, quote });
+  const setValue = useCallback(
+    (value: string) => {
+      write(key, { [field]: value });
+      setState({ key, value });
     },
-    [key],
+    [key, field],
   );
-  return [current.quote, setQuote];
+  return [current.value, setValue];
 }

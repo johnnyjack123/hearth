@@ -11,7 +11,7 @@ import { Button } from '@/components/ui/button.tsx';
 import { Card, EmptyState, Skeleton } from '@/components/ui/display.tsx';
 import type { MessageKey } from '@/i18n/index.ts';
 import { api, type ChatMessage, errorMessage } from '@/lib/api.ts';
-import { NEW_CHAT_DRAFT, useDraft } from '@/lib/drafts.ts';
+import { NEW_CHAT_DRAFT, useDraft, useDraftSkill } from '@/lib/drafts.ts';
 import { useOffline } from '@/lib/offline.ts';
 import { durations, riseIn, transitions } from '@/lib/motion.ts';
 import { usePreferences, useT } from '@/lib/preferences.tsx';
@@ -21,6 +21,7 @@ import { ModelPicker } from './model-picker.tsx';
 import { linkPlaceholder } from './host-parts.tsx';
 import { useModelSelection } from './model-selection.ts';
 import { ChatOptions } from './chat-options.tsx';
+import { chosenSkill, useSkillChoices } from './skill-picker.tsx';
 import { useOpenRouterHost } from './openrouter-host.tsx';
 import { getChat } from './chat-store.ts';
 import { environmentFromSearch, useLinkOnline, useNewChatEnvironment } from './environment.tsx';
@@ -106,6 +107,8 @@ export function NewChatPage() {
   const { selection, select, models, images, kind, recent } = useModelSelection(null);
   const host = useOpenRouterHost(kind === 'openrouter' ? (selection ?? null) : null);
   const [draft, setDraft] = useDraft(NEW_CHAT_DRAFT);
+  const [skillName, setSkillName] = useDraftSkill(NEW_CHAT_DRAFT);
+  const skillChoices = useSkillChoices();
   const offline = useOffline();
   const [creating, setCreating] = useState(false);
   const {
@@ -157,6 +160,11 @@ export function NewChatPage() {
     if (!selection) {
       return;
     }
+    const skill = skillName ? chosenSkill(skillChoices, skillName) : undefined;
+    if (skillName && !skill) {
+      toast.error(t('errors.skill_unknown'));
+      return;
+    }
     setCreating(true);
     try {
       // Created already linked, so the first message goes to the agent.
@@ -167,8 +175,13 @@ export function NewChatPage() {
         messages: [],
       });
       setDraft('');
+      setSkillName('');
       // Send before navigating: the chat session outlives the page switch.
-      void getChat(conversation.id, [], selection, research, effort, verbosity, tone).chat.sendMessage({ text, files });
+      void getChat(conversation.id, [], selection, research, effort, verbosity, tone).chat.sendMessage({
+        text,
+        files,
+        ...(skill ? { metadata: { skill } } : {}),
+      });
       await navigate({ to: '/c/$conversationId', params: { conversationId: conversation.id } });
     } catch (error) {
       toast.error(errorMessage(t, error));
@@ -230,6 +243,7 @@ export function NewChatPage() {
                         : null
                 }
                 placeholder={environment ? linkPlaceholder(t, environment) : undefined}
+                skills={{ choices: skillChoices, chosen: skillName, onPick: setSkillName, onRemove: () => setSkillName('') }}
                 autoFocus
                 toolbar={
                   <>
@@ -243,6 +257,7 @@ export function NewChatPage() {
                       tone={tone}
                       onToneChange={setTone}
                       host={host}
+                      skill={{ choices: skillChoices, chosen: skillName, onChoose: setSkillName }}
                     />
                     <ModelPicker selection={selection} onSelect={select} groups={models.data} loading={models.isPending} recent={recent} />
                   </>
