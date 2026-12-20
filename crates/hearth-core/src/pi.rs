@@ -34,6 +34,10 @@ pub enum Extension {
     /// web chat, see `pi/documents.ts`. Only for web chats, needs a paired
     /// computer.
     Documents,
+    /// The tool `use_skill`, which loads one of the user's skills from the
+    /// server, see `pi/skills.ts`. Only for web chats, which name the
+    /// skills; needs a paired computer.
+    Skills,
 }
 
 impl Extension {
@@ -44,6 +48,7 @@ impl Extension {
             Extension::Progress => "progress",
             Extension::Memory => "memory",
             Extension::Documents => "documents",
+            Extension::Skills => "skills",
         }
     }
 
@@ -55,6 +60,7 @@ impl Extension {
             Extension::Progress => include_str!("../pi/progress.ts"),
             Extension::Memory => include_str!("../pi/memory.ts"),
             Extension::Documents => include_str!("../pi/documents.ts"),
+            Extension::Skills => include_str!("../pi/skills.ts"),
         }
     }
 
@@ -540,6 +546,11 @@ mod tests {
             Extension::Documents
                 .path()
                 .starts_with("/opt/hearth-tools/hearth/pi-documents-")
+        );
+        assert!(
+            Extension::Skills
+                .path()
+                .starts_with("/opt/hearth-tools/hearth/pi-skills-")
         );
     }
 

@@ -87,6 +87,8 @@ const entries = new Map<string, ChatEntry>();
 
 function refreshConversationList(): void {
   void queryClient.invalidateQueries({ queryKey: queryKeys.conversations, exact: true });
+  // A reply may have saved or changed a flashcard deck.
+  void queryClient.invalidateQueries({ queryKey: queryKeys.artifacts });
 }
 
 /**

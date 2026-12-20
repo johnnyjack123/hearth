@@ -336,6 +336,17 @@ pub(crate) fn ready_harness(
                 )
             ),
         }
+        // The web chat names the skills; pi loads one when a task fits.
+        match pi::Extension::Skills.ensure(&prepared.provider, &prepared.project) {
+            Ok(path) => command.extend(["-e".to_owned(), path]),
+            Err(error) => println!(
+                "{}",
+                tr!(
+                    "pi: Skills nicht geladen: {error}",
+                    "pi: skills not loaded: {error}"
+                )
+            ),
+        }
     }
     if web_chat && harness.llm == Some(LlmWiring::Pi) {
         match pi::Extension::Progress.ensure(&prepared.provider, &prepared.project) {

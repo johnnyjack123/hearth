@@ -8,6 +8,8 @@ import {
   redirect,
 } from '@tanstack/react-router';
 import { AdminPage } from '@/features/admin/admin-page.tsx';
+import { ArtifactsPage } from '@/features/artifacts/artifacts-page.tsx';
+import { DeckPage } from '@/features/artifacts/deck-page.tsx';
 import { AuthLayout } from '@/features/auth/auth-layout.tsx';
 import { LoginPage, RegisterPage } from '@/features/auth/auth-pages.tsx';
 import { ChatPage } from '@/features/chat/chat-page.tsx';
@@ -98,6 +100,18 @@ const deviceRoute = createRoute({
   component: PairingPage,
 });
 
+const artifactsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/artifacts',
+  component: ArtifactsPage,
+});
+
+const deckRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/artifacts/$artifactId',
+  component: DeckPage,
+});
+
 const adminRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/admin',
@@ -120,7 +134,7 @@ const designRoute = createRoute({
 
 const routeTree = rootRoute.addChildren([
   authRoute.addChildren([loginRoute, registerRoute]),
-  appRoute.addChildren([homeRoute, chatRoute, settingsRoute, deviceRoute, adminRoute]),
+  appRoute.addChildren([homeRoute, chatRoute, settingsRoute, deviceRoute, artifactsRoute, deckRoute, adminRoute]),
   designRoute,
 ]);
 

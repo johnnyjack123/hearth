@@ -9,7 +9,7 @@ use crate::gateway::{Gateway, Verdict};
 use crate::http::{self, HeadError, RequestHead, Target};
 use crate::llm::{
     CREDENTIAL_HEADERS, DOCUMENTS_PATH, KNOWN_PATH, LLM_HOST, MEMORY_PATH, PROJECT_HEADER,
-    URL_HEADER, WEB_FETCH_PATH, WEB_SEARCH_PATH, web_fetch_target,
+    SKILLS_PATH, URL_HEADER, WEB_FETCH_PATH, WEB_SEARCH_PATH, web_fetch_target,
 };
 use crate::pattern::Host;
 use crate::policy::Reason;
@@ -598,7 +598,8 @@ fn forward_llm(
     };
     // Paths below `/_` belong to hearth, not to a credential.
     let is_web_fetch = path == WEB_FETCH_PATH;
-    let passes = [WEB_SEARCH_PATH, MEMORY_PATH, DOCUMENTS_PATH].contains(&path.as_str());
+    let passes =
+        [WEB_SEARCH_PATH, MEMORY_PATH, DOCUMENTS_PATH, SKILLS_PATH].contains(&path.as_str());
     if path.starts_with("/_") && !is_web_fetch && !passes {
         let _ = http::write_response(&mut &*client, 404, &[], "Unbekannter Pfad.\n");
         return;

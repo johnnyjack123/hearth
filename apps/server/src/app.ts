@@ -20,6 +20,7 @@ import { llmRoutes } from './routes/llm.ts';
 import { costRoutes } from './routes/costs.ts';
 import { featureRoutes } from './routes/features.ts';
 import { memoryRoutes } from './routes/memories.ts';
+import { artifactRoutes } from './routes/artifacts.ts';
 import { adminSkillRoutes, skillRoutes } from './routes/skills.ts';
 import { suggestionRoutes } from './routes/suggestions.ts';
 import { openRouterRoutes } from './routes/openrouter.ts';
@@ -196,6 +197,7 @@ export function createApp(given: AppDeps, options: CreateAppOptions = {}) {
   api.route('/admin/settings', adminSettingsRoutes(deps));
   api.route('/admin/activity', adminActivityRoutes(deps));
   api.route('/admin/skills', adminSkillRoutes(deps));
+  api.route('/artifacts', artifactRoutes(deps));
   app.route('/api', api);
 
   app.all('/api/*', () => {

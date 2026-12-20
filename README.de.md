@@ -13,6 +13,8 @@ Hearth ist ein selbst gehosteter Chat für große Sprachmodelle. Mehrere Persone
 - Bilder, PDF, Word, Excel und PowerPoint im Chat, mit Texterkennung für gescannte PDFs. Lange Dokumente werden durchsucht statt komplett mitgeschickt.
 - Optionen je Chat: Denktiefe, Antwortlänge und Tonfall. Lange Chats werden automatisch eingedampft und zusammengefasst, damit der Kontext bezahlbar bleibt.
 - Ein Gedächtnis unter Kontrolle des Nutzers, Tags als Ordner und Kosten je Antwort und je Modellaufruf.
+- Skills: Anleitungen für Arten von Aufgaben (Obsidian-Notizen, Lernkarten, Mathe Schritt für Schritt, Mails, Commits …), die Modelle laden, wenn eine Anfrage passt, oder die der Nutzer mit `/` für eine Nachricht wählt. Mitgelieferte folgen neuen Fassungen, bis der Nutzer sie ändert; Admins können Skills für alle anlegen.
+- Lernkarten als Artefakte: Das Modell legt einen Stapel an, der Nutzer lernt ihn in der App und exportiert ihn nach Anki, Obsidian (Spaced Repetition) oder Markdown.
 - OpenRouter-Routing zum günstigsten Anbieter oder zu einem fest gewählten Anbieter je Modell, mit dessen Firmensitz.
 - Konten mit Admin-Rolle, ab Werk geschlossene Registrierung, Zwei-Faktor-Anmeldung und ein Kostendeckel pro Tag.
 - Als App auf Handy und Desktop installierbar (PWA), wenn der Server per HTTPS erreichbar ist. Die Seite hält Abstand zu Notch und Gestenleiste, und die Bildschirmtastatur verdeckt das Eingabefeld nicht. Auf dem Handy bietet die Büroklammer Fotos, Kamera oder Dateien an.

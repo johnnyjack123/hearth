@@ -318,6 +318,21 @@ export interface SkillTable {
   templateHash: string | null;
 }
 
+/** Something a chat made that lives on its own, such as a flashcard deck. */
+export interface ArtifactTable {
+  id: string;
+  userId: string;
+  /** The chat it came from; null once that was deleted. */
+  conversationId: string | null;
+  /** `flashcards`. */
+  kind: string;
+  title: string;
+  /** The content as JSON; for decks `{ cards: Flashcard[] }`. */
+  data: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 /** A skill the admin set up for every account of the server. */
 export interface ServerSkillTable {
   id: string;
@@ -359,5 +374,6 @@ export interface DB {
   openRouterAccess: OpenRouterAccessTable;
   skill: SkillTable;
   serverSkill: ServerSkillTable;
+  artifact: ArtifactTable;
   serverSkillOff: ServerSkillOffTable;
 }

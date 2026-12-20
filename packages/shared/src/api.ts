@@ -37,6 +37,7 @@ export type ApiErrorCode =
   | 'skill_name_taken'
   | 'skill_limit'
   | 'skill_unknown'
+  | 'artifact_limit'
   | 'skill_template_gone'
   | 'cost_limit'
   | 'convert_failed'
@@ -100,6 +101,8 @@ export interface ChatFeatures {
   webFetchOpen: boolean;
   /** The calculator tool (math.js on the server) in ordinary chats. */
   calculator: boolean;
+  /** Chat models save flashcards as decks the user studies and exports (artifacts). */
+  flashcards: boolean;
   /** The memory: chat models and agents may store what the user wants every chat to know. */
   memory: boolean;
   /** The progress list in ordinary chats: the model shows its plan for tasks with several steps. */
@@ -125,6 +128,7 @@ export const DEFAULT_CHAT_FEATURES: ChatFeatures = {
   webFetch: true,
   webFetchOpen: false,
   calculator: true,
+  flashcards: true,
   memory: true,
   progress: true,
   suggestions: true,
@@ -140,6 +144,7 @@ export const updateChatFeaturesSchema = z
     webFetch: z.boolean(),
     webFetchOpen: z.boolean(),
     calculator: z.boolean(),
+    flashcards: z.boolean(),
     memory: z.boolean(),
     progress: z.boolean(),
     suggestions: z.boolean(),

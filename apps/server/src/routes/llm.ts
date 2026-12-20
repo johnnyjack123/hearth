@@ -25,6 +25,9 @@ import { pinnedHost } from '../services/hosts.ts';
 import { addCost, costGuard } from '../services/costs.ts';
 import type { Helpers } from '../helpers/openrouter.ts';
 import { addMemory, removeMemory } from '../services/memories.ts';
+import { listSkills, skillsContext } from '../services/skills.ts';
+import { skillLang } from '../skills/builtin.ts';
+import { findSkill, skillText } from '../skills/tool.ts';
 import { assertEndpointAllowed } from './providers.ts';
 import { defaultTemperature } from '../effort.ts';
 
@@ -309,6 +312,18 @@ export function llmRoutes(deps: AppDeps) {
         }
         throw error;
       }
+    })
+    // `use_skill` of agents (`pi/skills.ts`): one of the skills the device's
+    // owner switched on, as the web chat's tool loads it.
+    .post('/proxy/_skills', async (c) => {
+      const { name } = z.object({ name: z.string().trim().min(1).max(200) }).strict().parse(await c.req.json());
+      const { skills } = skillsContext(await listSkills(db, c.get('owner').id, skillLang(c.req.header('accept-language'))));
+      const skill = findSkill(skills, name);
+      if (!skill) {
+        const names = skills.map((item) => `"${item.name}"`).join(', ');
+        return c.json({ error: names ? `There is no skill "${name}". The skills are: ${names}.` : 'The user has no skills switched on.' }, 404);
+      }
+      return c.json({ name: skill.name, modelText: skillText({ name: skill.name, instructions: skill.instructions }) });
     })
     // `read_document` of agents (`pi/documents.ts`): the documents of the
     // chats whose replies run on this device right now, searched like in the

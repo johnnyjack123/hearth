@@ -272,6 +272,37 @@ function skillStep(payload) {
 }
 
 /**
+ * Flashcards: "Mach mir Lernkarten …" saves a deck with the flashcards tool (one card
+ * with a formula), and the reply after the result points to it.
+ */
+function flashcardsStep(payload) {
+  const last = payload.messages?.at(-1);
+  if (!payload.tools?.some((tool) => tool.function?.name === 'flashcards')) {
+    return null;
+  }
+  // The skills note in front of a first message mentions flashcards too.
+  if (last?.role === 'user' && textOf(last.content).includes('Mach mir Lernkarten')) {
+    return {
+      call: {
+        name: 'flashcards',
+        input: {
+          title: 'Vektoren',
+          cards: [
+            { front: 'Was ist ein Vektor?', back: 'Eine Größe mit **Betrag** und **Richtung**.' },
+            { front: 'Wie berechnet man den Betrag von $\\vec v = (x, y)$?', back: '$|\\vec v| = \\sqrt{x^2 + y^2}$' },
+            { front: 'Was ergibt das Skalarprodukt zweier senkrechter Vektoren?', back: 'Null.' },
+          ],
+        },
+      },
+    };
+  }
+  if (last?.role === 'tool' && textOf(last.content).startsWith('Saved the deck')) {
+    return { text: 'Deine Lernkarten liegen unter Artefakte. Viel Erfolg beim Lernen!' };
+  }
+  return null;
+}
+
+/**
  * Attached files: says whether an image came and what the document's text
  * (converted by the stand-in below) says, so the test sees both arrived.
  */
@@ -453,6 +484,7 @@ http
           calculatorStep(payload) ??
           memoryStep(payload) ??
           skillStep(payload) ??
+          flashcardsStep(payload) ??
           progressStep(payload) ??
           documentStep(payload) ??
           fileStep(payload) ??

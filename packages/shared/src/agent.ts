@@ -41,7 +41,7 @@ import type { InjectionAssessment, InjectionFinding, WebFetchAnswer } from './we
  * Version 13: the device reports a project's workspace again when it changed
  * without a reply (`workspace`), e.g. after the user merged in a terminal.
  */
-export const TUNNEL_VERSION = 13;
+export const TUNNEL_VERSION = 14;
 
 /** Oldest device protocol the server still accepts. */
 export const MIN_TUNNEL_VERSION = 1;
@@ -96,6 +96,13 @@ export const VERSION_HOST_RIGHTS = 12;
 
 /** First protocol in which the device reports a project's workspace on its own (`workspace`). */
 export const VERSION_WORKSPACE_REFRESH = 13;
+
+/**
+ * From this version pi in a web chat has the tool `use_skill`
+ * (`pi/skills.ts`): the server names the user's skills instead of sending
+ * all their instructions with the message.
+ */
+export const VERSION_PI_SKILLS = 14;
 
 /**
  * The pseudo-harness of the direct mode: the server's chat model is the

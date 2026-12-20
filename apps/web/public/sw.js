@@ -28,6 +28,8 @@ const READS = [
   /^\/api\/features$/,
   /^\/api\/features\/default-model$/,
   /^\/api\/devices$/,
+  /^\/api\/artifacts$/,
+  /^\/api\/artifacts\/[^/]+$/,
 ];
 
 self.addEventListener('install', (event) => {
