@@ -13,7 +13,7 @@ use crate::config::AppSource;
 
 /// Protocol version of this hearth. The server greets with its own; the
 /// device speaks the lower of both and only sends what that version knows.
-pub const TUNNEL_VERSION: u32 = 13;
+pub const TUNNEL_VERSION: u32 = 14;
 
 /// Version that brought VM activity, the idle time and `vm.stop`.
 pub const VERSION_VM_CONTROL: u32 = 2;
@@ -71,6 +71,11 @@ pub const VERSION_HOST_RIGHTS: u32 = 12;
 /// ([`DeviceMessage::Workspace`]) when it changed without a reply, e.g. the
 /// user merged the agent's work in a terminal.
 pub const VERSION_WORKSPACE_REFRESH: u32 = 13;
+
+/// Version from which pi in a web chat has the tool `use_skill`
+/// (`pi/skills.ts`): the server then names the user's skills instead of
+/// sending all their instructions with the message.
+pub const VERSION_PI_SKILLS: u32 = 14;
 
 /// The pseudo-harness of the direct mode (`HOST_HARNESS` in
 /// `@hearth/shared`): the server's chat model is the agent, and this

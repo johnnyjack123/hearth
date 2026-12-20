@@ -76,7 +76,14 @@ await page.evaluateOnNewDocument(() => localStorage.setItem('hearth.locale', 'de
 const quiet = () => localStorage.setItem('hearth.liveEvents', 'off');
 let quietScript = await page.evaluateOnNewDocument(quiet);
 
+// E2E_ONLY=<part of a step's name> runs only matching steps, after the two
+// that set up the account and the provider: a quick check when memory is short.
+const ONLY = process.env.E2E_ONLY?.toLowerCase();
+const SETUP_STEPS = ['register first user', 'add openai-compatible provider'];
 const step = async (name, fn) => {
+  if (ONLY && !SETUP_STEPS.includes(name) && !name.toLowerCase().includes(ONLY)) {
+    return;
+  }
   const started = Date.now();
   try {
     await fn();
@@ -1366,6 +1373,119 @@ try {
     }
   });
 
+  await step('flashcards: the model saves a deck, the user studies and exports it under Artifacts', async () => {
+    await page.goto(BASE, { waitUntil: 'networkidle0' });
+    await page.type('textarea', 'Mach mir Lernkarten zu Vektoren.');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => location.pathname.startsWith('/c/'), { timeout: 10_000 });
+    const chatPath = await page.evaluate(() => location.pathname);
+    await waitForText('Deine Lernkarten liegen unter Artefakte.', 15_000);
+    await page.waitForSelector('[data-flashcards-call] [data-study-deck]', { timeout: 5_000 });
+    await waitForText('Lernkarten: Vektoren', 5_000);
+    // The deck shows in the sidebar.
+    await page.waitForSelector('[data-artifacts-nav] [data-artifact-link="Vektoren"]', { timeout: 5_000 });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await shot('56-flashcards-in-chat');
+
+    // Exports go through the browser's download; the test reads them instead.
+    await page.evaluate(() => {
+      window.__downloads = [];
+      const click = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        if (this.download) {
+          window.__downloads.push(fetch(this.href).then(async (response) => ({ name: this.download, text: await response.text() })));
+          return;
+        }
+        return click.call(this);
+      };
+    });
+    async function exported(format) {
+      await page.click('[data-flashcards-call] [data-deck-export]');
+      await page.click(`[role=menu] [data-export="${format}"]`);
+      await page.waitForFunction(() => window.__downloads.length > 0, { timeout: 5_000 });
+      const file = await page.evaluate(async () => window.__downloads.shift());
+      await page.waitForSelector('[role=menu]', { hidden: true, timeout: 5_000 });
+      return file;
+    }
+    const anki = await exported('anki');
+    if (anki.name !== 'Vektoren.txt' || !anki.text.startsWith('#separator:tab\n#html:true\n#deck:Vektoren\n') || !anki.text.includes('\\(|\\vec v| = \\sqrt{x^2 + y^2}\\)')) {
+      throw new Error(`unexpected Anki export: ${JSON.stringify(anki)}`);
+    }
+    const sr = await exported('obsidian');
+    if (sr.name !== 'Vektoren.md' || !sr.text.includes('#flashcards/Vektoren') || !sr.text.includes('Was ist ein Vektor?::Eine Größe mit **Betrag** und **Richtung**.')) {
+      throw new Error(`unexpected Spaced Repetition export: ${JSON.stringify(sr)}`);
+    }
+    const markdown = await exported('markdown');
+    if (!markdown.text.includes('\nformat: hearth-flashcards/1\n') || !markdown.text.includes('## Karte 1')) {
+      throw new Error(`unexpected Markdown export: ${JSON.stringify(markdown)}`);
+    }
+
+    // Studying: turn, answer, the missed card comes again in a second round.
+    await page.click('[data-flashcards-call] [data-study-deck]');
+    await page.waitForSelector('[data-study-card="front"]', { timeout: 10_000 });
+    await waitForText('Karte 1 von 3', 5_000);
+    await shot('57-flashcards-study-front');
+    await page.keyboard.press('Space');
+    await page.waitForSelector('[data-study-card="back"]', { timeout: 5_000 });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await shot('57b-flashcards-study-back');
+    await page.click('[data-answer="no"]');
+    await waitForText('Karte 2 von 3', 5_000);
+    await page.click('[data-flip]');
+    await page.keyboard.press('2');
+    await waitForText('Karte 3 von 3', 5_000);
+    await page.keyboard.press('Space');
+    await page.keyboard.press('ArrowRight');
+    await waitForText('Runde 2', 5_000);
+    await page.keyboard.press('Space');
+    await page.click('[data-answer="yes"]');
+    await page.waitForSelector('[data-study-done]', { timeout: 5_000 });
+    await waitForText('2 von 3 Karten beim ersten Mal gewusst.', 5_000);
+    await shot('57c-flashcards-done');
+    // The answers moved the stages on the server.
+    const boxes = await page.evaluate(async () => {
+      const id = location.pathname.split('/').at(-1);
+      const deck = await (await fetch(`/api/artifacts/${id}`)).json();
+      return deck.cards.map((card) => card.box).sort();
+    });
+    if (JSON.stringify(boxes) !== '[1,1,1]') {
+      throw new Error(`unexpected stages after studying: ${JSON.stringify(boxes)}`);
+    }
+
+    // The cards: edit one, add one.
+    await page.click('[role=tab]:nth-of-type(2)');
+    await page.waitForSelector('[data-card-row="3"]', { timeout: 5_000 });
+    await page.click('[data-add-card]');
+    await page.waitForSelector('[role=dialog] textarea[name="card-front"]', { timeout: 5_000 });
+    await page.type('[role=dialog] textarea[name="card-front"]', 'Was ist ein Einheitsvektor?');
+    await page.type('[role=dialog] textarea[name="card-back"]', 'Ein Vektor mit Betrag 1.');
+    await page.click('[role=dialog] button[type=submit]');
+    await page.waitForSelector('[role=dialog]', { hidden: true, timeout: 5_000 });
+    await page.waitForSelector('[data-card-row="4"]', { timeout: 5_000 });
+    await shot('57d-flashcards-cards');
+
+    // The overview lists it, and the deck outlives its chat.
+    await page.goto(`${BASE}/artifacts`, { waitUntil: 'networkidle0' });
+    await page.waitForSelector('[data-artifact-list] a[href^="/artifacts/"]', { timeout: 5_000 });
+    await waitForText('0 von 4 gelernt', 5_000);
+    await shot('58-artifacts-overview');
+    await page.evaluate(async (chat) => {
+      await fetch(`/api/conversations/${chat.split('/').at(-1)}`, { method: 'DELETE' });
+    }, chatPath);
+    await page.goto(`${BASE}/artifacts`, { waitUntil: 'networkidle0' });
+    await page.click('[data-artifact-list] a[href^="/artifacts/"]');
+    await waitForText('Chat gelöscht', 5_000);
+
+    // Deleting the deck takes it out of the sidebar.
+    await page.click('main button[aria-label="Weitere Aktionen"]');
+    await page.click('[role=menuitem]:last-of-type');
+    await page.waitForSelector('[role=alertdialog]', { timeout: 5_000 });
+    await page.click('[role=alertdialog] button:last-of-type');
+    await page.waitForFunction(() => location.pathname === '/artifacts', { timeout: 5_000 });
+    await page.waitForSelector('[data-artifacts-nav]', { hidden: true, timeout: 5_000 });
+    await waitForText('Noch keine Artefakte', 5_000);
+  });
+
   await step('images and documents in an ordinary chat', async () => {
     // A real picture (the screenshot just taken) and a document the
     // stand-in converter turns into Markdown.
@@ -2071,10 +2191,11 @@ try {
       await waitForText('Neuer Chat läuft in demo.');
       const prompts = received.filter((message) => message.type === 'session.prompt');
       const fresh = prompts.at(-1);
-      // A new chat tells pi the skills whole: it has no tool to load them.
+      // A new chat names the skills; pi loads one with its use_skill.
       if (
         !fresh?.text.endsWith('\n\nNeu mit Umgebung') ||
-        !fresh.text.includes('Skill "obsidian-flow", for:') ||
+        !fresh.text.includes('\n- obsidian-flow: ') ||
+        fresh.text.includes('Skill "obsidian-flow", for:') ||
         fresh.project !== 'demo' ||
         fresh.session === prompts[0]?.session
       ) {

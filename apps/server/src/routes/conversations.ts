@@ -27,6 +27,7 @@ import {
   type Verbosity,
   WEB_FETCH_DECISIONS,
   type WebFetchDecision,
+  VERSION_PI_SKILLS,
 } from '@hearth/shared';
 import { UI_MESSAGE_STREAM_HEADERS } from 'ai';
 import { Hono } from 'hono';
@@ -637,7 +638,10 @@ export function conversationRoutes(deps: AppDeps) {
         const memoryUpdate = memory ? memoryNote(lastMemoryHash, memory) : null;
         const lastSkillsHash = previous.findLast((message) => message.role === 'user' && message.metadata?.skillsHash !== undefined)?.metadata
           ?.skillsHash;
-        const skillsUpdate = skillsNote(lastSkillsHash, skills, agentLink ? 'full' : 'list');
+        // Agents from protocol 14 load a skill with their own use_skill
+        // (`pi/skills.ts`); older ones get every instruction.
+        const skillsForm = agentLink && !hub.speaks(agentLink.deviceId, VERSION_PI_SKILLS) ? 'full' : 'list';
+        const skillsUpdate = skillsNote(lastSkillsHash, skills, skillsForm);
         const verbosity = body.verbosity ?? DEFAULT_VERBOSITY;
         const tone = body.tone ?? DEFAULT_TONE;
         const quote = body.quote?.trim() ?? '';
@@ -728,7 +732,7 @@ export function conversationRoutes(deps: AppDeps) {
             thinking: body.effort ?? AGENT_DEFAULT_THINKING,
             // An agent whose session starts anew (lost with the VM) reads the
             // history instead, with the memories in front.
-            history: withBlocks(transcript(previous), [memoryUpdate ? null : memory?.block, skillsUpdate ? null : skills.full]),
+            history: withBlocks(transcript(previous), [memoryUpdate ? null : memory?.block, skillsUpdate ? null : skills[skillsForm]]),
             model: { credentialId: row.id, modelId: body.modelId, ...(Object.keys(info).length > 0 ? { info } : {}) },
             autosync: link.autosync,
             // The device fetches them and puts them where the agent can read them.
@@ -814,6 +818,7 @@ export function conversationRoutes(deps: AppDeps) {
           memory: features.memory ? { userId: user.id } : null,
           skills: skills.skills.length > 0 ? skills.skills : null,
           progress: features.progress,
+          flashcards: features.flashcards ? { userId: user.id } : null,
           host:
             hostLink && hostInfo
               ? {

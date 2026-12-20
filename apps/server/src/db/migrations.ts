@@ -471,6 +471,27 @@ const migrations: Record<string, Migration> = {
       await db.schema.alterTable('skill').dropColumn('template').execute();
     },
   },
+  '0025_artifacts': {
+    async up(db: Kysely<unknown>) {
+      // What a chat made that lives on its own: flashcard decks for now.
+      // A deck outlives its chat.
+      await db.schema
+        .createTable('artifact')
+        .addColumn('id', 'text', (col) => col.primaryKey())
+        .addColumn('userId', 'text', (col) => col.notNull().references('user.id').onDelete('cascade'))
+        .addColumn('conversationId', 'text', (col) => col.references('conversation.id').onDelete('set null'))
+        .addColumn('kind', 'text', (col) => col.notNull())
+        .addColumn('title', 'text', (col) => col.notNull())
+        .addColumn('data', 'text', (col) => col.notNull())
+        .addColumn('createdAt', 'bigint', (col) => col.notNull())
+        .addColumn('updatedAt', 'bigint', (col) => col.notNull())
+        .execute();
+      await db.schema.createIndex('artifact_user_idx').on('artifact').columns(['userId', 'updatedAt']).execute();
+    },
+    async down(db: Kysely<unknown>) {
+      await db.schema.dropTable('artifact').execute();
+    },
+  },
 };
 
 // Migrations are bundled into the server build, so they are provided in code

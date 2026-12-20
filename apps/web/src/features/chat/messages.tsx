@@ -29,6 +29,7 @@ import { DocumentRead } from './document-read.tsx';
 import { asDynamicTool, HostApprovalCard, isHostToolPart, linkLabel } from './host-parts.tsx';
 import { MemoryCall, memoryCallView } from './memory-call.tsx';
 import { SkillCall } from './skill-call.tsx';
+import { FlashcardsCall } from '../artifacts/flashcards-call.tsx';
 import { ReplyQuote } from './reply-quote.tsx';
 import { ChosenSkillChip } from './skill-picker.tsx';
 import { TakeoverCard } from './takeover-card.tsx';
@@ -213,6 +214,10 @@ function AssistantMessage({
         if (part.type === 'dynamic-tool' && (part.toolName === REMEMBER_TOOL || part.toolName === FORGET_TOOL)) {
           return <MemoryCall key={part.toolCallId} {...memoryCallView(part.toolName, part, streaming)} />;
         }
+        // pi's use_skill (`pi/skills.ts`) reads like the chat model's.
+        if (part.type === 'dynamic-tool' && part.toolName === USE_SKILL_TOOL) {
+          return <SkillCall key={part.toolCallId} part={part} streaming={streaming} />;
+        }
         if (part.type === 'dynamic-tool' && part.toolName === 'read_document') {
           return <DocumentRead key={part.toolCallId} part={part} streaming={streaming} />;
         }
@@ -245,6 +250,9 @@ function AssistantMessage({
         }
         if (part.type === `tool-${USE_SKILL_TOOL}`) {
           return <SkillCall key={part.toolCallId} part={part} streaming={streaming} />;
+        }
+        if (part.type === 'tool-flashcards') {
+          return <FlashcardsCall key={part.toolCallId} part={part} streaming={streaming} />;
         }
         if (part.type === 'tool-read_document') {
           return <DocumentRead key={part.toolCallId} part={part} streaming={streaming} />;

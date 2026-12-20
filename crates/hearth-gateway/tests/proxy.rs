@@ -574,6 +574,14 @@ fn web_fetch_hosts_pass_the_rules_first() {
     assert_eq!(document.status, 200);
     let head = heads.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(head[0], "POST /api/llm/_documents HTTP/1.1");
+    // Nor does loading a skill.
+    let skill = request(
+        proxy,
+        "POST http://llm.hearth/_skills HTTP/1.1\r\nContent-Length: 0\r\n\r\n",
+    );
+    assert_eq!(skill.status, 200);
+    let head = heads.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(head[0], "POST /api/llm/_skills HTTP/1.1");
     // Once the host named the project, the server hears it with every
     // request, never the project an agent claims.
     control.send("project bildbearbeitung");
@@ -597,6 +605,7 @@ fn web_fetch_hosts_pass_the_rules_first() {
         "/_web/search?x=1",
         "/_memory/x",
         "/_documents/x",
+        "/_skills/x",
         "/_x",
     ] {
         let response = request(

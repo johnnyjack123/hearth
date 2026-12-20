@@ -45,7 +45,11 @@ export function useLiveSync(): void {
     }
     const build = pageBuild();
     let offered = false;
-    const refreshList = () => void queryClient.invalidateQueries({ queryKey: queryKeys.conversations, exact: true });
+    const refreshList = () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.conversations, exact: true });
+      // A reply may have saved a deck; a change of one comes as a list event.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.artifacts });
+    };
 
     return connectLiveEvents((signal) => {
       switch (signal.type) {

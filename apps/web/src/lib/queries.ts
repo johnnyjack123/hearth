@@ -19,6 +19,8 @@ export const queryKeys = {
   memories: ['memories'] as const,
   skills: ['skills'] as const,
   adminSkills: ['admin', 'skills'] as const,
+  artifacts: ['artifacts'] as const,
+  artifact: (id: string) => ['artifacts', id] as const,
   costs: ['costs'] as const,
   hostCheck: ['openrouter-access', 'status'] as const,
   features: ['features'] as const,
@@ -162,6 +164,25 @@ export function useDevices(live = false) {
 export function useSkills() {
   const { locale } = usePreferences();
   return useQuery({ queryKey: queryKeys.skills, queryFn: () => api.skills.list(locale) });
+}
+
+/**
+ * The user's artifacts (flashcard decks), newest change first.
+ *
+ * @returns The query result.
+ */
+export function useArtifacts() {
+  return useQuery({ queryKey: queryKeys.artifacts, queryFn: () => api.artifacts.list() });
+}
+
+/**
+ * A flashcard deck with its cards.
+ *
+ * @param id - The deck.
+ * @returns The query result.
+ */
+export function useDeck(id: string) {
+  return useQuery({ queryKey: queryKeys.artifact(id), queryFn: () => api.artifacts.get(id) });
 }
 
 /**

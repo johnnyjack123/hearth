@@ -73,6 +73,7 @@ import { createHostTools, type HostCallRequest, type HostCallResult, hostInstruc
 import { calculatorText, createCalculatorTool } from '../calculator/tool.ts';
 import { createMemoryTools, MEMORY_INSTRUCTIONS, MemoryError, memoryText } from '../memory/tool.ts';
 import { createSkillTool, SKILL_INSTRUCTIONS, SkillError, skillText } from '../skills/tool.ts';
+import { createFlashcardsTool, FLASHCARDS_INSTRUCTIONS, FLASHCARDS_TOOL, FlashcardsError, type FlashcardsOutput, flashcardsText } from '../artifacts/tool.ts';
 import { createProgressTool, PROGRESS_INSTRUCTIONS, PROGRESS_TOOL, type ProgressOutput, progressText } from '../progress/tool.ts';
 
 const INSTRUCTIONS = [
@@ -326,6 +327,7 @@ const REMEMBER_PART = `tool-${REMEMBER_TOOL}`;
 const FORGET_PART = `tool-${FORGET_TOOL}`;
 const PROGRESS_PART = `tool-${PROGRESS_TOOL}`;
 const USE_SKILL_PART = `tool-${USE_SKILL_TOOL}`;
+const FLASHCARDS_PART = `tool-${FLASHCARDS_TOOL}`;
 const READ_DOCUMENT_PART = `tool-${READ_DOCUMENT_TOOL}`;
 const HOST_TOOL_PARTS = new Set<string>(HOST_TOOLS.map((name) => `tool-${name}`));
 
@@ -360,6 +362,10 @@ function serverToolText(part: ChatMessage['parts'][number]): string {
   }
   if (part.type === PROGRESS_PART) {
     return `[Earlier, progress${output ? `: ${progressText(output as unknown as ProgressOutput)}` : ''}]`;
+  }
+  if (part.type === FLASHCARDS_PART) {
+    const outcome = error ?? (output ? flashcardsText(output as unknown as FlashcardsOutput) : '');
+    return `[Earlier, flashcards${outcome ? `: ${shorten(outcome)}` : ''}]`;
   }
   if (part.type === USE_SKILL_PART) {
     const outcome = error ?? (output ? skillText(output as unknown as SkillToolOutput) : '');
@@ -516,6 +522,7 @@ export function describeStreamError(error: unknown): string {
     error instanceof CalculatorError ||
     error instanceof MemoryError ||
     error instanceof SkillError ||
+    error instanceof FlashcardsError ||
     error instanceof DocumentError
   ) {
     return error.message;
@@ -600,6 +607,8 @@ export interface StreamChatOptions {
   skills?: Skill[] | null;
   /** The progress list for tasks with several steps; off when an admin switched it off. */
   progress?: boolean;
+  /** Whose flashcard decks the model saves; null when the user switched the tool off. */
+  flashcards?: { userId: string } | null;
   /**
    * The direct mode: the chat is linked to a project whose device runs the
    * model's file and shell tools. `call` sends one to the device; the
@@ -735,6 +744,7 @@ export async function streamChat(options: StreamChatOptions): Promise<Response> 
     ...(options.memory ? createMemoryTools(db, options.memory.userId, conversationId) : {}),
     ...(options.skills ? createSkillTool(options.skills) : {}),
     ...(options.progress ? { [PROGRESS_TOOL]: createProgressTool() } : {}),
+    ...(options.flashcards ? { [FLASHCARDS_TOOL]: createFlashcardsTool(db, options.flashcards.userId, conversationId) } : {}),
     // Only in chats with a long document: the tool list changes once, when
     // the first one is attached.
     ...(longDocuments
@@ -774,6 +784,7 @@ export async function streamChat(options: StreamChatOptions): Promise<Response> 
       FORGET_TOOL,
       USE_SKILL_TOOL,
       PROGRESS_TOOL,
+      FLASHCARDS_TOOL,
       READ_DOCUMENT_TOOL,
       ...HOST_TOOLS,
     ].filter(
@@ -791,6 +802,7 @@ export async function streamChat(options: StreamChatOptions): Promise<Response> 
     ...(options.memory ? [MEMORY_INSTRUCTIONS] : []),
     ...(options.skills ? [SKILL_INSTRUCTIONS] : []),
     ...(options.progress ? [PROGRESS_INSTRUCTIONS] : []),
+    ...(options.flashcards ? [FLASHCARDS_INSTRUCTIONS] : []),
     ...(options.host ? [hostInstructions(options.host.info)] : []),
   ].join(' ');
 

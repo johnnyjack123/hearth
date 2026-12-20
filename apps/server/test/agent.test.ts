@@ -967,32 +967,55 @@ data: [DONE]
     expect((await load(conversation.id)).messages[0]?.metadata?.quote).toBe('npm test läuft\n\nin der Sandbox');
   });
 
-  it('gives pi the user’s skills whole, once', async () => {
+  it('names the skills to pi, which loads one through the server; an older hearth gets them whole', async () => {
     await server.request('POST', '/api/skills', {
       cookie,
       body: { name: 'Obsidian', description: 'Für Notizen in Obsidian.', instructions: 'Formeln in $$ auf eigenen Zeilen.' },
     });
-    const { deviceId, userId } = await pair();
-    const device = connect(server.hub, deviceId, userId);
-    device.hello();
-    const conversation = await newConversation();
-    await server.request('PUT', `/api/conversations/${conversation.id}/link`, { cookie, body: { deviceId, project: 'demo', harness: 'pi' } });
-    device.onPrompt = (prompt) => device.emit(prompt.session, { type: 'done', aborted: false });
-    const send = async (text: string) => {
-      const reply = await server.request('POST', `/api/conversations/${conversation.id}/chat`, {
-        cookie,
-        body: { message: { id: `m-${text.length}`, role: 'user', parts: [{ type: 'text', text }] }, credentialId: credential.id, modelId: 'mock-1' },
-      });
-      expect(reply.status).toBe(200);
-      await reply.text();
-      const prompt = device.received.filter((m) => m.type === 'session.prompt').at(-1);
-      return prompt?.type === 'session.prompt' ? prompt.text : '';
+    const { token, deviceId, userId } = await pair();
+    const run = async (version: number) => {
+      const device = connect(server.hub, deviceId, userId);
+      device.say({ type: 'hello', version, projects: [PROJECT] });
+      const conversation = await newConversation();
+      await server.request('PUT', `/api/conversations/${conversation.id}/link`, { cookie, body: { deviceId, project: 'demo', harness: 'pi' } });
+      device.onPrompt = (prompt) => device.emit(prompt.session, { type: 'done', aborted: false });
+      return async (text: string) => {
+        const reply = await server.request('POST', `/api/conversations/${conversation.id}/chat`, {
+          cookie,
+          body: { message: { id: `m${version}-${text.length}`, role: 'user', parts: [{ type: 'text', text }] }, credentialId: credential.id, modelId: 'mock-1' },
+        });
+        expect(reply.status).toBe(200);
+        await reply.text();
+        const prompt = device.received.filter((m) => m.type === 'session.prompt').at(-1);
+        return prompt?.type === 'session.prompt' ? prompt.text : '';
+      };
     };
-    // pi has no tool to load them, so the instructions come along.
+
+    // pi with use_skill (protocol 14) reads names and loads the rest.
+    const send = await run(TUNNEL_VERSION);
     const first = await send('Notiz bitte');
-    expect(first).toContain('Skill "Obsidian", for: Für Notizen in Obsidian.\n~~~\nFormeln in $$ auf eigenen Zeilen.\n~~~');
+    expect(first).toContain('\n- Obsidian: Für Notizen in Obsidian.');
+    expect(first).not.toContain('Formeln in $$');
     expect(first.endsWith('Notiz bitte')).toBe(true);
     expect(await send('Danke')).toBe('Danke');
+    const headers = { origin: '', authorization: `Bearer ${token}` };
+    const loaded = await server.request('POST', '/api/llm/proxy/_skills', { headers, body: { name: '„obsidian“' } });
+    expect(loaded.status).toBe(200);
+    expect(await loaded.json()).toEqual({
+      name: 'Obsidian',
+      modelText: 'Skill "Obsidian". Follow these instructions for this task:\n\nFormeln in $$ auf eigenen Zeilen.',
+    });
+    const unknown = await server.request('POST', '/api/llm/proxy/_skills', { headers, body: { name: 'Haiku' } });
+    expect(unknown.status).toBe(404);
+    expect(((await unknown.json()) as { error: string }).error).toContain('"Obsidian"');
+    // Only the device token opens it, never the browser's session.
+    expect((await server.request('POST', '/api/llm/proxy/_skills', { cookie, body: { name: 'Obsidian' } })).status).toBe(401);
+
+    // Without the tool (protocol 13) the instructions come along.
+    const old = await run(13);
+    const whole = await old('Notiz bitte');
+    expect(whole).toContain('Skill "Obsidian", for: Für Notizen in Obsidian.\n~~~\nFormeln in $$ auf eigenen Zeilen.\n~~~');
+    expect(await old('Danke')).toBe('Danke');
   });
 
   it('lets the agent search only while a reply runs in research mode', async () => {

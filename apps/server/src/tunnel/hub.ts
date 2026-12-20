@@ -570,6 +570,18 @@ export class DeviceHub {
   }
 
   /**
+   * Whether a connected device speaks at least a protocol version.
+   *
+   * @param deviceId - Device id.
+   * @param version - The version a feature needs.
+   * @returns False while the device is offline or has not greeted yet.
+   */
+  speaks(deviceId: string, version: number): boolean {
+    const connection = this.#devices.get(deviceId);
+    return connection?.greeted === true && connection.version >= version;
+  }
+
+  /**
    * Checks that a device takes files with a prompt; call before storing the
    * message, so an old device leaves no unanswered one behind.
    *

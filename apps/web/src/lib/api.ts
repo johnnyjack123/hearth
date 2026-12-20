@@ -6,6 +6,7 @@ import type {
   ApprovalDecision,
   AppsSetResult,
   AppTemplate,
+  ArtifactSummary,
   ChatFeatures,
   ChatFile,
   CompactRequestBody,
@@ -24,6 +25,9 @@ import type {
   HostDecision,
   HostGrants,
   DeviceSummary,
+  Flashcard,
+  FlashcardDeck,
+  FlashcardReview,
   Inspection,
   LinkConversationInput,
   Memory,
@@ -41,6 +45,7 @@ import type {
   SuggestionsResponse,
   UpdateAppTemplateInput,
   UpdateChatFeatures,
+  UpdateDeckInput,
   UpdateDeviceInput,
   UpdateLinkInput,
   UpdateProviderCredentialInput,
@@ -218,6 +223,16 @@ export const api = {
     settle: (id: string, action: 'adopt' | 'keep') => request<Skill>('POST', `/skills/${encodeURIComponent(id)}/template`, { action }),
     /** Switches a skill of the admin on or off for the signed-in user. */
     setServer: (id: string, enabled: boolean) => request<Skill>('PUT', `/skills/server/${encodeURIComponent(id)}`, { enabled }),
+  },
+  artifacts: {
+    list: () => request<ArtifactSummary[]>('GET', '/artifacts'),
+    get: (id: string) => request<FlashcardDeck>('GET', `/artifacts/${encodeURIComponent(id)}`),
+    update: (id: string, input: UpdateDeckInput) => request<FlashcardDeck>('PATCH', `/artifacts/${encodeURIComponent(id)}`, input),
+    /** Records "knew it" or "did not know" for one card while studying. */
+    review: (id: string, review: FlashcardReview) => request<Flashcard>('POST', `/artifacts/${encodeURIComponent(id)}/review`, review),
+    /** Sets every card back to the first stage. */
+    reset: (id: string) => request<FlashcardDeck>('POST', `/artifacts/${encodeURIComponent(id)}/reset`),
+    remove: (id: string) => request<void>('DELETE', `/artifacts/${encodeURIComponent(id)}`),
   },
   adminSkills: {
     list: () => request<Skill[]>('GET', '/admin/skills'),

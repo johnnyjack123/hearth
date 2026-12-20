@@ -14,7 +14,7 @@ import { DefaultModelCard } from './default-model.tsx';
 type Feature = keyof ChatFeatures;
 
 /** The switches of one card, each with its label and hint. */
-const TOOLS: Feature[] = ['webFetch', 'webFetchOpen', 'calculator', 'memory', 'progress', 'suggestions'];
+const TOOLS: Feature[] = ['webFetch', 'webFetchOpen', 'calculator', 'flashcards', 'memory', 'progress', 'suggestions'];
 
 /** Switches that only mean something while another one is on. */
 const DEPENDS_ON: Partial<Record<Feature, Feature>> = {

@@ -5,6 +5,7 @@ import { Logo } from '@/components/brand/logo.tsx';
 import { Button } from '@/components/ui/button.tsx';
 import { Input } from '@/components/ui/input.tsx';
 import { useT } from '@/lib/preferences.tsx';
+import { ArtifactsNav } from '../artifacts/artifacts-nav.tsx';
 import { ConversationList } from './conversation-list.tsx';
 import { UserMenu } from './user-menu.tsx';
 
@@ -50,6 +51,7 @@ export function Sidebar() {
       </div>
 
       <nav aria-label={t('nav.chats')} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3">
+        <ArtifactsNav query={query} />
         <ConversationList query={query} />
       </nav>
 

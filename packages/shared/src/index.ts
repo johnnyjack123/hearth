@@ -11,3 +11,5 @@ export * from './web-fetch.ts';
 export * from './version.ts';
 export * from './web-search.ts';
 export * from './skill-file.ts';
+export * from './artifacts.ts';
+export * from './flashcard-export.ts';
