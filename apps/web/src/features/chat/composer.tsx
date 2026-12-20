@@ -28,6 +28,7 @@ import { useT } from '@/lib/preferences.tsx';
 import { cn } from '@/lib/utils.ts';
 import { AttachmentList, useAttachments } from './attachments.tsx';
 import { ReplyQuote } from './reply-quote.tsx';
+import { ChosenSkillChip, matchSkills, SKILL_MENU_ID, type SkillChoice, SkillMenu, skillOptionId, skillQuery } from './skill-picker.tsx';
 
 /**
  * Props of {@link Composer}.
@@ -58,6 +59,13 @@ export interface ComposerProps {
    * caller sends it along. Escape in the input drops it, as the × does.
    */
   quote?: { text: string; onRemove: () => void } | null;
+  /**
+   * Skills for the next message: typing `/` at the start lists the
+   * `choices`, taking one calls `onPick` and empties the box; `chosen` is
+   * shown above the input until `onRemove` (×, or Escape in the input).
+   * Missing: no skills.
+   */
+  skills?: { choices: readonly SkillChoice[]; chosen: string; onPick: (name: string) => void; onRemove: () => void };
   /** Placeholder instead of the default one, e.g. for a linked agent. */
   placeholder?: string;
   /**
@@ -97,6 +105,7 @@ export function Composer({
   autoFocus,
   focusKey,
   quote,
+  skills,
   placeholder,
   files,
 }: ComposerProps) {
@@ -117,6 +126,15 @@ export function Composer({
   }, [focusKey]);
   const attachments = useAttachments();
   const [dragging, setDragging] = useState(false);
+  // The skill list while the box holds "/…"; Escape hides it until the text changes.
+  const query = skills ? skillQuery(value) : null;
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const [activeSkill, setActiveSkill] = useState(0);
+  const matches = query === null || !skills ? [] : matchSkills(skills.choices, query);
+  // Right after the slash the list shows even when empty, to say there is
+  // nothing to choose; a search without a match is just text.
+  const menuOpen = query !== null && dismissed !== value && (matches.length > 0 || query === '');
+  const active = Math.min(activeSkill, Math.max(0, matches.length - 1));
   // A blind model gets no images; the user removes them or picks another model.
   const blocked =
     blockedReason ??
@@ -139,6 +157,12 @@ export function Composer({
     // It scrolls only once the content is taller than the max height.
     textarea.style.overflowY = height > textarea.clientHeight ? 'auto' : 'hidden';
   }, [value]);
+
+  function pickSkill(choice: SkillChoice) {
+    skills?.onPick(choice.name);
+    onValueChange('');
+    setActiveSkill(0);
+  }
 
   function submit(event?: FormEvent) {
     event?.preventDefault();
@@ -176,9 +200,33 @@ export function Composer({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (menuOpen && !event.nativeEvent.isComposing) {
+      const choice = matches[active];
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        const step = event.key === 'ArrowDown' ? 1 : -1;
+        setActiveSkill((active + step + matches.length) % Math.max(1, matches.length));
+        return;
+      }
+      if ((event.key === 'Enter' || event.key === 'Tab') && !event.shiftKey && choice) {
+        event.preventDefault();
+        pickSkill(choice);
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setDismissed(value);
+        return;
+      }
+    }
     if (event.key === 'Escape' && quote && !event.nativeEvent.isComposing) {
       event.preventDefault();
       quote.onRemove();
+      return;
+    }
+    if (event.key === 'Escape' && skills?.chosen && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      skills.onRemove();
       return;
     }
     // On a touch screen the keyboard's Enter starts a new line, as in a
@@ -229,11 +277,20 @@ export function Composer({
       )}
     >
       {quote ? <ReplyQuote text={quote.text} onRemove={quote.onRemove} className="mx-3 mt-3 bg-muted text-muted-foreground" /> : null}
+      {skills?.chosen ? <ChosenSkillChip name={skills.chosen} onRemove={skills.onRemove} className="mx-3 mt-3 self-start" /> : null}
+      {menuOpen ? (
+        <SkillMenu choices={matches} active={active} onPick={pickSkill} onHover={setActiveSkill} empty={skills?.choices.length === 0} />
+      ) : null}
       {files ? <AttachmentList items={attachments.items} onRemove={attachments.remove} /> : null}
       <textarea
         ref={textareaRef}
         value={value}
-        onChange={(event) => onValueChange(event.target.value)}
+        aria-controls={menuOpen && matches.length > 0 ? SKILL_MENU_ID : undefined}
+        aria-activedescendant={menuOpen && matches.length > 0 ? skillOptionId(active) : undefined}
+        onChange={(event) => {
+          onValueChange(event.target.value);
+          setActiveSkill(0);
+        }}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
         placeholder={placeholder ?? t('chat.placeholder')}

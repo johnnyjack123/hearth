@@ -1225,9 +1225,10 @@ try {
     }
   });
 
-  await step('skills: the Obsidian one comes with the account, own ones are added, a chat loads one', async () => {
+  await step('skills: templates come with the account, own ones are added and imported, a chat loads one', async () => {
     await page.goto(`${BASE}/settings?tab=skills`, { waitUntil: 'networkidle0' });
-    await page.waitForSelector('[data-skill="Obsidian- und Markdown-Notizen"]', { timeout: 5_000 });
+    await page.waitForSelector('[data-skill="obsidian-flow"]', { timeout: 5_000 });
+    await page.waitForSelector('[data-skill="math-flow"]', { timeout: 5_000 });
     await shot('55-skills');
     // An own skill, switched off again from the list.
     await page.click('::-p-text(Skill anlegen)');
@@ -1244,20 +1245,101 @@ try {
       async () => (await (await fetch('/api/skills?lang=de')).json()).find((skill) => skill.name === 'Commit-Texte')?.enabled === false,
       { timeout: 5_000, polling: 250 },
     );
+    // A skill from a Markdown file, as Claude's SKILL.md has it.
+    const file = path.join(OUT, 'haiku-flow.md');
+    writeFileSync(file, ['---', 'name: haiku-flow', 'description: >', '  Wenn der Nutzer ein Haiku will.', '---', '', 'Drei Zeilen: 5, 7, 5 Silben.', ''].join('\n'));
+    await (await page.$('input[type=file][accept*=".md"]')).uploadFile(file);
+    await page.waitForSelector('[data-skill="haiku-flow"]', { timeout: 5_000 });
+    const imported = await page.evaluate(async () => (await (await fetch('/api/skills?lang=de')).json()).find((skill) => skill.name === 'haiku-flow'));
+    if (imported?.description !== 'Wenn der Nutzer ein Haiku will.' || imported.instructions !== 'Drei Zeilen: 5, 7, 5 Silben.') {
+      throw new Error(`imported ${JSON.stringify(imported)}`);
+    }
+
+    // A template moved on while the user had changed their copy: they choose.
+    await fetch('http://127.0.0.1:8093/skill-template', { method: 'POST' });
+    await page.reload({ waitUntil: 'networkidle0' });
+    await page.waitForSelector('[data-skill="math-flow"] [data-skill-newer]', { timeout: 5_000 });
+    await page.evaluate(() => document.querySelector('[data-skill="math-flow"]')?.scrollIntoView({ block: 'center' }));
+    await shot('55d-skill-template-newer');
+    await page.click('[data-skill="math-flow"] [data-skill-newer] ::-p-text(Meine behalten)');
+    await page.waitForSelector('[data-skill="math-flow"] [data-skill-newer]', { hidden: true, timeout: 5_000 });
+    await waitForText('geändert');
+    // Reset to the template from the menu.
+    await page.click('[data-skill="math-flow"] button[aria-label="Weitere Aktionen"]');
+    await page.click('[role=menuitem]::-p-text(Auf Vorlage zurücksetzen)');
+    await page.waitForFunction(
+      async () => {
+        const math = (await (await fetch('/api/skills?lang=de')).json()).find((skill) => skill.name === 'math-flow');
+        return math && !math.template.edited && !math.instructions.includes('Meine Ergänzung');
+      },
+      { timeout: 5_000, polling: 250 },
+    );
+
+    // A skill of the admin for every account, below the own ones.
+    await page.goto(`${BASE}/admin`, { waitUntil: 'networkidle0' });
+    await page.click('[role=tab]::-p-text(Skills)');
+    await page.click('::-p-text(Skill anlegen)');
+    await page.waitForSelector('[role=dialog] input[name=skill-name]');
+    await page.type('[role=dialog] input[name=skill-name]', 'team-flow');
+    await page.type('[role=dialog] input[name=skill-when]', 'Wenn es um unser Team geht.');
+    await page.type('[role=dialog] textarea[name=skill-instructions]', 'Immer per Du.');
+    await page.click('[role=dialog] button[type=submit]');
+    await page.waitForSelector('[role=dialog]', { hidden: true, timeout: 5_000 });
+    await page.waitForSelector('[data-admin-skills] [data-skill="team-flow"]', { timeout: 5_000 });
+    await shot('55e-admin-skills');
+    await page.goto(`${BASE}/settings?tab=skills`, { waitUntil: 'networkidle0' });
+    await page.waitForSelector('[data-server-skills] [data-skill="team-flow"]', { timeout: 5_000 });
+
     // A chat loads the Obsidian skill and answers as it says.
     await page.goto(BASE, { waitUntil: 'networkidle0' });
     await page.type('textarea', 'Mach mir eine Obsidian-Notiz zu Vektoren.');
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => location.pathname.startsWith('/c/'), { timeout: 10_000 });
-    await waitForText('Skill geladen: Obsidian- und Markdown-Notizen', 15_000);
+    await waitForText('Skill geladen: obsidian-flow', 15_000);
     await waitForText('# Vektoren', 10_000);
     await new Promise((resolve) => setTimeout(resolve, 500));
     await shot('55c-skill-in-chat');
-    // Clean up: later steps see only the skill every account has.
-    const own = await page.evaluate(async () => (await (await fetch('/api/skills?lang=de')).json()).find((skill) => skill.name === 'Commit-Texte')?.id);
-    await page.evaluate(async (id) => {
-      await fetch(`/api/skills/${id}`, { method: 'DELETE' });
-    }, own);
+
+    // The user chooses a skill for one message with "/".
+    await page.goto(BASE, { waitUntil: 'networkidle0' });
+    await page.type('textarea', '/mat');
+    await page.waitForSelector('[data-skill-menu] [data-skill-option="math-flow"]', { timeout: 5_000 });
+    await shot('55f-skill-menu');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('form [data-chosen-skill="math-flow"]', { timeout: 5_000 });
+    if ((await page.$eval('textarea', (box) => box.value)) !== '') {
+      throw new Error('the slash search stayed in the message box');
+    }
+    await page.type('textarea', 'Erklär mir lineare Gleichungen.');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => location.pathname.startsWith('/c/'), { timeout: 10_000 });
+    await waitForText('Gewählter Skill: math-flow', 15_000);
+    await page.waitForSelector('[data-chosen-skill="math-flow"]', { timeout: 5_000 });
+    if (await page.$('form [data-chosen-skill]')) {
+      throw new Error('the chosen skill stayed above the message box');
+    }
+    await shot('55g-skill-chosen');
+    // Also from the gear menu.
+    await openOptions();
+    await page.click('[data-chat-options] [data-skill-row]');
+    await page.click('[data-chat-options] [data-skill-choice="haiku-flow"]');
+    await page.waitForSelector('form [data-chosen-skill="haiku-flow"]', { timeout: 5_000 });
+    await page.keyboard.press('Escape');
+    await page.focus('textarea');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('form [data-chosen-skill]', { hidden: true, timeout: 5_000 });
+
+    // Clean up: later steps see only the templates every account has.
+    await page.evaluate(async () => {
+      for (const skill of await (await fetch('/api/skills?lang=de')).json()) {
+        if (skill.source === 'own' && !skill.template) {
+          await fetch(`/api/skills/${skill.id}`, { method: 'DELETE' });
+        }
+      }
+      for (const skill of await (await fetch('/api/admin/skills')).json()) {
+        await fetch(`/api/admin/skills/${skill.id}`, { method: 'DELETE' });
+      }
+    });
   });
 
   await step('the chat model shows its plan as a progress list', async () => {
@@ -1992,7 +2074,7 @@ try {
       // A new chat tells pi the skills whole: it has no tool to load them.
       if (
         !fresh?.text.endsWith('\n\nNeu mit Umgebung') ||
-        !fresh.text.includes('Skill "Obsidian- und Markdown-Notizen", for:') ||
+        !fresh.text.includes('Skill "obsidian-flow", for:') ||
         fresh.project !== 'demo' ||
         fresh.session === prompts[0]?.session
       ) {

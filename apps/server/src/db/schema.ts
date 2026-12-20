@@ -310,6 +310,30 @@ export interface SkillTable {
   enabled: number;
   createdAt: number;
   updatedAt: number;
+  /** Key of the built-in template it was made from, if any. */
+  template: string | null;
+  /** Language of that template (`de`, `en`). */
+  templateLang: string | null;
+  /** Fingerprint of the template text the skill was last made from; its own differs once the user changed it. */
+  templateHash: string | null;
+}
+
+/** A skill the admin set up for every account of the server. */
+export interface ServerSkillTable {
+  id: string;
+  name: string;
+  description: string;
+  instructions: string;
+  /** 1 while accounts see it, else 0. */
+  enabled: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** A user switched a skill of the admin off for themselves. */
+export interface ServerSkillOffTable {
+  userId: string;
+  skillId: string;
 }
 
 export interface DB {
@@ -334,4 +358,6 @@ export interface DB {
   userSetting: UserSettingTable;
   openRouterAccess: OpenRouterAccessTable;
   skill: SkillTable;
+  serverSkill: ServerSkillTable;
+  serverSkillOff: ServerSkillOffTable;
 }

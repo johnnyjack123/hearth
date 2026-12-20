@@ -180,6 +180,12 @@ function partText(part: Part): string | null {
   return null;
 }
 
+/** The skill the user chose for a message, by name: the summary needs no instructions. */
+function chosenSkill(message: ChatMessage): string | null {
+  const skill = message.role === 'user' ? message.metadata?.skill : undefined;
+  return skill ? `[The user chose the skill "${skill.name}" for this message.]` : null;
+}
+
 /**
  * The covered messages as plain text for the summary. Over the limit, the
  * oldest part is left out; the previous summary still covers what came
@@ -190,7 +196,7 @@ function partText(part: Part): string | null {
  */
 export function transcript(messages: ChatMessage[]): string {
   const lines = messages.flatMap((message) => {
-    const text = [messageQuote(message), ...message.parts.map(partText)]
+    const text = [chosenSkill(message), messageQuote(message), ...message.parts.map(partText)]
       .filter((line): line is string => line !== null && line.trim() !== '')
       .join('\n');
     return text ? [`${message.role === 'user' ? 'User' : 'Assistant'}: ${text}`] : [];

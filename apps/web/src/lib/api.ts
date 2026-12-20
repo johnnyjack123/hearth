@@ -214,6 +214,16 @@ export const api = {
     create: (input: SkillInput) => request<Skill>('POST', '/skills', input),
     update: (id: string, input: SkillInput) => request<Skill>('PUT', `/skills/${encodeURIComponent(id)}`, input),
     remove: (id: string) => request<void>('DELETE', `/skills/${encodeURIComponent(id)}`),
+    /** Takes the template's new version (`adopt`) or keeps the user's text (`keep`). */
+    settle: (id: string, action: 'adopt' | 'keep') => request<Skill>('POST', `/skills/${encodeURIComponent(id)}/template`, { action }),
+    /** Switches a skill of the admin on or off for the signed-in user. */
+    setServer: (id: string, enabled: boolean) => request<Skill>('PUT', `/skills/server/${encodeURIComponent(id)}`, { enabled }),
+  },
+  adminSkills: {
+    list: () => request<Skill[]>('GET', '/admin/skills'),
+    create: (input: SkillInput) => request<Skill>('POST', '/admin/skills', input),
+    update: (id: string, input: SkillInput) => request<Skill>('PUT', `/admin/skills/${encodeURIComponent(id)}`, input),
+    remove: (id: string) => request<void>('DELETE', `/admin/skills/${encodeURIComponent(id)}`),
   },
   memories: {
     list: () => request<Memory[]>('GET', '/memories'),

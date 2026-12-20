@@ -10,3 +10,4 @@ export * from './providers.ts';
 export * from './web-fetch.ts';
 export * from './version.ts';
 export * from './web-search.ts';
+export * from './skill-file.ts';

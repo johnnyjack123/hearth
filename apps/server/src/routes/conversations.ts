@@ -81,6 +81,8 @@ import { agentCompaction, type AgentPricer, type CompactionEvent, compactionCall
 import { assignTitle, type ChatHosts, chatNote, localDate, parseUserMessage, streamChat } from './chat.ts';
 import { assertEndpointAllowed } from './providers.ts';
 import { messageQuote } from '../quote.ts';
+import { messageSkill } from '../skills/chosen.ts';
+import { findSkill } from '../skills/tool.ts';
 
 /** A takeover waits this long for the device (VM start, sync, checks). */
 const TAKEOVER_TIMEOUT_MS = 5 * 60_000;
@@ -608,6 +610,15 @@ export function conversationRoutes(deps: AppDeps) {
         // check its work (the same switch as for takeovers).
         const hostJev = hostLink ? (await findDevice(db, user.id, hostLink.deviceId))?.jevReview !== 0 : false;
 
+        // The skills likewise: names for chat models, which load the rest
+        // with a tool; everything for agents, which have none. Read before
+        // the old branch goes, so an unknown chosen skill loses nothing.
+        const skills = skillsContext(await listSkills(db, user.id, skillLang(c.req.header('accept-language'))));
+        const chosen = body.skill ? findSkill(skills.skills, body.skill) : undefined;
+        if (body.skill && !chosen) {
+          throw new HttpError(400, 'skill_unknown', 'There is no such skill switched on');
+        }
+
         // A known message id means "regenerate" or "edit": the old branch is replaced.
         await discardFrom(db, conversation.id, userMessage.id);
         const previous = await loadMessages(db, conversation.id);
@@ -624,9 +635,6 @@ export function conversationRoutes(deps: AppDeps) {
         const lastMemoryHash = previous.findLast((message) => message.role === 'user' && message.metadata?.memoryHash !== undefined)?.metadata
           ?.memoryHash;
         const memoryUpdate = memory ? memoryNote(lastMemoryHash, memory) : null;
-        // The skills likewise: names for chat models, which load the rest
-        // with a tool; everything for agents, which have none.
-        const skills = skillsContext(await listSkills(db, user.id, skillLang(c.req.header('accept-language'))));
         const lastSkillsHash = previous.findLast((message) => message.role === 'user' && message.metadata?.skillsHash !== undefined)?.metadata
           ?.skillsHash;
         const skillsUpdate = skillsNote(lastSkillsHash, skills, agentLink ? 'full' : 'list');
@@ -650,6 +658,7 @@ export function conversationRoutes(deps: AppDeps) {
             ...(verbosity !== DEFAULT_VERBOSITY ? { verbosity } : {}),
             ...(tone !== DEFAULT_TONE ? { tone } : {}),
             ...(quote ? { quote } : {}),
+            ...(chosen ? { skill: { name: chosen.name, instructions: chosen.instructions } } : {}),
             ...(note ? { note } : {}),
             ...(memory ? { memoryHash: memory.hash } : {}),
             ...(skills.hash || lastSkillsHash !== undefined ? { skillsHash: skills.hash } : {}),
@@ -708,6 +717,7 @@ export function conversationRoutes(deps: AppDeps) {
               agentToneNote(previous, tone),
               memoryUpdate,
               skillsUpdate,
+              messageSkill(stored),
               messageQuote(stored),
               text,
             ]

@@ -160,6 +160,8 @@ export function getChat(
           message: messages.at(-1),
           // The server keeps no metadata of the page; the quote goes on its own.
           ...(messages.at(-1)?.metadata?.quote ? { quote: messages.at(-1)?.metadata?.quote } : {}),
+          // The server reads the chosen skill by name from the user's own list.
+          ...(messages.at(-1)?.metadata?.skill ? { skill: messages.at(-1)?.metadata?.skill?.name } : {}),
           credentialId: selection.current?.credentialId,
           modelId: selection.current?.modelId,
           research: research.current,

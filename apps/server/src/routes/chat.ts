@@ -53,6 +53,7 @@ import { assessCommand } from '../helpers/command.ts';
 import { type Helpers } from '../helpers/openrouter.ts';
 import { withOpenRouter } from '../openrouter.ts';
 import { messageQuote } from '../quote.ts';
+import { messageSkill } from '../skills/chosen.ts';
 import { addUsage, type BilledCost, billedCost, callUsage, type HostRates, type ModelPricing, usageMetadata, withHelpers } from '../pricing.ts';
 import { withFileContents } from '../files/model.ts';
 import { attachedFileIds, createReadDocumentTool, DocumentError, isLongDocument, READ_DOCUMENT_TOOL } from '../files/read.ts';
@@ -672,13 +673,14 @@ export function localDate(now: Date): string {
 }
 
 /**
- * User messages with their stored notes and the passage they reply to in
- * front, as the model reads them. Both come from the stored message, so
+ * User messages with their stored notes, the skill the user chose and the
+ * passage they reply to in front, as the model reads them. All come from
+ * the stored message, so
  * every later request starts the same way.
  */
 function withNotes(messages: ChatMessage[]): ChatMessage[] {
   return messages.map((message) => {
-    const front = [message.role === 'user' ? message.metadata?.note : undefined, messageQuote(message)].filter(
+    const front = [message.role === 'user' ? message.metadata?.note : undefined, messageSkill(message), messageQuote(message)].filter(
       (text): text is string => Boolean(text),
     );
     return front.length > 0 ? { ...message, parts: [...front.map((text) => ({ type: 'text' as const, text })), ...message.parts] } : message;
@@ -764,7 +766,17 @@ export async function streamChat(options: StreamChatOptions): Promise<Response> 
   const hasTools = Object.keys(tools).length > 0;
   const stepLimit = options.host ? MAX_HOST_STEPS : research ? MAX_RESEARCH_STEPS : MAX_STEPS;
   const missing = new Set(
-    [WEB_FETCH_TOOL, WEB_SEARCH_TOOL, CALCULATOR_TOOL, REMEMBER_TOOL, FORGET_TOOL, USE_SKILL_TOOL, PROGRESS_TOOL, READ_DOCUMENT_TOOL, ...HOST_TOOLS].filter(
+    [
+      WEB_FETCH_TOOL,
+      WEB_SEARCH_TOOL,
+      CALCULATOR_TOOL,
+      REMEMBER_TOOL,
+      FORGET_TOOL,
+      USE_SKILL_TOOL,
+      PROGRESS_TOOL,
+      READ_DOCUMENT_TOOL,
+      ...HOST_TOOLS,
+    ].filter(
       (name) => !(name in tools),
     ),
   );

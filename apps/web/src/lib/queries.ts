@@ -18,6 +18,7 @@ export const queryKeys = {
   appTemplates: ['app-templates'] as const,
   memories: ['memories'] as const,
   skills: ['skills'] as const,
+  adminSkills: ['admin', 'skills'] as const,
   costs: ['costs'] as const,
   hostCheck: ['openrouter-access', 'status'] as const,
   features: ['features'] as const,
@@ -161,6 +162,15 @@ export function useDevices(live = false) {
 export function useSkills() {
   const { locale } = usePreferences();
   return useQuery({ queryKey: queryKeys.skills, queryFn: () => api.skills.list(locale) });
+}
+
+/**
+ * The admin's skills for every account (admins only).
+ *
+ * @returns The query result.
+ */
+export function useAdminSkills() {
+  return useQuery({ queryKey: queryKeys.adminSkills, queryFn: () => api.adminSkills.list() });
 }
 
 /**

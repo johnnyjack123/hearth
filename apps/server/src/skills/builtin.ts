@@ -1,10 +1,11 @@
 import type { SkillInput } from '@hearth/shared';
+import { FLOW_TEMPLATES } from './flows.ts';
 
 /** Languages the skills of a new account come in. */
 export type SkillLang = 'de' | 'en';
 
 const OBSIDIAN_DE: SkillInput = {
-  name: 'Obsidian- und Markdown-Notizen',
+  name: 'obsidian-flow',
   description: 'Wenn der Nutzer eine Notiz für Obsidian oder einen Text als Markdown zum Kopieren möchte.',
   instructions: [
     '1. Gib die fertige Notiz vollständig in genau einem Codeblock mit der Sprache markdown aus, damit sie sich mit einem Klick kopieren lässt. Außerhalb des Codeblocks höchstens ein kurzer Satz davor.',
@@ -31,7 +32,7 @@ const OBSIDIAN_DE: SkillInput = {
 };
 
 const OBSIDIAN_EN: SkillInput = {
-  name: 'Obsidian and Markdown notes',
+  name: 'obsidian-flow',
   description: 'When the user wants a note for Obsidian or a text as Markdown to copy.',
   instructions: [
     '1. Give the finished note whole in exactly one code block with the language markdown, so it copies with one click. Outside the code block at most one short sentence before it.',
@@ -67,13 +68,41 @@ export function skillLang(header: string | undefined): SkillLang {
   return header?.trim().toLowerCase().startsWith('de') ? 'de' : 'en';
 }
 
-/**
- * The skills a new account starts with, in its language. They are copies:
- * the user changes or deletes them like their own.
- *
- * @param lang - Language of the web app or the browser.
- * @returns The skills to store.
- */
-export function builtinSkills(lang: SkillLang): SkillInput[] {
-  return [lang === 'de' ? OBSIDIAN_DE : OBSIDIAN_EN];
+/** A built-in skill in both languages; its key is its name. */
+export interface SkillTemplate {
+  /** Stable key, stored with the skills made from it. */
+  key: string;
+  /** German text. */
+  de: SkillInput;
+  /** English text. */
+  en: SkillInput;
 }
+
+/**
+ * The built-in skills, in the order a new account gets them. Every account
+ * gets each once; a skill the user leaves unchanged follows its template
+ * when it changes here (`services/skills.ts`).
+ */
+export const SKILL_TEMPLATES: SkillTemplate[] = [{ key: 'obsidian-flow', de: OBSIDIAN_DE, en: OBSIDIAN_EN }, ...FLOW_TEMPLATES];
+
+/**
+ * A template's text in a language.
+ *
+ * @param key - The template's key.
+ * @param lang - `de` or `en`; anything else reads as English.
+ * @returns The text, or undefined for a template that no longer exists.
+ */
+export function templateText(key: string, lang: string | null): SkillInput | undefined {
+  const template = SKILL_TEMPLATES.find((item) => item.key === key);
+  return template ? (lang === 'de' ? template.de : template.en) : undefined;
+}
+
+/**
+ * The first built-in skill as accounts got it before templates were
+ * tracked (19.12.2026): its name and the fingerprint of its text, so such
+ * a skill is recognised and follows the template from then on.
+ */
+export const LEGACY_TEMPLATES: { key: string; lang: SkillLang; name: string; hash: string }[] = [
+  { key: 'obsidian-flow', lang: 'de', name: 'Obsidian- und Markdown-Notizen', hash: 'f0dbc08d075bdc65' },
+  { key: 'obsidian-flow', lang: 'en', name: 'Obsidian and Markdown notes', hash: 'c7d2aacec30e4ae4' },
+];
