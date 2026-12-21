@@ -149,6 +149,31 @@ impl ToolCall {
         }
     }
 
+    /// What a write puts into its file, for the question to the user: the
+    /// whole content, or each replacement of an edit as `- ` and `+ `
+    /// lines. Cut to [`PREVIEW_LINES`] lines and [`PREVIEW_CHARS`]
+    /// characters, control and hidden characters made visible. `None` for
+    /// other tools. Without it a question for `.git/config` showed only the
+    /// path, and "once" allowed any content (review of 1.12., finding 48).
+    pub fn preview(&self) -> Option<String> {
+        let text = match self {
+            ToolCall::Write { content, .. } => content.clone(),
+            ToolCall::Edit { edits, .. } => edits
+                .iter()
+                .map(|edit| {
+                    let old = edit.old_text.lines().map(|line| format!("- {line}"));
+                    let new = edit.new_text.lines().map(|line| format!("+ {line}"));
+                    old.chain(new).collect::<Vec<_>>().join("\n")
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+            _ => return None,
+        };
+        Some(cut_preview(&crate::sync::sanitize(
+            &text.replace("\r\n", "\n"),
+        )))
+    }
+
     /// The path the call works on and how; `None` for commands.
     fn target(&self) -> Option<(Option<&str>, Access)> {
         match self {
@@ -162,6 +187,43 @@ impl ToolCall {
             ToolCall::Shell { .. } => None,
         }
     }
+}
+
+/// Lines of a write the question shows at most.
+pub const PREVIEW_LINES: usize = 40;
+/// Characters of a write the question shows at most.
+pub const PREVIEW_CHARS: usize = 4000;
+
+/// The start of `text` within [`PREVIEW_LINES`] and [`PREVIEW_CHARS`], with
+/// a last line saying how much is left out.
+fn cut_preview(text: &str) -> String {
+    let total = text.lines().count();
+    let mut out = String::new();
+    let mut shown = 0;
+    for line in text.lines().take(PREVIEW_LINES) {
+        let room = PREVIEW_CHARS.saturating_sub(out.chars().count());
+        if room == 0 {
+            break;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.extend(line.chars().take(room));
+        shown += 1;
+    }
+    if shown < total || out.chars().count() >= PREVIEW_CHARS {
+        let rest = total - shown;
+        out.push('\n');
+        out.push_str(&if rest > 0 {
+            tr!(
+                "… gekürzt, {rest} weitere Zeilen",
+                "… cut, {rest} more lines"
+            )
+        } else {
+            tr("… gekürzt", "… cut").to_owned()
+        });
+    }
+    out
 }
 
 /// What a tool call needs before it may run.

@@ -101,7 +101,7 @@ fn card_head(
 
 /// The ID of a question, quiet, for `hearth host approve <ID>` and alike.
 fn id_label(ui: &mut egui::Ui, id: &str) {
-    ui.label(muted(ui, id).monospace().small());
+    ui.label(muted(ui, id).monospace().size(12.0));
 }
 
 // ── Approvals ──────────────────────────────────────────────────────────
@@ -154,6 +154,18 @@ pub fn approvals(app: &mut HearthApp, ui: &mut egui::Ui) {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new(detail).monospace());
             });
+            if let Some(preview) = &item.preview {
+                ui.label(muted(ui, tr("Was geschrieben wird:", "What gets written:")).small());
+                theme::well(ui.ctx()).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    egui::ScrollArea::vertical()
+                        .id_salt(("preview", &item.id))
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(preview).monospace().size(12.0));
+                        });
+                });
+            }
             ui.label(muted(ui, &item.why));
             if let Some(assessment) = &item.assessment {
                 let color = match assessment.percent {
@@ -382,7 +394,7 @@ fn project_card(app: &mut HearthApp, ui: &mut egui::Ui, row: &ProjectRow) {
             },
             |_| {},
         );
-        ui.label(RichText::new(row.path.display().to_string()).monospace().small().color(t.muted_foreground));
+        ui.label(RichText::new(row.path.display().to_string()).monospace().size(12.0).color(t.muted_foreground));
         ui.add_space(8.0);
 
         // Linux runs the sandbox in the computer's rootless Podman,
@@ -1007,7 +1019,12 @@ pub fn log(app: &mut HearthApp, ui: &mut egui::Ui) {
         }
         ui.spacing_mut().item_spacing.y = 3.0;
         for line in lines.iter().rev().take(400) {
-            ui.label(RichText::new(line).monospace().small().color(t.foreground));
+            ui.label(
+                RichText::new(line)
+                    .monospace()
+                    .size(12.0)
+                    .color(t.foreground),
+            );
         }
     });
 }

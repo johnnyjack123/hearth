@@ -309,6 +309,12 @@ fn print_pending(item: &inbox::Pending) {
         }
         println!("  {}", tr!("({shell} in {cwd})", "({shell} in {cwd})"));
     }
+    if let Some(preview) = &item.preview {
+        println!("  {}", tr("Was geschrieben wird:", "What gets written:"));
+        for line in preview.lines() {
+            println!("    | {}", sanitize(line));
+        }
+    }
     println!("  {}", sanitize(&item.why));
     if let Some(assessment) = &item.assessment {
         println!("  {}", assessment.text());

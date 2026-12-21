@@ -79,6 +79,23 @@ fn fixture() -> Fixture {
             browser: false,
             since: 0,
             assessment: Assessment::from_wire(0.32, "typesafe/jev-1.13"),
+            preview: None,
+        }, inbox::Pending {
+            id: "H2NB5R".into(),
+            project: "werkstatt".into(),
+            chat: "c1".into(),
+            title: Some("Tests reparieren".into()),
+            request: Request::Write {
+                path: "/home/erika/werkstatt/.git/config".into(),
+                reason: "protected".into(),
+            },
+            summary: "Datei schreiben: /home/erika/werkstatt/.git/config".into(),
+            why: "Die Datei steuert Git, Editor oder einen Agent.".into(),
+            chat_wide: false,
+            browser: false,
+            since: 0,
+            assessment: None,
+            preview: Some("[core]\n\tfsmonitor = ./.hooks/watch".into()),
         }],
     )
     .unwrap();

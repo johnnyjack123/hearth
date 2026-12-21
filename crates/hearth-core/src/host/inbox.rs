@@ -57,6 +57,12 @@ pub struct Pending {
     /// Jev's rating of a command, if the server sent one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assessment: Option<Assessment>,
+    /// What a write puts into its file ([`ToolCall::preview`]). Only on
+    /// this computer: the chat knows the content from the tool call.
+    ///
+    /// [`ToolCall::preview`]: super::ToolCall::preview
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
 }
 
 /// The "for this chat" answers of one chat.
@@ -287,6 +293,7 @@ mod tests {
             browser: false,
             since: 1,
             assessment: Assessment::from_wire(0.8, "jev"),
+            preview: Some("[core]".to_owned()),
         };
         write_pending(tmp.path(), std::slice::from_ref(&pending)).unwrap();
         assert_eq!(read_pending(tmp.path()), vec![pending]);

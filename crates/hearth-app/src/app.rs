@@ -275,7 +275,7 @@ impl HearthApp {
                             ui.label(
                                 RichText::new(shown.join("\n"))
                                     .monospace()
-                                    .small()
+                                    .size(12.0)
                                     .color(t.muted_foreground),
                             );
                         });
