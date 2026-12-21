@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context as _, bail};
-use hearth_core::config::{ConfigDir, Project, RemoteChange};
+use hearth_core::config::{ConfigDir, HostChange, Project, RemoteChange};
 use hearth_core::lang::tr;
 use hearth_core::project::{ProjectName, find_repo_root};
 use hearth_core::provider::Provider as _;
@@ -66,7 +66,12 @@ fn created(file: &Path) -> String {
 /// the account's web chats and makes sure the background service runs.
 /// `name` replaces the folder name as the project's (and environment's)
 /// name.
-pub fn init(config: &ConfigDir, path: Option<&Path>, name: Option<&str>) -> anyhow::Result<bool> {
+pub fn init(
+    config: &ConfigDir,
+    path: Option<&Path>,
+    name: Option<&str>,
+    mode: Option<Mode>,
+) -> anyhow::Result<bool> {
     let wanted = name.map(|text| {
         let name = ProjectName::slug(text);
         if name.as_str() != text.trim() {
@@ -115,6 +120,7 @@ pub fn init(config: &ConfigDir, path: Option<&Path>, name: Option<&str>) -> anyh
     for file in config.init()? {
         println!("{}", created(&file));
     }
+    let mut created_now = false;
     let project = match config.find_project(&repo)? {
         Some(project) => {
             if let Some(wanted) = wanted.as_ref().filter(|wanted| **wanted != project.name) {
@@ -150,8 +156,27 @@ pub fn init(config: &ConfigDir, path: Option<&Path>, name: Option<&str>) -> anyh
                     project.file.display()
                 )
             );
+            created_now = true;
             project
         }
+    };
+    // New projects work in the direct mode unless told otherwise (21.12.,
+    // wish of the user: the sandbox is a choice since then); existing ones
+    // keep theirs without a flag.
+    let direct = match (mode, created_now) {
+        (Some(mode), _) => Some(mode == Mode::Direct),
+        (None, true) => Some(true),
+        (None, false) => None,
+    };
+    let host = match direct {
+        Some(enabled) => config.set_host(
+            &project.name,
+            HostChange {
+                enabled: Some(enabled),
+                ..HostChange::default()
+            },
+        )?,
+        None => config.project_config(&project.name)?.host,
     };
     // `hearth init` is the user's word that web chats may use this folder;
     // projects created any other way stay off (`RemoteConfig::default`).
@@ -163,7 +188,9 @@ pub fn init(config: &ConfigDir, path: Option<&Path>, name: Option<&str>) -> anyh
         },
     )?;
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    if !remote.merge && interactive {
+    // Takeovers exist only in the sandbox: in the direct mode the agent
+    // writes in the folder itself.
+    if !remote.merge && interactive && !host.enabled {
         let question = tr(
             "Dürfen Web-Chats die Arbeit des Agents ohne Freigabe hier in deinen Branch \
              übernehmen (Fortschritt sichern, Autosync)? Funde der Prüfung halten sie trotzdem an.",
@@ -180,7 +207,14 @@ pub fn init(config: &ConfigDir, path: Option<&Path>, name: Option<&str>) -> anyh
             )?;
         }
     }
-    println!("{}", merge_note(remote.merge));
+    if host.enabled {
+        println!("{}", direct_note());
+    } else {
+        println!("{}", merge_note(remote.merge));
+        if !crate::vm::sandbox_present(&config.global()?.machine) {
+            println!("{}", crate::vm::no_sandbox());
+        }
+    }
     let paired = crate::login::paired(config)?.is_some();
     if !paired {
         println!(
@@ -285,6 +319,27 @@ pub fn remote(config: &ConfigDir, change: RemoteChange) -> anyhow::Result<bool> 
 }
 
 /// What happens when a web chat takes the agent's work over.
+/// Where the agent of a project works, as `hearth init --sandbox|--direct`
+/// sets it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// In the Linux VM, with the gateway's network rules.
+    Sandbox,
+    /// In the project folder, with approvals on this computer.
+    Direct,
+}
+
+fn direct_note() -> &'static str {
+    tr(
+        "Direktmodus: Der Agent arbeitet ohne VM in diesem Ordner. Befehle und alles außerhalb \
+         des Ordners gibst du am Rechner frei (Hearth-App oder `hearth host`). In der Sandbox \
+         stattdessen: `hearth init --sandbox` oder in der App umschalten.",
+        "Direct mode: the agent works in this folder without a VM. You approve commands and \
+         anything outside the folder on this computer (Hearth app or `hearth host`). In the \
+         sandbox instead: `hearth init --sandbox` or switch in the app.",
+    )
+}
+
 fn merge_note(merge: bool) -> &'static str {
     if merge {
         tr(

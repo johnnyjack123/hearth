@@ -14,28 +14,36 @@ Ohne Client funktioniert der Web-Chat ganz normal, nur ohne Agents auf dem Rechn
 
 ## Voraussetzungen
 
-- Windows 11 Pro, Enterprise oder Education, x64 oder ARM64. Windows Home hat kein Hyper-V und wird nicht unterstützt.
+- Windows 11, x64 oder ARM64.
+- Ein laufender Hearth-Server und ein Konto darauf ([`deploy.md`](deploy.md)).
+
+Seit dem 21.12.2026 ist der [Direktmodus](#direktmodus) der Standard: Der Agent arbeitet ohne VM im Projektordner, jeder Befehl mit deiner Freigabe. Die **Sandbox** (VM) ist eine Wahl in `hearth setup` und braucht zusätzlich:
+
+- Windows 11 Pro, Enterprise oder Education. Windows Home hat kein Hyper-V.
 - Virtualisierung in der Firmware eingeschaltet (Intel VT-x bzw. AMD-V; auf ARM-Geräten meist ab Werk an).
 - 16 GB RAM empfohlen. Auf x64 startet die VM mit 1 GB und wächst bei Bedarf bis 4 GB. Auf ARM64 kann sie nicht wachsen; sie nimmt sich deshalb beim Start, was Windows frei hat, abzüglich 1 GB (zwischen 1 und 4 GB).
 - Rund 10 GB freier Platz für die VM-Festplatte.
-- Ein laufender Hearth-Server und ein Konto darauf ([`deploy.md`](deploy.md)).
 
 ## Installation
 
 1. Aus dem [neuesten Release](https://github.com/johnnyjack123/hearth/releases/latest) `hearth-setup-x64.exe` bzw. `hearth-setup-arm64.exe` herunterladen und starten.
 2. SmartScreen warnt beim ersten Start, weil die Programme nicht signiert sind: „Weitere Informationen“ → „Trotzdem ausführen“.
 3. Das Einrichtungsprogramm legt die Programme unter `%LOCALAPPDATA%\Programs\hearth` ab und startet `hearth setup`. Das prüft der Reihe nach und fragt vor jedem größeren Schritt:
-   - **Hyper-V:** schaltet es bei Bedarf ein (Administratorrechte, danach ist ein Neustart nötig; das Einrichtungsprogramm danach noch einmal starten).
-   - **Git und Podman:** installiert sie über `winget` (etwa 70 bzw. 30 MB).
-   - **VM-Dienst und VM:** richtet den Dienst `hearth-vmd` ein und legt die VM `hearth` an (2–4 CPUs, bis 4 GB RAM, 40 GB Festplatte, die nur so weit wächst wie nötig). Das lädt etwa 1 GB und dauert einige Minuten.
-   - **Images:** baut das Basis-Image der Sandbox und das Gateway in der VM (beim ersten Mal etwa 250 MB Download).
-   - **Server:** fragt nach der Adresse des Servers und öffnet die Bestätigung im Browser (siehe [Kopplung](#kopplung-mit-dem-server)). Eine leere Antwort überspringt den Schritt; dann geht nur der Terminal-Betrieb, bis `hearth login` nachgeholt ist.
+   - **Git:** installiert es über `winget` (etwa 70 MB).
+   - **Server:** fragt nach der Adresse des Servers und öffnet die Bestätigung im Browser (siehe [Kopplung](#kopplung-mit-dem-server)). Eine leere Antwort überspringt den Schritt, bis `hearth login` nachgeholt ist.
    - **Autostart:** nach der Kopplung startet der Hintergrunddienst für Web-Chats bei jeder Anmeldung.
    - **PATH:** `hearth` geht danach in jedem neuen Terminal.
    - **Startmenü:** die Hearth-App als „Hearth“.
+   - **Sandbox (optional):** erklärt den Unterschied zum Direktmodus und fragt, ob sie eingerichtet werden soll (Standard: nein). Mit Ja, oder mit `hearth setup --sandbox`:
+     - **Hyper-V:** schaltet es bei Bedarf ein (Administratorrechte, danach ist ein Neustart nötig; das Einrichtungsprogramm danach noch einmal starten).
+     - **Podman:** über `winget` (etwa 30 MB).
+     - **VM-Dienst und VM:** richtet den Dienst `hearth-vmd` ein und legt die VM `hearth` an (2–4 CPUs, bis 4 GB RAM, 40 GB Festplatte, die nur so weit wächst wie nötig). Das lädt etwa 1 GB und dauert einige Minuten.
+     - **Images:** baut das Basis-Image der Sandbox und das Gateway in der VM (beim ersten Mal etwa 250 MB Download).
+
+     Ist die Sandbox schon eingerichtet, hält setup sie ohne Frage auf Stand.
 4. Am Ende in einem neuen Terminal `hearth doctor` ausführen; es zeigt, ob alles bereit ist.
 
-Bricht ein Schritt ab, das Einrichtungsprogramm einfach erneut starten. Es macht nur, was noch fehlt. Aus einem Terminal geht dasselbe mit `hearth setup`; `--server <adresse>` gibt die Adresse des Servers gleich mit, `--yes` stimmt allen Schritten ohne Nachfrage zu.
+Bricht ein Schritt ab, das Einrichtungsprogramm einfach erneut starten. Es macht nur, was noch fehlt. Aus einem Terminal geht dasselbe mit `hearth setup`; `--server <adresse>` gibt die Adresse des Servers gleich mit, `--yes` stimmt allen Schritten ohne Nachfrage zu (die Sandbox richtet es damit nicht ein, das tut nur `--sandbox`).
 
 ### Ohne Einrichtungsprogramm
 
@@ -118,7 +126,7 @@ Rückfragen des Gateways erscheinen im selben Fenster. In der ersten Sekunde zä
 
 ## Direktmodus
 
-Ohne VM: Der Agent arbeitet direkt im Projektordner, das Chat-Modell des Servers ist der Agent, und `hearth` führt seine Werkzeuge auf dem Rechner aus. Befehle laufen in Git Bash, wenn installiert, sonst in PowerShell.
+Ohne VM: Der Agent arbeitet direkt im Projektordner, das Chat-Modell des Servers ist der Agent, und `hearth` führt seine Werkzeuge auf dem Rechner aus. Befehle laufen in Git Bash, wenn installiert, sonst in PowerShell. `hearth init` legt neue Projekte im Direktmodus an (seit 21.12.2026); `hearth init --sandbox` bzw. `hearth project host off` oder der Schalter in der App stellen ein Projekt auf die Sandbox.
 
 - **Ohne Rückfrage:** Lesen, Schreiben und Suchen im Projektordner.
 - **Mit deiner Freigabe:** jeder Befehl (läuft mit deinen Rechten), alles außerhalb des Ordners, das Schreiben von `.git`, Hooks, Editor- und Agent-Einstellungen und von `.env`-Dateien im Ordner.
@@ -129,6 +137,7 @@ Ohne VM: Der Agent arbeitet direkt im Projektordner, das Chat-Modell des Servers
 Die Übersicht steht auch in der App (Projekte → „Was darf der Agent?“) und im Chat (Zahnrad → Umgebung). Regeln und Abwägung: [`security/concept.md`](security/concept.md).
 
 ```powershell
+hearth init                                 # neues Projekt, im Direktmodus (--sandbox: in der VM)
 hearth project host on                      # im Projektordner; oder in der App unter Projekte → Modus
 hearth project host on --browser-approvals  # Freigaben auch im Web-Chat (riskant, siehe Konzept)
 hearth host                                 # offene Freigaben und die für ganze Chats; approve <ID> [--chat] (fragt nach; ohne Terminal --yes), deny <ID>, watch
