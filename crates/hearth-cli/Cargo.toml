@@ -30,6 +30,10 @@ tempfile.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+# The pseudo terminal that filters the instance's output (terminal/unix.rs).
+libc.workspace = true
+
 [dev-dependencies]
 # Tests expect German texts, also from hearth-core (lang.rs).
 hearth-core = { workspace = true, features = ["test-german"] }
