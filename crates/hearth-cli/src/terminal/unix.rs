@@ -64,14 +64,15 @@ fn start(mut command: Command, size: libc::winsize) -> io::Result<(Child, OwnedF
     let mut slave: libc::c_int = -1;
     let mut size = size;
     // SAFETY: openpty writes two new descriptors; name and termios may be
-    // null, the size is read only.
+    // null, the size is read only. A raw pointer, because Linux declares
+    // it `*const` and macOS `*mut`.
     let opened = unsafe {
         libc::openpty(
             &mut master,
             &mut slave,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            &mut size,
+            &raw mut size,
         )
     };
     if opened != 0 {
