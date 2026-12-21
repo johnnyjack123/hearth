@@ -119,6 +119,9 @@ pub struct Snapshot {
     pub files: Vec<FileRequest>,
     /// Programs a sandbox project can switch on.
     pub catalog: Vec<CatalogApp>,
+    /// Whether the sandbox is set up here (since 21.12. a choice in `hearth
+    /// setup`): a Podman machine, on Linux Podman itself.
+    pub sandbox: bool,
 }
 
 impl Snapshot {
@@ -143,7 +146,17 @@ fn read_all<T: for<'de> Deserialize<'de>>(dir: &Path) -> Vec<T> {
 /// Reads everything from the configuration folder.
 pub fn load(config: &ConfigDir) -> Snapshot {
     let root = config.root();
+    let machine = config
+        .global()
+        .map(|global| global.machine)
+        .unwrap_or_default();
+    let sandbox = if cfg!(target_os = "linux") {
+        hearth_core::podman::find_podman().is_ok()
+    } else {
+        hearth_core::podman::MachineConfig::load(&machine).is_ok()
+    };
     let mut snapshot = Snapshot {
+        sandbox,
         server: config.global().ok().and_then(|global| global.server.url),
         service: fs::read_to_string(root.join("daemon-status.json"))
             .ok()

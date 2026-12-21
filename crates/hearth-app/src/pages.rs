@@ -38,18 +38,70 @@ fn muted(ui: &egui::Ui, text: impl Into<String>) -> RichText {
     RichText::new(text.into()).color(theme::tokens(ui.ctx()).muted_foreground)
 }
 
-fn section(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(14.0);
-    ui.label(RichText::new(title).strong().size(15.0));
-    ui.add_space(4.0);
+fn section(ui: &mut egui::Ui, icon: theme::Icon, title: &str) {
+    let t = theme::tokens(ui.ctx());
+    ui.add_space(18.0);
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+        theme::paint_icon(ui.painter(), rect, icon, t.muted_foreground);
+        ui.label(
+            RichText::new(title.to_uppercase())
+                .family(theme::semibold())
+                .size(12.0)
+                .color(t.muted_foreground),
+        );
+    });
+    ui.add_space(6.0);
 }
 
-fn empty(ui: &mut egui::Ui, title: &str, text: &str) {
+/// A card with nothing to show: an icon, a title and what would show here.
+fn empty(ui: &mut egui::Ui, icon: theme::Icon, title: &str, text: &str) {
+    let t = theme::tokens(ui.ctx());
     theme::card(ui.ctx()).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new(title).strong());
-        ui.label(muted(ui, text));
+        ui.vertical_centered(|ui| {
+            ui.add_space(18.0);
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(52.0, 52.0), egui::Sense::hover());
+            ui.painter()
+                .circle_filled(rect.center(), 26.0, t.success.gamma_multiply(0.12));
+            theme::paint_icon(
+                ui.painter(),
+                egui::Rect::from_center_size(rect.center(), egui::vec2(26.0, 26.0)),
+                icon,
+                t.success,
+            );
+            ui.add_space(8.0);
+            ui.label(theme::title(title).size(16.0));
+            ui.add_space(2.0);
+            ui.set_max_width(460.0);
+            ui.label(muted(ui, text));
+            ui.add_space(14.0);
+        });
     });
+}
+
+/// The head of a card: icon tile, title and whatever `extra` adds on the
+/// same line (badges), `right` at the right edge.
+fn card_head(
+    ui: &mut egui::Ui,
+    icon: theme::Icon,
+    color: egui::Color32,
+    title: &str,
+    extra: impl FnOnce(&mut egui::Ui),
+    right: impl FnOnce(&mut egui::Ui),
+) {
+    ui.horizontal(|ui| {
+        theme::icon_tile(ui, icon, color);
+        ui.add_space(4.0);
+        ui.label(theme::title(title).size(16.0));
+        extra(ui);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
+    });
+}
+
+/// The ID of a question, quiet, for `hearth host approve <ID>` and alike.
+fn id_label(ui: &mut egui::Ui, id: &str) {
+    ui.label(muted(ui, id).monospace().small());
 }
 
 // ── Approvals ──────────────────────────────────────────────────────────
@@ -68,6 +120,7 @@ pub fn approvals(app: &mut HearthApp, ui: &mut egui::Ui) {
     if pending.is_empty() && app.snapshot.merges.is_empty() && app.snapshot.files.is_empty() {
         empty(
             ui,
+            theme::Icon::CheckCircle,
             tr("Nichts wartet auf dich.", "Nothing waits for you."),
             tr(
                 "Hier erscheinen Befehle und Zugriffe von Agents im Direktmodus, angehaltene Übernahmen und Programmdateien, die der Browser angefragt hat.",
@@ -79,10 +132,11 @@ pub fn approvals(app: &mut HearthApp, ui: &mut egui::Ui) {
     for item in pending {
         theme::card(ui.ctx()).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                theme::badge(ui, &item.id, t.warning);
-                ui.label(RichText::new(&item.summary).strong());
-            });
+            let icon = match item.request {
+                Request::Command { .. } => theme::Icon::Terminal,
+                _ => theme::Icon::File,
+            };
+            card_head(ui, icon, t.warning, &item.summary, |_| {}, |ui| id_label(ui, &item.id));
             let chat = item.title.clone().unwrap_or_else(|| item.chat.clone());
             ui.label(muted(ui, format!("{} · {chat}", item.project)));
             let detail = match &item.request {
@@ -96,22 +150,21 @@ pub fn approvals(app: &mut HearthApp, ui: &mut egui::Ui) {
                 }
                 Request::Read { path, .. } | Request::Write { path, .. } => path.clone(),
             };
-            egui::Frame::new()
-                .fill(t.muted)
-                .corner_radius(egui::CornerRadius::same(theme::CONTROL_RADIUS))
-                .inner_margin(egui::Margin::same(8))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new(detail).monospace());
-                });
+            theme::well(ui.ctx()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(detail).monospace());
+            });
             ui.label(muted(ui, &item.why));
             if let Some(assessment) = &item.assessment {
                 let color = match assessment.percent {
                     75.. => t.destructive,
                     50.. => t.warning,
-                    _ => t.muted_foreground,
+                    _ => t.success,
                 };
-                ui.label(RichText::new(assessment.text()).color(color).strong());
+                ui.horizontal(|ui| {
+                    theme::meter(ui, f32::from(assessment.percent) / 100.0, color, 120.0);
+                    ui.label(RichText::new(assessment.text()).color(color).family(theme::semibold()));
+                });
                 if assessment.high() {
                     ui.label(muted(
                         ui,
@@ -149,7 +202,10 @@ pub fn approvals(app: &mut HearthApp, ui: &mut egui::Ui) {
                         answer = Some(Decision::Chat);
                     }
                 }
-                if ui.button(tr("Ablehnen", "Deny")).clicked() {
+                if ui
+                    .add(theme::danger_button(ui.ctx(), tr("Ablehnen", "Deny")))
+                    .clicked()
+                {
                     answer = Some(Decision::Deny);
                 }
                 if let Some(decision) = answer {
@@ -174,10 +230,8 @@ pub fn approvals(app: &mut HearthApp, ui: &mut egui::Ui) {
     for merge in app.snapshot.merges.clone() {
         theme::card(ui.ctx()).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                theme::badge(ui, &merge.id, t.warning);
-                ui.label(RichText::new(tr!("Übernahme in {} angehalten", "Takeover into {} held", merge.project)).strong());
-            });
+            let title = tr!("Übernahme in {} angehalten", "Takeover into {} held", merge.project);
+            card_head(ui, theme::Icon::Merge, t.warning, &title, |_| {}, |ui| id_label(ui, &merge.id));
             ui.label(muted(
                 ui,
                 tr(
@@ -198,14 +252,19 @@ pub fn approvals(app: &mut HearthApp, ui: &mut egui::Ui) {
     for file in app.snapshot.files.clone() {
         theme::card(ui.ctx()).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                theme::badge(ui, &file.id, t.warning);
-                ui.label(
-                    RichText::new(tr!("Programmdatei „{}“", "Program file “{}”", file.title))
-                        .strong(),
-                );
+            let title = tr!("Programmdatei „{}“", "Program file “{}”", file.title);
+            card_head(
+                ui,
+                theme::Icon::Package,
+                t.warning,
+                &title,
+                |_| {},
+                |ui| id_label(ui, &file.id),
+            );
+            theme::well(ui.ctx()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(&file.path).monospace());
             });
-            ui.label(RichText::new(&file.path).monospace());
             ui.label(muted(
                 ui,
                 format!("{} · {} KB", file.kind, file.size / 1024),
@@ -230,7 +289,10 @@ pub fn approvals(app: &mut HearthApp, ui: &mut egui::Ui) {
                     );
                 }
                 if ui
-                    .add_enabled(!busy, egui::Button::new(tr("Ablehnen", "Deny")))
+                    .add_enabled(
+                        !busy,
+                        theme::danger_button(ui.ctx(), tr("Ablehnen", "Deny")),
+                    )
                     .clicked()
                 {
                     app.jobs.start(
@@ -250,16 +312,6 @@ pub fn approvals(app: &mut HearthApp, ui: &mut egui::Ui) {
 /// The projects with their mode, offer to web chats and its settings.
 pub fn projects(app: &mut HearthApp, ui: &mut egui::Ui) {
     let t = theme::tokens(ui.ctx());
-    ui.horizontal(|ui| {
-        ui.label(muted(
-            ui,
-            tr(
-                "Jedes Projekt ist ein Ordner auf diesem Rechner. Web-Chats sehen nur Projekte, die du hier freigibst.",
-                "Every project is a folder on this computer. Web chats only see projects you offer here.",
-            ),
-        ));
-    });
-    ui.add_space(4.0);
     if ui
         .add_enabled(
             !app.jobs.running(tr("Projekt anlegen", "Add project")),
@@ -280,10 +332,11 @@ pub fn projects(app: &mut HearthApp, ui: &mut egui::Ui) {
             &["init", &folder],
         );
     }
-    ui.add_space(10.0);
+    ui.add_space(14.0);
     if app.snapshot.projects.is_empty() {
         empty(
             ui,
+            theme::Icon::Folder,
             tr("Noch kein Projekt.", "No project yet."),
             tr(
                 "Füge einen Ordner hinzu. Er wird zum Git-Repository, falls er noch keins ist, und steht dann in Web-Chats unter „Umgebung“ zur Auswahl.",
@@ -293,7 +346,7 @@ pub fn projects(app: &mut HearthApp, ui: &mut egui::Ui) {
     }
     for row in app.snapshot.projects.clone() {
         project_card(app, ui, &row);
-        ui.add_space(10.0);
+        ui.add_space(14.0);
     }
     for (name, error) in app.snapshot.broken.clone() {
         theme::card(ui.ctx()).show(ui, |ui| {
@@ -309,39 +362,46 @@ fn project_card(app: &mut HearthApp, ui: &mut egui::Ui, row: &ProjectRow) {
     let Ok(name) = ProjectName::new(&row.name) else {
         return;
     };
+    let sandbox_ready = app.snapshot.sandbox;
     theme::card(ui.ctx()).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(&row.name).strong().size(16.0));
-            if row.remote {
-                theme::badge(ui, tr("Web-Chats", "Web chats"), t.success);
-            }
-            theme::badge(
-                ui,
-                if row.host.enabled { tr("Direkt", "Direct") } else { tr("Sandbox", "Sandbox") },
-                if row.host.enabled { t.warning } else { t.primary },
-            );
-        });
+        card_head(
+            ui,
+            theme::Icon::Folder,
+            t.primary,
+            &row.name,
+            |ui| {
+                if row.remote {
+                    theme::badge(ui, tr("Web-Chats", "Web chats"), t.success);
+                }
+                theme::badge(
+                    ui,
+                    if row.host.enabled { tr("Direkt", "Direct") } else { tr("Sandbox", "Sandbox") },
+                    if row.host.enabled { t.warning } else { t.primary },
+                );
+            },
+            |_| {},
+        );
         ui.label(RichText::new(row.path.display().to_string()).monospace().small().color(t.muted_foreground));
-        ui.add_space(6.0);
+        ui.add_space(8.0);
 
+        // Linux runs the sandbox in the computer's rootless Podman,
+        // without a VM (weaker: the containers share the kernel).
+        let sandbox = if cfg!(target_os = "linux") {
+            tr("Sandbox (Container)", "Sandbox (container)")
+        } else {
+            tr("Sandbox (VM)", "Sandbox (VM)")
+        };
         let mut direct = row.host.enabled;
-        ui.horizontal(|ui| {
-            ui.label(tr("Modus:", "Mode:"));
-            // Linux runs the sandbox in the computer's rootless Podman,
-            // without a VM (weaker: the containers share the kernel).
-            let sandbox = if cfg!(target_os = "linux") {
-                tr("Sandbox (Container)", "Sandbox (container)")
-            } else {
-                tr("Sandbox (VM)", "Sandbox (VM)")
-            };
-            ui.radio_value(&mut direct, false, sandbox);
-            ui.radio_value(&mut direct, true, tr("Direkt auf dem Rechner", "Directly on the computer"));
-        });
-        if direct != row.host.enabled {
+        if theme::segmented(
+            ui,
+            &mut direct,
+            &[(true, tr("Direkt auf dem Rechner", "Directly on the computer")), (false, sandbox)],
+        ) {
             let change = HostChange { enabled: Some(direct), ..HostChange::default() };
             set_host(app, &name, change);
         }
+        ui.add_space(2.0);
         ui.label(muted(
             ui,
             if row.host.enabled {
@@ -360,48 +420,101 @@ fn project_card(app: &mut HearthApp, ui: &mut egui::Ui, row: &ProjectRow) {
                     "The agent works in an isolated Linux VM on a copy of the repository; you take its work over by a checked merge.",
                 )
             },
-        ));
-        ui.add_space(4.0);
+        ).small());
+        if !row.host.enabled && !sandbox_ready {
+            ui.label(
+                RichText::new(tr(
+                    "Die Sandbox ist auf diesem Rechner noch nicht eingerichtet: unter Rechner, oder `hearth setup --sandbox` im Terminal.",
+                    "The sandbox is not set up on this computer yet: under Computer, or `hearth setup --sandbox` in a terminal.",
+                ))
+                .color(t.warning)
+                .small(),
+            );
+        }
+        ui.add_space(6.0);
+        theme::divider(ui);
 
         let mut remote = row.remote;
-        if ui.checkbox(&mut remote, tr("Für Web-Chats deines Kontos freigeben", "Offer to the web chats of your account")).changed() {
+        if theme::switch_row(
+            ui,
+            true,
+            &mut remote,
+            tr("Für Web-Chats deines Kontos freigeben", "Offer to the web chats of your account"),
+            Some(tr(
+                "Chats wählen das Projekt dann unter Umgebung.",
+                "Chats then choose the project under Environment.",
+            )),
+        )
+        .changed()
+        {
             set_remote(app, &name, RemoteChange { enabled: Some(remote), ..RemoteChange::default() });
         }
         if row.host.enabled {
+            theme::divider(ui);
             let mut browser = row.host.browser_approvals;
-            if ui.checkbox(&mut browser, tr("Freigaben auch im Web-Chat erlauben", "Allow approvals in the web chat too")).changed() {
-                set_host(app, &name, HostChange { browser_approvals: Some(browser), ..HostChange::default() });
-            }
-            if row.host.browser_approvals {
-                ui.label(RichText::new(tr(
+            if theme::switch_row(
+                ui,
+                true,
+                &mut browser,
+                tr("Freigaben auch im Web-Chat erlauben", "Allow approvals in the web chat too"),
+                Some(tr(
                     "Wer den Server kontrolliert, kann damit Befehle auf diesem Rechner freigeben.",
                     "Whoever controls the server can approve commands on this computer with that.",
-                ))
-                .color(t.warning));
+                )),
+            )
+            .changed()
+            {
+                set_host(app, &name, HostChange { browser_approvals: Some(browser), ..HostChange::default() });
             }
+            theme::divider(ui);
             let mut ask = row.host.writes == HostWrites::Ask;
-            if ui.checkbox(&mut ask, tr("Auch jedes Schreiben im Ordner fragen", "Ask for every write in the folder too")).changed() {
+            if theme::switch_row(
+                ui,
+                true,
+                &mut ask,
+                tr("Auch jedes Schreiben im Ordner fragen", "Ask for every write in the folder too"),
+                None,
+            )
+            .changed()
+            {
                 let writes = if ask { HostWrites::Ask } else { HostWrites::Free };
                 set_host(app, &name, HostChange { writes: Some(writes), ..HostChange::default() });
             }
+            theme::divider(ui);
+            ui.add_space(4.0);
             egui::CollapsingHeader::new(tr("Was darf der Agent?", "What may the agent do?"))
                 .id_salt(("rights", &row.name))
                 .show(ui, |ui| rights(ui, row.host.writes == HostWrites::Ask));
             chat_grants(app, ui, &row.name);
         } else {
+            theme::divider(ui);
             let mut merge = row.merge;
-            if ui
-                .checkbox(&mut merge, tr("Übernahmen aus dem Browser ohne Freigabe hier", "Takeovers from the browser without an approval here"))
-                .changed()
+            if theme::switch_row(
+                ui,
+                true,
+                &mut merge,
+                tr("Übernahmen aus dem Browser ohne Freigabe hier", "Takeovers from the browser without an approval here"),
+                Some(tr(
+                    "Funde der Prüfung halten sie trotzdem an.",
+                    "Findings of the check still hold them.",
+                )),
+            )
+            .changed()
             {
                 set_remote(app, &name, RemoteChange { merge: Some(merge), ..RemoteChange::default() });
             }
-            ui.label(muted(ui, tr!("Netz: {} · Programme: {}", "Network: {} · Programs: {}", row.network, row.apps.join(", "))).small());
-            egui::CollapsingHeader::new(tr("Netz und Programme der Sandbox", "Network and programs of the sandbox"))
-                .id_salt(("sandbox", &row.name))
-                .show(ui, |ui| sandbox_settings(app, ui, row));
+            theme::divider(ui);
+            ui.add_space(4.0);
+            egui::CollapsingHeader::new(tr!(
+                "Netz und Programme der Sandbox ({}, {})",
+                "Network and programs of the sandbox ({}, {})",
+                row.network,
+                if row.apps.is_empty() { "-".to_owned() } else { row.apps.join(", ") }
+            ))
+            .id_salt(("sandbox", &row.name))
+            .show(ui, |ui| sandbox_settings(app, ui, row));
         }
-        ui.add_space(6.0);
+        ui.add_space(10.0);
         ui.horizontal(|ui| {
             if !row.host.enabled
                 && ui.button(tr("pi im Terminal …", "pi in a terminal …")).clicked()
@@ -413,7 +526,7 @@ fn project_card(app: &mut HearthApp, ui: &mut egui::Ui, row: &ProjectRow) {
                 app.pages.record = Some(row.name.clone());
                 app.page = crate::app::Page::Log;
             }
-            if ui.button(tr("Entfernen …", "Remove …")).clicked() {
+            if ui.add(theme::danger_button(ui.ctx(), tr("Entfernen …", "Remove …"))).clicked() {
                 app.pages.remove = Some((row.name.clone(), true));
             }
         });
@@ -444,9 +557,15 @@ fn rights(ui: &mut egui::Ui, writes_ask: bool) {
             &rights.never,
         ),
     ] {
-        ui.label(RichText::new(title).strong().color(color));
+        ui.label(RichText::new(title).family(theme::semibold()).color(color));
         for item in items {
-            ui.label(format!("• {item}"));
+            // One text with a colored bullet: a row of widgets would take
+            // a button's height per line.
+            let mut job = egui::text::LayoutJob::default();
+            let font = egui::FontId::proportional(14.0);
+            job.append("•  ", 0.0, egui::TextFormat::simple(font.clone(), color));
+            job.append(item, 0.0, egui::TextFormat::simple(font, t.foreground));
+            ui.label(job);
         }
         ui.add_space(4.0);
     }
@@ -472,8 +591,8 @@ fn chat_grants(app: &mut HearthApp, ui: &mut egui::Ui, project: &str) {
     if chats.is_empty() {
         return;
     }
-    ui.add_space(4.0);
-    ui.label(RichText::new(tr("Erlaubt für ganze Chats", "Allowed for whole chats")).strong());
+    ui.add_space(6.0);
+    ui.label(theme::title(tr("Erlaubt für ganze Chats", "Allowed for whole chats")).size(14.0));
     for chat in chats {
         ui.label(muted(ui, chat.title.clone().unwrap_or_else(|| chat.chat.clone())).small());
         for grant in &chat.grants {
@@ -483,18 +602,20 @@ fn chat_grants(app: &mut HearthApp, ui: &mut egui::Ui, project: &str) {
                     GrantKind::Folder => tr("Ordner lesen", "Read folder"),
                     GrantKind::File => tr("Datei lesen", "Read file"),
                 };
-                if ui.small_button(tr("Zurücknehmen", "Take back")).clicked() {
-                    match inbox::request_revoke(app.config.root(), &grant.id) {
-                        Ok(()) => app.reload_soon(),
-                        Err(error) => app.say(
-                            tr!("Nicht zurückgenommen: {error}", "Not taken back: {error}"),
-                            true,
-                        ),
-                    }
-                }
                 let first = grant.target.lines().next().unwrap_or("");
-                ui.label(format!("{kind}:"));
+                ui.label(muted(ui, format!("{kind}:")));
                 ui.label(RichText::new(first).monospace());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button(tr("Zurücknehmen", "Take back")).clicked() {
+                        match inbox::request_revoke(app.config.root(), &grant.id) {
+                            Ok(()) => app.reload_soon(),
+                            Err(error) => app.say(
+                                tr!("Nicht zurückgenommen: {error}", "Not taken back: {error}"),
+                                true,
+                            ),
+                        }
+                    }
+                });
             });
         }
     }
@@ -505,7 +626,7 @@ fn chat_grants(app: &mut HearthApp, ui: &mut egui::Ui, project: &str) {
 /// as in the terminal.
 fn sandbox_settings(app: &mut HearthApp, ui: &mut egui::Ui, row: &ProjectRow) {
     let busy = app.jobs.busy();
-    ui.label(RichText::new(tr("Netz", "Network")).strong());
+    ui.label(theme::title(tr("Netz", "Network")).size(14.0));
     ui.horizontal_wrapped(|ui| {
         for (preset, label) in [
             ("off", tr("aus", "off")),
@@ -578,20 +699,21 @@ fn sandbox_settings(app: &mut HearthApp, ui: &mut egui::Ui, row: &ProjectRow) {
         );
     }
     ui.add_space(6.0);
-    ui.label(RichText::new(tr("Programme", "Programs")).strong());
+    ui.label(theme::title(tr("Programme", "Programs")).size(14.0));
     ui.label(muted(ui, tr(
         "Werden beim nächsten Start der Sandbox installiert, je Programm einmal für alle Projekte.",
         "Installed when the sandbox starts next, each once for all projects.",
     )).small());
     for entry in app.snapshot.catalog.clone() {
         let mut on = row.apps.contains(&entry.name);
-        let label = match &entry.description {
-            Some(description) => format!("{} – {description}", entry.title),
-            None => entry.title.clone(),
-        };
-        if ui
-            .add_enabled(!busy, egui::Checkbox::new(&mut on, label))
-            .changed()
+        if theme::switch_row(
+            ui,
+            !busy,
+            &mut on,
+            &entry.title,
+            entry.description.as_deref(),
+        )
+        .changed()
         {
             app.jobs.start(
                 ui.ctx(),
@@ -637,34 +759,39 @@ pub fn computer(app: &mut HearthApp, ui: &mut egui::Ui) {
     let t = theme::tokens(ui.ctx());
     let service = app.snapshot.service.clone();
 
-    section(ui, tr("Server", "Server"));
+    section(ui, theme::Icon::Server, tr("Server", "Server"));
     theme::card(ui.ctx()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         match &app.snapshot.server {
             Some(url) => {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(url).strong());
-                    match service.as_ref().map(|s| s.connection.as_str()) {
-                        Some("connected") => theme::badge(ui, tr("verbunden", "connected"), t.success),
-                        Some("unpaired") => theme::badge(ui, tr("nicht mehr gekoppelt", "no longer paired"), t.destructive),
-                        Some(_) => theme::badge(ui, tr("verbindet", "connecting"), t.warning),
-                        None => theme::badge(ui, tr("Dienst aus", "service off"), t.muted_foreground),
-                    }
-                });
+                let (label, color) = match service.as_ref().map(|s| s.connection.as_str()) {
+                    Some("connected") => (tr("verbunden", "connected"), t.success),
+                    Some("unpaired") => (tr("nicht mehr gekoppelt", "no longer paired"), t.destructive),
+                    Some(_) => (tr("verbindet", "connecting"), t.warning),
+                    None => (tr("Dienst aus", "service off"), t.muted_foreground),
+                };
+                card_head(ui, theme::Icon::Server, t.primary, url, |_| {}, |ui| theme::badge(ui, label, color));
                 if let Some(error) = service.as_ref().and_then(|s| s.error.clone()) {
                     ui.label(RichText::new(error).color(t.destructive));
                 }
-                if ui.add_enabled(!app.jobs.busy(), egui::Button::new(tr("Entkoppeln", "Unpair"))).clicked() {
+                let server = service
+                    .as_ref()
+                    .and_then(|s| s.server_version.clone())
+                    .unwrap_or_else(|| "?".to_owned());
+                ui.label(muted(ui, tr!("Server {server}", "Server {server}")).small());
+                ui.add_space(4.0);
+                if ui.add_enabled(!app.jobs.busy(), theme::danger_button(ui.ctx(), tr("Entkoppeln", "Unpair"))).clicked() {
                     app.jobs.start(ui.ctx(), tr("Entkoppeln", "Unpair"), &["logout"]);
                 }
             }
             None => {
+                card_head(ui, theme::Icon::Server, t.muted_foreground, tr("Nicht gekoppelt", "Not paired"), |_| {}, |_| {});
                 ui.label(muted(ui, tr(
                     "Dieser Rechner ist mit keinem hearth-Server gekoppelt. Gib die Adresse ein; der Browser öffnet sich zum Bestätigen.",
                     "This computer is not paired with a hearth server. Enter its address; the browser opens to confirm.",
                 )));
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut app.pages.server).hint_text("https://hearth.example.com").desired_width(320.0));
+                    ui.add(egui::TextEdit::singleline(&mut app.pages.server).hint_text("https://hearth.example.com").desired_width(320.0).margin(egui::Margin::symmetric(10, 7)));
                     let ready = app.pages.server.starts_with("http://") || app.pages.server.starts_with("https://");
                     if ui.add_enabled(ready && !app.jobs.busy(), theme::primary_button(ui.ctx(), tr("Koppeln", "Pair"))).clicked() {
                         let server = app.pages.server.trim().to_owned();
@@ -675,22 +802,32 @@ pub fn computer(app: &mut HearthApp, ui: &mut egui::Ui) {
         }
     });
 
-    section(ui, tr("Hintergrunddienst", "Background service"));
+    section(
+        ui,
+        theme::Icon::Pulse,
+        tr("Hintergrunddienst", "Background service"),
+    );
     theme::card(ui.ctx()).show(ui, |ui| {
         ui.set_width(ui.available_width());
+        let running = service.is_some();
+        card_head(
+            ui,
+            theme::Icon::Pulse,
+            if running { t.success } else { t.muted_foreground },
+            tr("Verbindung für Web-Chats", "Connection for web chats"),
+            |_| {},
+            |ui| theme::badge(ui, if running { tr("läuft", "running") } else { tr("aus", "off") }, if running { t.success } else { t.muted_foreground }),
+        );
         ui.label(muted(ui, tr(
             "Hält die Verbindung zum Server, damit Web-Chats deine Projekte nutzen können. Er startet mit der Anmeldung.",
             "Keeps the connection to the server, so web chats can use your projects. It starts when you sign in.",
         )));
-        ui.horizontal(|ui| {
-            let running = service.is_some();
-            theme::badge(ui, if running { tr("läuft", "running") } else { tr("aus", "off") }, if running { t.success } else { t.muted_foreground });
-            if let Some(status) = &service
-                && status.replies > 0
-            {
-                ui.label(muted(ui, tr!("{} Antwort(en) unterwegs", "{} reply(ies) on their way", status.replies)));
-            }
-        });
+        if let Some(status) = &service
+            && status.replies > 0
+        {
+            ui.label(muted(ui, tr!("{} Antwort(en) unterwegs", "{} reply(ies) on their way", status.replies)));
+        }
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
             let busy = app.jobs.busy();
             if service.is_none() && ui.add_enabled(!busy, theme::primary_button(ui.ctx(), tr("Starten", "Start"))).clicked() {
@@ -702,80 +839,78 @@ pub fn computer(app: &mut HearthApp, ui: &mut egui::Ui) {
         });
     });
 
-    if cfg!(windows)
-        || service
-            .as_ref()
-            .is_some_and(|s| s.vm != "unknown" && !s.vm.is_empty())
-    {
-        section(ui, tr("Sandbox-VM", "Sandbox VM"));
-        theme::card(ui.ctx()).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let vm = service.as_ref().map_or("unknown", |s| s.vm.as_str());
-            let (label, color) = match vm {
-                "running" => (tr("läuft", "running"), t.success),
-                "starting" => (tr("startet", "starting"), t.warning),
-                "stopping" => (tr("stoppt", "stopping"), t.warning),
-                "stopped" => (tr("aus", "off"), t.muted_foreground),
-                _ => (tr("unbekannt", "unknown"), t.muted_foreground),
-            };
-            ui.horizontal(|ui| {
-                ui.label(tr("Zustand:", "State:"));
-                theme::badge(ui, label, color);
-            });
-            ui.horizontal(|ui| {
-                let busy = app.jobs.busy();
-                if ui
-                    .add_enabled(
-                        !busy && vm != "running",
-                        egui::Button::new(tr("Starten", "Start")),
-                    )
-                    .clicked()
-                {
-                    app.jobs.start(
-                        ui.ctx(),
-                        tr("VM starten", "Start the VM"),
-                        &["vmd", "start"],
-                    );
-                }
-                if ui
-                    .add_enabled(
-                        !busy && vm == "running",
-                        egui::Button::new(tr("Stoppen", "Stop")),
-                    )
-                    .clicked()
-                {
-                    app.jobs
-                        .start(ui.ctx(), tr("VM stoppen", "Stop the VM"), &["vmd", "stop"]);
-                }
-                if ui
-                    .add_enabled(!busy, egui::Button::new(tr("Aufräumen", "Clean up")))
-                    .clicked()
-                {
-                    app.jobs.start(
-                        ui.ctx(),
-                        tr("VM aufräumen", "Clean the VM up"),
-                        &["vmd", "clean", "--yes"],
-                    );
-                }
-            });
-        });
-    }
-
-    section(ui, tr("Einrichtung", "Setup"));
+    // The sandbox is a choice since 21.12.: without one there is only the
+    // way to set it up.
+    section(ui, theme::Icon::Package, tr("Sandbox", "Sandbox"));
     theme::card(ui.ctx()).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        let server = service
-            .as_ref()
-            .and_then(|s| s.server_version.clone())
-            .unwrap_or_else(|| "?".to_owned());
+        if !app.snapshot.sandbox {
+            card_head(ui, theme::Icon::Package, t.muted_foreground, tr("Nicht eingerichtet", "Not set up"), |_| {}, |_| {});
+            ui.label(muted(ui, tr(
+                "Ohne Sandbox arbeiten Agents im Direktmodus in deinem Projektordner, jeder Befehl mit deiner Freigabe. In der Sandbox arbeiten sie in einer eigenen Linux-VM: Sie sehen deine Dateien nicht, ins Netz kommen sie nur über ein Gateway mit Rückfragen. Das braucht Hyper-V (Windows Pro), Podman, rund 1,5 GB Download und Arbeitsspeicher für die VM.",
+                "Without the sandbox, agents work in the direct mode in your project folder, every command with your approval. In the sandbox they work in a Linux VM of their own: they do not see your files and reach the network only through a gateway that asks. It needs Hyper-V (Windows Pro), Podman, about 1.5 GB of downloads and memory for the VM.",
+            )));
+            ui.add_space(4.0);
+            if ui.button(tr("Sandbox einrichten …", "Set the sandbox up …")).clicked()
+                && let Err(error) = open_terminal(app.config.root(), &["setup", "--sandbox"])
+            {
+                app.say(error, true);
+            }
+            return;
+        }
+        let vm = service.as_ref().map_or("unknown", |s| s.vm.as_str());
+        let (label, color) = match vm {
+            "running" => (tr("läuft", "running"), t.success),
+            "starting" => (tr("startet", "starting"), t.warning),
+            "stopping" => (tr("stoppt", "stopping"), t.warning),
+            "stopped" => (tr("aus", "off"), t.muted_foreground),
+            _ => (tr("unbekannt", "unknown"), t.muted_foreground),
+        };
+        let title = if cfg!(target_os = "linux") {
+            tr("Podman auf diesem Rechner", "Podman on this computer")
+        } else {
+            tr("Sandbox-VM", "Sandbox VM")
+        };
+        card_head(ui, theme::Icon::Package, t.primary, title, |_| {}, |ui| theme::badge(ui, label, color));
+        // Linux has no VM to start or stop: the containers run in the
+        // computer's own Podman.
+        if cfg!(target_os = "linux") {
+            return;
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let busy = app.jobs.busy();
+            if ui.add_enabled(!busy && vm != "running", egui::Button::new(tr("Starten", "Start"))).clicked() {
+                app.jobs.start(ui.ctx(), tr("VM starten", "Start the VM"), &["vmd", "start"]);
+            }
+            if ui.add_enabled(!busy && vm == "running", egui::Button::new(tr("Stoppen", "Stop"))).clicked() {
+                app.jobs.start(ui.ctx(), tr("VM stoppen", "Stop the VM"), &["vmd", "stop"]);
+            }
+            if ui.add_enabled(!busy, egui::Button::new(tr("Aufräumen", "Clean up"))).clicked() {
+                app.jobs.start(ui.ctx(), tr("VM aufräumen", "Clean the VM up"), &["vmd", "clean", "--yes"]);
+            }
+        });
+    });
+
+    section(ui, theme::Icon::Sliders, tr("Einrichtung", "Setup"));
+    theme::card(ui.ctx()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        card_head(
+            ui,
+            theme::Icon::Sliders,
+            t.primary,
+            &tr!("hearth {}", "hearth {}", env!("CARGO_PKG_VERSION")),
+            |_| {},
+            |_| {},
+        );
         ui.label(muted(
             ui,
-            tr!(
-                "hearth {} · Server {server}",
-                "hearth {} · server {server}",
-                env!("CARGO_PKG_VERSION")
+            tr(
+                "Prüft Konfiguration, Kopplung und Sandbox und sagt, was fehlt.",
+                "Checks configuration, pairing and sandbox and says what is missing.",
             ),
         ));
+        ui.add_space(4.0);
         if ui
             .add_enabled(
                 !app.jobs.busy(),
@@ -794,6 +929,13 @@ pub fn computer(app: &mut HearthApp, ui: &mut egui::Ui) {
 
 // ── Log ────────────────────────────────────────────────────────────────
 
+/// Which record the log page shows.
+#[derive(Clone, PartialEq)]
+enum Record {
+    Service,
+    Project(String),
+}
+
 /// The service's log, or a project's record of the direct mode.
 pub fn log(app: &mut HearthApp, ui: &mut egui::Ui) {
     let t = theme::tokens(ui.ctx());
@@ -804,21 +946,40 @@ pub fn log(app: &mut HearthApp, ui: &mut egui::Ui) {
         .filter(|p| p.host.enabled)
         .map(|p| p.name.clone())
         .collect();
+    let labels: Vec<(Record, String)> = std::iter::once((
+        Record::Service,
+        tr("Hintergrunddienst", "Background service").to_owned(),
+    ))
+    .chain(direct.iter().map(|name| {
+        (
+            Record::Project(name.clone()),
+            tr!("Direktmodus: {name}", "Direct mode: {name}"),
+        )
+    }))
+    .collect();
+    let mut current = match &app.pages.record {
+        Some(name) => Record::Project(name.clone()),
+        None => Record::Service,
+    };
+    let options: Vec<(usize, &str)> = labels
+        .iter()
+        .enumerate()
+        .map(|(index, (_, label))| (index, label.as_str()))
+        .collect();
+    let mut index = labels
+        .iter()
+        .position(|(record, _)| *record == current)
+        .unwrap_or(0);
     ui.horizontal_wrapped(|ui| {
-        ui.selectable_value(
-            &mut app.pages.record,
-            None,
-            tr("Hintergrunddienst", "Background service"),
-        );
-        for name in &direct {
-            ui.selectable_value(
-                &mut app.pages.record,
-                Some(name.clone()),
-                tr!("Direktmodus: {name}", "Direct mode: {name}"),
-            );
+        if theme::segmented(ui, &mut index, &options) {
+            current = labels[index].0.clone();
         }
     });
-    ui.add_space(8.0);
+    app.pages.record = match current {
+        Record::Service => None,
+        Record::Project(name) => Some(name),
+    };
+    ui.add_space(10.0);
     let lines: Vec<String> = match &app.pages.record {
         None => model::tail(&app.config.root().join("daemon.log"), 400),
         Some(project) => audit::recent(app.config.root(), project, 300)
@@ -844,6 +1005,7 @@ pub fn log(app: &mut HearthApp, ui: &mut egui::Ui) {
         if lines.is_empty() {
             ui.label(muted(ui, tr("Noch keine Einträge.", "No entries yet.")));
         }
+        ui.spacing_mut().item_spacing.y = 3.0;
         for line in lines.iter().rev().take(400) {
             ui.label(RichText::new(line).monospace().small().color(t.foreground));
         }

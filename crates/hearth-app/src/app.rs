@@ -53,6 +53,37 @@ impl Page {
             Page::Log => tr("Protokoll", "Log"),
         }
     }
+
+    fn icon(self) -> theme::Icon {
+        match self {
+            Page::Approvals => theme::Icon::Shield,
+            Page::Projects => theme::Icon::Folder,
+            Page::Computer => theme::Icon::Monitor,
+            Page::Log => theme::Icon::List,
+        }
+    }
+
+    /// One line under the page's title.
+    fn about(self) -> &'static str {
+        match self {
+            Page::Approvals => tr(
+                "Was Agents von dir brauchen: Befehle und Zugriffe im Direktmodus, angehaltene Übernahmen, Programmdateien.",
+                "What agents need from you: commands and access in the direct mode, held takeovers, program files.",
+            ),
+            Page::Projects => tr(
+                "Jedes Projekt ist ein Ordner auf diesem Rechner. Web-Chats sehen nur Projekte, die du hier freigibst.",
+                "Every project is a folder on this computer. Web chats only see projects you offer here.",
+            ),
+            Page::Computer => tr(
+                "Verbindung zum Server, Hintergrunddienst und Sandbox.",
+                "Connection to the server, background service and sandbox.",
+            ),
+            Page::Log => tr(
+                "Was der Hintergrunddienst und die Agents im Direktmodus getan haben.",
+                "What the background service and the agents in the direct mode did.",
+            ),
+        }
+    }
 }
 
 /// A message under the page header, e.g. after a switch.
@@ -151,46 +182,29 @@ impl HearthApp {
 
     fn navigation(&mut self, ui: &mut egui::Ui) {
         let t = theme::tokens(ui.ctx());
-        ui.add_space(14.0);
+        ui.add_space(16.0);
         ui.horizontal(|ui| {
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             let texture = self.pages.logo(ui.ctx());
-            ui.add(egui::Image::new((texture.id(), egui::vec2(26.0, 26.0))));
-            ui.label(RichText::new("Hearth").size(17.0).strong());
+            ui.add(egui::Image::new((texture.id(), egui::vec2(28.0, 28.0))));
+            ui.add_space(2.0);
+            ui.label(RichText::new("Hearth").size(18.0).family(theme::semibold()));
         });
-        ui.add_space(18.0);
+        ui.add_space(20.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
         for page in Page::ALL {
             let waiting = if page == Page::Approvals {
                 self.snapshot.waiting()
             } else {
                 0
             };
-            let selected = self.page == page;
-            let label = if waiting > 0 {
-                format!("{}  ({waiting})", page.label())
-            } else {
-                page.label().to_owned()
-            };
-            let text = RichText::new(label).color(if selected {
-                t.foreground
-            } else {
-                t.muted_foreground
-            });
-            let button = egui::Button::new(text)
-                .fill(if selected {
-                    t.accent
-                } else {
-                    egui::Color32::TRANSPARENT
-                })
-                .stroke(egui::Stroke::NONE)
-                .min_size(egui::vec2(ui.available_width(), 34.0));
-            if ui.add(button).clicked() {
+            if nav_item(ui, page, self.page == page, waiting).clicked() {
                 self.page = page;
                 self.notice = None;
             }
         }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            ui.add_space(12.0);
+            ui.add_space(14.0);
             let (dot, text) = match &self.snapshot.service {
                 Some(status) if status.connection == "connected" => {
                     (t.success, tr("Verbunden", "Connected"))
@@ -201,20 +215,37 @@ impl HearthApp {
                 Some(_) => (t.warning, tr("Verbindet …", "Connecting …")),
                 None => (t.muted_foreground, tr("Dienst aus", "Service off")),
             };
-            ui.horizontal(|ui| {
-                ui.add_space(8.0);
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                ui.painter().circle_filled(rect.center(), 4.0, dot);
-                ui.label(RichText::new(text).small().color(t.muted_foreground));
-            });
+            egui::Frame::new()
+                .fill(t.card)
+                .stroke(egui::Stroke::new(1.0, t.border))
+                .corner_radius(egui::CornerRadius::same(theme::CONTROL_RADIUS + 2))
+                .inner_margin(egui::Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    // The frame inherits the bottom-up layout: the line
+                    // added first ends up at the bottom.
+                    ui.label(
+                        RichText::new(format!("hearth {}", env!("CARGO_PKG_VERSION")))
+                            .small()
+                            .color(t.muted_foreground),
+                    );
+                    ui.horizontal(|ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                        ui.painter()
+                            .circle_filled(rect.center(), 6.0, dot.gamma_multiply(0.2));
+                        ui.painter().circle_filled(rect.center(), 3.5, dot);
+                        ui.label(RichText::new(text).family(theme::semibold()).size(13.0));
+                    });
+                });
         });
     }
 
     fn jobs_panel(&mut self, ui: &mut egui::Ui) {
         let t = theme::tokens(ui.ctx());
-        ui.add_space(8.0);
+        ui.add_space(10.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(tr("Aufgaben", "Tasks")).strong());
+            ui.label(theme::title(tr("Aufgaben", "Tasks")).size(14.0));
             if !self.jobs.busy() && ui.small_button(tr("Leeren", "Clear")).clicked() {
                 self.jobs.clear_finished();
             }
@@ -233,24 +264,100 @@ impl HearthApp {
                         if job.outcome() == Outcome::Running {
                             ui.spinner();
                         }
-                        ui.label(RichText::new(&job.title).strong());
+                        ui.label(RichText::new(&job.title).family(theme::semibold()));
                         theme::badge(ui, state, color);
                     });
                     let lines = job.lines();
                     let shown = &lines[lines.len().saturating_sub(12)..];
                     if !shown.is_empty() {
-                        ui.label(
-                            RichText::new(shown.join("\n"))
-                                .monospace()
-                                .small()
-                                .color(t.muted_foreground),
-                        );
+                        theme::well(ui.ctx()).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new(shown.join("\n"))
+                                    .monospace()
+                                    .small()
+                                    .color(t.muted_foreground),
+                            );
+                        });
                     }
                     ui.add_space(4.0);
                 }
             });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
     }
+}
+
+/// One entry of the navigation: icon, name, and how many things wait.
+fn nav_item(ui: &mut egui::Ui, page: Page, selected: bool, waiting: usize) -> egui::Response {
+    let t = theme::tokens(ui.ctx());
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), egui::Sense::click());
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, page.label()));
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let fill = if selected {
+            t.accent
+        } else if response.hovered() {
+            t.accent.gamma_multiply(0.6)
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        painter.rect_filled(rect, egui::CornerRadius::same(theme::CONTROL_RADIUS), fill);
+        if selected {
+            // A short bar in the brand color marks the page, as in the chat.
+            let bar = egui::Rect::from_min_size(
+                egui::pos2(rect.left(), rect.center().y - 8.0),
+                egui::vec2(3.0, 16.0),
+            );
+            painter.rect_filled(bar, egui::CornerRadius::same(2), t.primary);
+        }
+        let color = if selected {
+            t.foreground
+        } else {
+            t.muted_foreground
+        };
+        let icon = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 22.0, rect.center().y),
+            egui::vec2(16.0, 16.0),
+        );
+        theme::paint_icon(
+            painter,
+            icon,
+            page.icon(),
+            if selected { t.primary } else { color },
+        );
+        let font = if selected {
+            egui::FontId::new(14.0, theme::semibold())
+        } else {
+            egui::FontId::proportional(14.0)
+        };
+        painter.text(
+            egui::pos2(rect.left() + 40.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            page.label(),
+            font,
+            color,
+        );
+        if waiting > 0 {
+            let text = painter.layout_no_wrap(
+                waiting.to_string(),
+                egui::FontId::new(11.5, theme::semibold()),
+                t.primary_foreground,
+            );
+            let pill = egui::Rect::from_center_size(
+                egui::pos2(rect.right() - 20.0, rect.center().y),
+                egui::vec2((text.size().x + 12.0).max(20.0), 18.0),
+            );
+            painter.rect_filled(pill, egui::CornerRadius::same(255), t.primary);
+            painter.galley(
+                pill.center() - text.size() / 2.0,
+                text,
+                t.primary_foreground,
+            );
+        }
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 impl eframe::App for HearthApp {
@@ -262,13 +369,13 @@ impl eframe::App for HearthApp {
         let t = theme::tokens(&ctx);
 
         egui::Panel::left("navigation")
-            .exact_size(210.0)
+            .exact_size(220.0)
             .resizable(false)
             .frame(
                 egui::Frame::new()
-                    .fill(t.card)
+                    .fill(t.sidebar)
                     .stroke(egui::Stroke::new(1.0, t.border))
-                    .inner_margin(egui::Margin::symmetric(10, 0)),
+                    .inner_margin(egui::Margin::symmetric(12, 0)),
             )
             .show(ui, |ui| self.navigation(ui));
         if !self.jobs.all().is_empty() {
@@ -278,7 +385,7 @@ impl eframe::App for HearthApp {
                     egui::Frame::new()
                         .fill(t.card)
                         .stroke(egui::Stroke::new(1.0, t.border))
-                        .inner_margin(egui::Margin::symmetric(16, 0)),
+                        .inner_margin(egui::Margin::symmetric(24, 0)),
                 )
                 .show(ui, |ui| self.jobs_panel(ui));
         }
@@ -286,25 +393,42 @@ impl eframe::App for HearthApp {
             .frame(
                 egui::Frame::new()
                     .fill(t.background)
-                    .inner_margin(egui::Margin::symmetric(28, 20)),
+                    .inner_margin(egui::Margin {
+                        left: 36,
+                        right: 24,
+                        top: 28,
+                        bottom: 20,
+                    }),
             )
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        // set_max_width sets the width; never more than there is.
-                        ui.set_max_width(ui.available_width().min(820.0));
-                        ui.heading(RichText::new(self.page.label()).strong());
-                        ui.add_space(4.0);
+                        // set_max_width sets the width; never more than there
+                        // is, and room for the scroll bar, which floats
+                        // over the content.
+                        ui.set_max_width((ui.available_width() - 14.0).min(820.0));
+                        ui.heading(self.page.label());
+                        ui.add_space(2.0);
+                        ui.label(RichText::new(self.page.about()).color(t.muted_foreground));
+                        ui.add_space(14.0);
                         if let Some(notice) = &self.notice {
                             let color = if notice.error {
                                 t.destructive
                             } else {
                                 t.success
                             };
-                            ui.label(RichText::new(&notice.text).color(color));
+                            egui::Frame::new()
+                                .fill(color.gamma_multiply(0.1))
+                                .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.3)))
+                                .corner_radius(egui::CornerRadius::same(theme::CONTROL_RADIUS))
+                                .inner_margin(egui::Margin::symmetric(12, 8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(RichText::new(&notice.text).color(color));
+                                });
+                            ui.add_space(10.0);
                         }
-                        ui.add_space(8.0);
                         match self.page {
                             Page::Approvals => pages::approvals(self, ui),
                             Page::Projects => pages::projects(self, ui),

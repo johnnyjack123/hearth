@@ -196,6 +196,9 @@ fn the_rights_and_the_chat_grants_of_a_project_show_and_go() {
     h.run_steps(2);
     h.get_by_label("Nie, auch nicht mit Freigabe");
     picture(&mut h, "projects-rights");
+    h.get_by_label("Zurücknehmen").scroll_to_me();
+    h.run_steps(4);
+    picture(&mut h, "projects-grants");
     h.get_by_label("Zurücknehmen").click();
     h.run_steps(2);
     assert_eq!(inbox::take_revocations(&root), vec!["Q4MZ8T".to_owned()]);
