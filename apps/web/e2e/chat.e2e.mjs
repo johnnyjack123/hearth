@@ -42,6 +42,8 @@ const problems = [];
 // The step that cuts the connections on purpose; its broken stream is no problem.
 let cutting = false;
 const cutStream = (text) => cutting && text.includes('ERR_INCOMPLETE_CHUNKED_ENCODING');
+// The step that holds a send on purpose; the page gives up on it.
+let holdingSend = false;
 const browser = await puppeteer.launch({
   executablePath: findBrowser(),
   headless: true,
@@ -66,7 +68,8 @@ page.on('requestfinished', (request) => note(`< ${request.response()?.status()} 
 page.on('requestfailed', (request) => note(`x ${request.failure()?.errorText} ${request.url()}`));
 page.on('framenavigated', (frame) => frame === page.mainFrame() && note(`navigated ${frame.url()}`));
 page.on('requestfailed', (request) => {
-  if (!request.url().includes('/@vite') && !request.url().includes('hot-update') && !cutStream(request.failure()?.errorText ?? '')) {
+  const held = holdingSend && request.method() === 'POST' && request.url().endsWith('/chat');
+  if (!request.url().includes('/@vite') && !request.url().includes('hot-update') && !cutStream(request.failure()?.errorText ?? '') && !held) {
     problems.push(`[requestfailed] ${request.method()} ${request.url()} ${request.failure()?.errorText}`);
   }
 });
@@ -572,6 +575,62 @@ try {
     }
   });
 
+  await step('a message whose send never reaches the server stays, with an error and a retry', async () => {
+    // Seen on phones: the app comes back from the background and sends on a
+    // connection that is dead. The page gave up on the silent request and
+    // took the chat as the server stored it, without the message.
+    await page.goto(BASE, { waitUntil: 'networkidle0' });
+    await page.waitForSelector('textarea');
+    await page.waitForSelector(text('mock-model'), { timeout: 10_000 });
+    await page.type('textarea', 'Erste Frage vor dem Funkloch');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => location.pathname.startsWith('/c/'), { timeout: 10_000 });
+    await page.waitForSelector(text('Testmodell'), { timeout: 15_000 });
+    await page.waitForSelector('[aria-busy=false]', { timeout: 15_000 });
+    // The user reads the answer for a while before asking again.
+    await new Promise((resolve) => setTimeout(resolve, 31_000));
+    holdingSend = true;
+    const hold = (request) => {
+      // Never answered, as on a dead connection.
+      if (holdingSend && request.method() === 'POST' && request.url().endsWith('/chat')) {
+        return;
+      }
+      request.continue().catch(() => {});
+    };
+    page.on('request', hold);
+    await page.setRequestInterception(true);
+    const mentions = () =>
+      page.$eval('[data-chat-scroll]', (element) => element.innerText.split('Frage im Funkloch').length - 1);
+    try {
+      await page.type('textarea', 'Frage im Funkloch');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector(`[data-chat-scroll] [role=alert] ${text('Die Nachricht hat den Server nicht erreicht.')}`, {
+        timeout: 50_000,
+      });
+      if ((await mentions()) !== 1) {
+        throw new Error(`the unsent message shows ${await mentions()} times`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await shot('07i-message-unsent');
+      holdingSend = false;
+      await page.click(`[data-chat-scroll] [role=alert] button`);
+      await page.waitForFunction(
+        () => document.querySelector('[data-chat-scroll]').innerText.split('Ich bin ein Testmodell').length - 1 === 2,
+        { timeout: 15_000 },
+      );
+    } finally {
+      holdingSend = false;
+      page.off('request', hold);
+      await page.setRequestInterception(false);
+    }
+    await page.waitForSelector('[aria-busy=false]', { timeout: 15_000 });
+    await page.reload({ waitUntil: 'networkidle0' });
+    await page.waitForSelector(text('Frage im Funkloch'), { timeout: 10_000 });
+    if ((await mentions()) !== 1) {
+      throw new Error(`stored ${await mentions()} times`);
+    }
+  });
+
   let fetchPath = '';
   await step('web fetch in an ordinary chat asks, then answers from the page', async () => {
     // The mock model calls web_fetch for a URL the user did not name, so the
@@ -832,7 +891,7 @@ try {
 
     // Tokens and cost of every model call of the reply, without any setting.
     await page.waitForSelector(text('Laut der Recherche röstet man Kaffee'), { timeout: 10_000 });
-    await page.click('[aria-label="Token-Details zeigen"]');
+    await page.click('[aria-label="Abrechnung dieser Antwort zeigen"]');
     await page.waitForSelector(text('Chat-Modell mock-model: Tokens und Kosten je Aufruf'), { timeout: 5_000 });
     await page.waitForSelector(text('Hilfsaufrufe'), { timeout: 5_000 });
     const results = await page.$$eval('table td', (cells) => cells.map((cell) => cell.textContent));

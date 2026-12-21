@@ -33,6 +33,7 @@ import { FlashcardsCall } from '../artifacts/flashcards-call.tsx';
 import { ReplyQuote } from './reply-quote.tsx';
 import { ChosenSkillChip } from './skill-picker.tsx';
 import { TakeoverCard } from './takeover-card.tsx';
+import { UNSENT_ERROR } from './chat-store.ts';
 import { formatCost } from './context-meter.tsx';
 import { formatRate, outputRate, UsageDetails } from './usage-details.tsx';
 import { WebFetchCall } from './web-fetch.tsx';
@@ -502,7 +503,8 @@ function MessageActions({
 
   return (
     <>
-      <div className="flex items-center gap-1 text-muted-foreground opacity-100 transition-opacity duration-(--duration-fast) md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100 md:group-last:opacity-100">
+      {/* Always shown, not only on hover: model and cost belong to every reply (wish of the user). */}
+      <div className="flex items-center gap-1 text-muted-foreground">
         <Tooltip content={copied ? t('common.copied') : t('chat.copyMessage')}>
           <Button variant="ghost" size="icon-sm" aria-label={t('chat.copyMessage')} onClick={() => void copy()}>
             {copied ? <Check className="text-success" /> : <Copy />}
@@ -622,12 +624,17 @@ function Reconnecting() {
 
 function StreamError({ error, onRetry }: { error: Error; onRetry: () => void }) {
   const t = useT();
+  const unsent = error === UNSENT_ERROR;
   return (
     <div role="alert" className="flex items-start gap-3 rounded-xl bg-destructive-subtle p-4 text-sm text-destructive">
       <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <p className="font-medium">{t('chat.streamError')}</p>
-        {error.message ? <p className="break-words opacity-90">{streamErrorText(t, error.message)}</p> : null}
+        <p className="font-medium">{unsent ? t('chat.unsent') : t('chat.streamError')}</p>
+        {unsent ? (
+          <p className="break-words opacity-90">{t('chat.unsentHint')}</p>
+        ) : error.message ? (
+          <p className="break-words opacity-90">{streamErrorText(t, error.message)}</p>
+        ) : null}
       </div>
       <Button variant="outline" size="sm" onClick={onRetry}>
         <RefreshCw />
