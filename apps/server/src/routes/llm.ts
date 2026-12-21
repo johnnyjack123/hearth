@@ -19,6 +19,7 @@ import { DEFAULT_SEARCH_ENDPOINTS, WebSearchError } from '../websearch/providers
 import { runSearch, searchModelText } from '../websearch/tool.ts';
 import { memoryText } from '../memory/tool.ts';
 import { clientBetas, parseRequestBody, providerSideTool, RequestBodyError } from '../llm-tools.ts';
+import { callDollars, countsTokensOnly, googleModel, meterUsage } from '../llm-usage.ts';
 import { cacheKey, cheapestProvider, meterBill, pinnedProvider, whenUnsettled } from '../openrouter.ts';
 import { blockedHosts } from '../services/host-access.ts';
 import { pinnedHost } from '../services/hosts.ts';
@@ -465,13 +466,16 @@ export function llmRoutes(deps: AppDeps) {
       const type = upstream.headers.get('content-type') ?? '';
       const stream = type.includes('text/event-stream');
       const guard = costGuard(db);
-      const modelId = typeof request?.model === 'string' ? request.model : null;
+      // Google names the model in the path.
+      const modelId = typeof request?.model === 'string' ? request.model : protocol === 'google' ? googleModel(path) : null;
       // Whether the answer said what the call cost; an answer the agent
       // stops reading before its end says nothing (second review 3.12.,
       // finding 4), so it counts an estimate from the prompt's size.
-      let settled = false;
+      // Counting tokens is free.
+      let settled = countsTokensOnly(path);
+      const readable = upstream.ok && upstream.body !== null && (stream || type.includes('application/json'));
       const metered =
-        upstream.ok && upstream.body && protocol === 'openai' && (stream || type.includes('application/json'))
+        readable && upstream.body && protocol === 'openai'
           ? meterBill(
               upstream.body,
               stream,
@@ -497,7 +501,21 @@ export function llmRoutes(deps: AppDeps) {
                 });
               },
             )
-          : upstream.body;
+          : readable && upstream.body && protocol !== 'openai'
+            ? // Anthropic and Google say only the tokens; the catalog prices them.
+              meterUsage(upstream.body, stream, protocol, (tokens) => {
+                settled = true;
+                void (async () => {
+                  const pricing = modelId ? await deps.pricing.lookup(row.kind, row.baseUrl, modelId) : null;
+                  const dollars = pricing ? callDollars(pricing, tokens) : null;
+                  if (dollars !== null) {
+                    guard.direct(owner.id, device, tokens.input + tokens.cacheRead + tokens.cacheWrite, tokens.output, dollars);
+                  }
+                })().catch((error: unknown) => {
+                  console.warn('[llm] pricing a call failed:', error instanceof Error ? error.message : error);
+                });
+              })
+            : upstream.body;
       const counted =
         metered && upstream.ok && text !== null
           ? whenUnsettled(

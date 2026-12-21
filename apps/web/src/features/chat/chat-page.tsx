@@ -17,7 +17,7 @@ import { usePreferences, useT } from '@/lib/preferences.tsx';
 import { api } from '@/lib/api.ts';
 import { useConversation, useConversations, usePublicSettings } from '@/lib/queries.ts';
 import { ChecklistPanel, currentChecklist, hiddenChecklists, hideChecklist } from './agent-checklist.tsx';
-import { compactChat, getChat, resumeReply, stopReply, upsertMessage, useReconnecting } from './chat-store.ts';
+import { compactChat, getChat, resumeReply, stopReply, UNSENT_ERROR, upsertMessage, useReconnecting, useUnsent } from './chat-store.ts';
 import { Composer, ComposerHint } from './composer.tsx';
 import { ChatOptions } from './chat-options.tsx';
 import { useOpenRouterHost } from './openrouter-host.tsx';
@@ -117,6 +117,7 @@ function ChatView({ conversation }: { conversation: ConversationDetail<ChatMessa
   // keeps it from flickering through every chunk.
   const { messages, sendMessage, regenerate, status, error } = useChat<ChatMessage>({ chat: entry.chat, throttle: 50 });
   const reconnecting = useReconnecting(conversation.id);
+  const unsent = useUnsent(conversation.id);
   const headerSlot = useHeaderSlot();
   const picker = (
     <ModelPicker
@@ -220,8 +221,9 @@ function ChatView({ conversation }: { conversation: ConversationDetail<ChatMessa
         <MessageList
           messages={messages}
           status={status}
-          // A broken connection is picked up again; no error meanwhile.
-          error={reconnecting ? undefined : error}
+          // A broken connection is picked up again; no error meanwhile. A
+          // message the server never got gets the error and its retry.
+          error={reconnecting ? undefined : (error ?? (unsent ? UNSENT_ERROR : undefined))}
           reconnecting={reconnecting}
           initialIds={initialIds}
           onRegenerate={() => void regenerate()}

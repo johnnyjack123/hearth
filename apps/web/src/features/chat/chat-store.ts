@@ -58,6 +58,12 @@ export interface ChatEntry {
   syncing: Promise<void> | null;
   /** Another change came in while loading; load once more afterwards. */
   syncAgain: boolean;
+  /**
+   * The user message this page sent last, until the server confirms it
+   * stored it. Loading the stored chat keeps it, so a send that broke on
+   * the way does not take the message with it.
+   */
+  sending: string | null;
 }
 
 /**
@@ -221,6 +227,7 @@ export function getChat(
     reached: null,
     syncing: null,
     syncAgain: false,
+    sending: null,
   };
   entries.set(conversationId, entry);
   watchVisibility();
@@ -235,12 +242,23 @@ export function getChat(
 async function watchedFetch(entry: ChatEntry, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   entry.answered = false;
   entry.finished = false;
+  // Silence counts from the request on. It counted from the last reply's
+  // last byte before, so a send still on its way (a phone back from the
+  // background) looked dead at once and was cut off.
+  entry.lastByte = Date.now();
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+  const sends = url.endsWith('/chat');
+  if (sends) {
+    entry.sending = entry.chat.messages.findLast((message) => message.role === 'user')?.id ?? null;
+    unsent.set(entry.chat.id, false);
+  }
   const response = await fetch(input, init);
   entry.answered = true;
   entry.lastByte = Date.now();
-  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-  // The server runs the reply now; the chat list shows that.
-  if (url.endsWith('/chat') && response.ok) {
+  if (sends && response.ok) {
+    // The server stores the message before it answers.
+    entry.sending = null;
+    // The server runs the reply now; the chat list shows that.
     refreshConversationList();
   }
   if (url.endsWith('/stream')) {
@@ -296,7 +314,8 @@ function watchVisibility(): void {
         Date.now() - entry.lastByte > SILENT_MS &&
         Date.now() - visibleSince >= VISIBLE_GRACE_MS
       ) {
-        // Stopping here only ends this page's reading; the server writes on.
+        // Stopping here only ends this page's reading; the server writes on,
+        // or never got the message, which stays (`withUnsent`).
         void entry.chat.stop().then(() => recover(id));
       }
     }
@@ -313,22 +332,44 @@ function watchVisibility(): void {
   window.setInterval(check, 10_000);
 }
 
-let reconnecting = new Set<string>();
-const reconnectListeners = new Set<() => void>();
+/** A yes or no per chat that the chat view follows. */
+class ChatFlags {
+  private ids = new Set<string>();
+  private readonly listeners = new Set<() => void>();
+
+  /** Sets the flag of a chat and tells the views if it changed. */
+  set(conversationId: string, on: boolean): void {
+    if (this.ids.has(conversationId) === on) {
+      return;
+    }
+    this.ids = new Set(this.ids);
+    if (on) {
+      this.ids.add(conversationId);
+    } else {
+      this.ids.delete(conversationId);
+    }
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+
+  /** Whether the flag of a chat is set. */
+  has(conversationId: string): boolean {
+    return this.ids.has(conversationId);
+  }
+
+  /** For `useSyncExternalStore`. */
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+}
+
+const reconnecting = new ChatFlags();
+const unsent = new ChatFlags();
 
 function setReconnecting(conversationId: string, on: boolean): void {
-  if (reconnecting.has(conversationId) === on) {
-    return;
-  }
-  reconnecting = new Set(reconnecting);
-  if (on) {
-    reconnecting.add(conversationId);
-  } else {
-    reconnecting.delete(conversationId);
-  }
-  for (const listener of reconnectListeners) {
-    listener();
-  }
+  reconnecting.set(conversationId, on);
 }
 
 /**
@@ -339,13 +380,24 @@ function setReconnecting(conversationId: string, on: boolean): void {
  * @returns True while it reconnects.
  */
 export function useReconnecting(conversationId: string): boolean {
-  return useSyncExternalStore(
-    (listener) => {
-      reconnectListeners.add(listener);
-      return () => reconnectListeners.delete(listener);
-    },
-    () => reconnecting.has(conversationId),
-  );
+  return useSyncExternalStore(reconnecting.subscribe, () => reconnecting.has(conversationId));
+}
+
+/**
+ * Stands for "the newest message never reached the server" where the chat
+ * shows a reply's error; its retry sends the message again.
+ */
+export const UNSENT_ERROR = new Error('message_unsent');
+
+/**
+ * Whether the newest message of a chat never reached the server: the send
+ * broke on the way, and the stored chat lacks it.
+ *
+ * @param conversationId - Conversation id.
+ * @returns True until it is sent again.
+ */
+export function useUnsent(conversationId: string): boolean {
+  return useSyncExternalStore(unsent.subscribe, () => unsent.has(conversationId));
 }
 
 /**
@@ -419,10 +471,31 @@ async function loadStored(entry: ChatEntry, conversationId: string): Promise<voi
   if (!fresh || entries.get(conversationId) !== entry || streaming(entry)) {
     return;
   }
-  if (!sameMessages(entry.chat.messages, fresh.messages)) {
-    entry.chat.messages = fresh.messages;
+  const messages = withUnsent(entry, fresh.messages);
+  if (!sameMessages(entry.chat.messages, messages)) {
+    entry.chat.messages = messages;
   }
   queryClient.setQueryData(queryKeys.conversation(conversationId), fresh);
+}
+
+/**
+ * The stored messages, plus the message this page sent last when the server
+ * never got it (the send broke on the way). Taking the stored chat as it is
+ * made such a message vanish, text and all; the chat now offers to send it
+ * again.
+ */
+function withUnsent(entry: ChatEntry, stored: ChatMessage[]): ChatMessage[] {
+  const id = entry.sending;
+  const message = id ? entry.chat.messages.find((candidate) => candidate.id === id) : undefined;
+  if (!message || stored.some((candidate) => candidate.id === id)) {
+    if (message) {
+      entry.sending = null;
+    }
+    unsent.set(entry.chat.id, false);
+    return stored;
+  }
+  unsent.set(entry.chat.id, true);
+  return [...stored, message];
 }
 
 function sameMessages(a: ChatMessage[], b: ChatMessage[]): boolean {
@@ -479,7 +552,7 @@ export async function syncChat(conversationId: string): Promise<void> {
       if (!fresh || entries.get(conversationId) !== entry || streaming(entry) || entry.recovery) {
         return;
       }
-      const messages = withShownReply(entry.chat.messages, fresh.messages);
+      const messages = withUnsent(entry, withShownReply(entry.chat.messages, fresh.messages));
       if (!sameMessages(entry.chat.messages, messages)) {
         entry.chat.messages = messages;
       }
@@ -608,6 +681,7 @@ export async function compactChat(conversationId: string, selection: ModelSelect
 export function disposeChat(conversationId: string): void {
   void entries.get(conversationId)?.chat.stop();
   entries.delete(conversationId);
+  unsent.set(conversationId, false);
 }
 
 /**
