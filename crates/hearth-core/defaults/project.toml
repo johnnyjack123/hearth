@@ -48,8 +48,9 @@ merge = false
 chats = []
 
 [host]
-# Direktmodus: Web-Chats bekommen zusätzlich einen Agent, der ohne VM in
-# diesem Ordner auf dem Rechner arbeitet. Lesen und Schreiben im Ordner geht
+# Direktmodus: Web-Chats bekommen statt der Sandbox einen Agent, der ohne VM
+# in diesem Ordner auf dem Rechner arbeitet (`hearth init` schaltet ihn für
+# neue Projekte ein). Lesen und Schreiben im Ordner geht
 # ohne Rückfrage (außer Git-Hooks, Editor- und Agent-Einstellungen und
 # Geheimnissen wie .env); jeder Befehl und jeder Zugriff außerhalb des
 # Ordners braucht deine Freigabe an diesem Rechner. Befehle laufen mit

@@ -430,7 +430,7 @@ impl Broker {
                 );
                 return host::Output::error(text);
             }
-            Plan::Ask(request) => match self.ask(call, &config, &request) {
+            Plan::Ask(request) => match self.ask(call, &config, &request, tool.preview()) {
                 (Decision::Deny, by) => {
                     self.record(
                         &call.project,
@@ -509,7 +509,13 @@ impl Broker {
     }
 
     /// Asks the user and waits for the answer.
-    fn ask(&self, call: &HostCall, config: &HostConfig, request: &Request) -> (Decision, By) {
+    fn ask(
+        &self,
+        call: &HostCall,
+        config: &HostConfig,
+        request: &Request,
+        preview: Option<String>,
+    ) -> (Decision, By) {
         let id = loop {
             let id = inbox::new_id();
             if !lock(&self.waiting).contains_key(&id) {
@@ -533,6 +539,7 @@ impl Broker {
             browser: config.browser_approvals,
             since: now_secs(),
             assessment,
+            preview,
         };
         let (answer, answers) = mpsc::channel();
         lock(&self.waiting).insert(

@@ -86,6 +86,11 @@ enum Command {
             "Agree to every step without asking (downloads, administrator rights)"
         ))]
         yes: bool,
+        #[arg(long, help = tr(
+            "Die Sandbox (VM) einrichten; ohne fragt setup, wenn es noch keine gibt",
+            "Set the sandbox (VM) up; without, setup asks if there is none yet"
+        ))]
+        sandbox: bool,
     },
     #[command(about = tr("Images verwalten", "Manage images"))]
     Image {
@@ -205,6 +210,16 @@ enum Command {
             "Name of the environment in the web app (default: folder name); becomes lowercase letters, digits and '-'"
         ))]
         name: Option<String>,
+        #[arg(long, conflicts_with = "direct", help = tr(
+            "Der Agent arbeitet in der Sandbox (VM) statt im Ordner",
+            "The agent works in the sandbox (VM) instead of the folder"
+        ))]
+        sandbox: bool,
+        #[arg(long, help = tr(
+            "Der Agent arbeitet im Ordner (Direktmodus, Standard für neue Projekte)",
+            "The agent works in the folder (direct mode, the default for new projects)"
+        ))]
+        direct: bool,
     },
     #[command(about = tr(
         "Hintergrunddienst für Web-Chats: Status, Start, Stopp, Autostart",
@@ -483,10 +498,18 @@ fn run(cli: Cli) -> anyhow::Result<bool> {
     };
     match command {
         Command::Doctor => doctor::run(&config, cli.machine.as_deref()),
-        Command::Setup { server, yes } => setup::run(
+        Command::Setup {
+            server,
+            yes,
+            sandbox,
+        } => setup::run(
             &config,
             &machine_name(&config, cli.machine)?,
-            setup::Options { server, yes },
+            setup::Options {
+                server,
+                yes,
+                sandbox,
+            },
         ),
         Command::Image {
             command:
@@ -574,7 +597,21 @@ fn run(cli: Cli) -> anyhow::Result<bool> {
         Command::Login { url, no_browser } => login::login(&config, url, !no_browser),
         Command::Logout => login::logout(&config),
         Command::Connect => connect::connect(&config, &machine_name(&config, cli.machine)?),
-        Command::Init { path, name } => project::init(&config, path.as_deref(), name.as_deref()),
+        Command::Init {
+            path,
+            name,
+            sandbox,
+            direct,
+        } => project::init(
+            &config,
+            path.as_deref(),
+            name.as_deref(),
+            match (sandbox, direct) {
+                (true, _) => Some(project::Mode::Sandbox),
+                (_, true) => Some(project::Mode::Direct),
+                _ => None,
+            },
+        ),
         Command::Daemon { command } => {
             daemon::run(&config, &machine_name(&config, cli.machine)?, command)
         }

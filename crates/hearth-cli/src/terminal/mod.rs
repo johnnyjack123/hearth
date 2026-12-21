@@ -1,17 +1,22 @@
 //! The agent attached to the user's terminal (`hearth run`, `hearth shell`).
 //!
-//! On Windows the agent runs on a pseudo console that harness relays, so
+//! On Windows the agent runs on a pseudo console that hearth relays, so
 //! the gateway's questions can appear in the same terminal: approvals are
-//! decided on the host, never inside the container (CLAUDE.md). Elsewhere,
-//! or with `HEARTH_DIRECT_TERMINAL=1`, podman gets the terminal directly
-//! and questions go to `hearth net watch`.
+//! decided on the host, never inside the container (CLAUDE.md). On Linux
+//! and macOS it runs on a pseudo terminal of hearth's too, which only
+//! filters its output; questions go to `hearth net watch` there. Both keep
+//! escape sequences out that reach beyond the screen (`filter.rs`). With
+//! `HEARTH_DIRECT_TERMINAL=1` podman gets the terminal directly.
 
 #[cfg(windows)]
 mod console;
+mod filter;
 #[cfg(any(windows, test))]
 mod screen;
 #[cfg(windows)]
 mod session;
+#[cfg(unix)]
+mod unix;
 
 use hearth_core::Provider;
 use hearth_core::config::{ConfigDir, Project};
@@ -36,6 +41,12 @@ pub fn shows_questions(spec: &ExecSpec) -> bool {
     cfg!(windows) && spec.tty && std::env::var_os(DIRECT_ENV).is_none()
 }
 
+#[cfg(unix)]
+fn on_terminal() -> bool {
+    use std::io::IsTerminal as _;
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
 /// Runs `spec` attached to this terminal and returns the exit code.
 pub fn attach(
     provider: &PodmanProvider,
@@ -53,6 +64,21 @@ pub fn attach(
                      `hearth net watch`.",
                     "Terminal connected directly ({reason}). Answer questions with \
                      `hearth net watch`."
+                )
+            ),
+        }
+    }
+    #[cfg(unix)]
+    if spec.tty && std::env::var_os(DIRECT_ENV).is_none() && on_terminal() {
+        match unix::run(provider, spec) {
+            Ok(result) => return result,
+            Err(unix::NotStarted(reason)) => println!(
+                "{}",
+                hearth_core::tr!(
+                    "Terminal direkt verbunden ({reason}); Steuerfolgen aus der Sandbox gehen \
+                     dann ungefiltert an dein Terminal.",
+                    "Terminal connected directly ({reason}); control sequences from the \
+                     sandbox then reach your terminal unfiltered."
                 )
             ),
         }

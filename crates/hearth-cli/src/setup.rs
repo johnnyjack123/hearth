@@ -2,12 +2,12 @@
 //! step after the other and does only what is missing, asking before admin
 //! rights (UAC) and large downloads:
 //!
-//! 1. Windows with Hyper-V (switched on if needed; then a restart),
-//! 2. git and Podman (through winget),
-//! 3. the VM service and the machine (created if there is none),
-//! 4. the images in the VM,
-//! 5. pairing with the hearth server and the background service at logon,
-//! 6. `hearth` on the user's PATH.
+//! 1. git (through winget),
+//! 2. pairing with the hearth server and the background service at logon,
+//! 3. `hearth` on the user's PATH and the app in the start menu,
+//! 4. the sandbox, if the user wants it (since 21.12.; the direct mode
+//!    needs none of it): Hyper-V (switched on if needed; then a restart),
+//!    Podman, the VM service with its machine, the images in the VM.
 //!
 //! Run it again after a restart or a fix: finished steps only show ✓.
 //!
@@ -36,6 +36,9 @@ pub struct Options {
     pub server: Option<String>,
     /// Agree to every step without asking (downloads, admin rights).
     pub yes: bool,
+    /// Set the sandbox up without asking; without, only one that is there
+    /// already is kept up to date.
+    pub sandbox: bool,
 }
 
 /// Resources of a machine the assistant creates: what Phase 0 measured
@@ -141,9 +144,7 @@ pub fn run(config: &ConfigDir, machine: &str, options: Options) -> anyhow::Resul
         )
     );
 
-    if !hyperv(&assistant)? {
-        return Ok(false);
-    }
+    // Projects are Git repositories, in the direct mode as in the sandbox.
     let git = tool(
         &assistant,
         "git",
@@ -152,21 +153,7 @@ pub fn run(config: &ConfigDir, machine: &str, options: Options) -> anyhow::Resul
         tr("etwa 70 MB", "about 70 MB"),
         &["Git", "cmd", "git.exe"],
     )?;
-    let podman = tool(
-        &assistant,
-        "Podman",
-        find_podman().ok(),
-        "RedHat.Podman",
-        tr("etwa 30 MB", "about 30 MB"),
-        &["RedHat", "Podman", "podman.exe"],
-    )?;
-    if git.is_none() || podman.is_none() {
-        return Ok(false);
-    }
-    if !vm_service(&assistant, machine)? {
-        return Ok(false);
-    }
-    if !images(&assistant, machine)? {
+    if git.is_none() {
         return Ok(false);
     }
     let paired = server(&assistant, config, options.server)?;
@@ -175,29 +162,114 @@ pub fn run(config: &ConfigDir, machine: &str, options: Options) -> anyhow::Resul
     }
     path(&assistant)?;
     desktop_entry(&assistant)?;
+    let sandbox = sandbox(&assistant, machine, options.sandbox)?;
     println!();
-    if paired {
+    println!("{}", done_text(paired, sandbox));
+    Ok(sandbox != Sandbox::Failed)
+}
+
+/// What became of the sandbox in `hearth setup`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sandbox {
+    /// Set up and up to date.
+    Ready,
+    /// Not wanted: projects run in the direct mode.
+    Skipped,
+    /// Wanted, but a step failed or waits for a restart.
+    Failed,
+}
+
+/// The sandbox on Windows: Hyper-V, Podman, the VM service with its
+/// machine and the images. Until 21.12. every setup required it; since then
+/// (wish of the user) the direct mode is the default and the sandbox a
+/// choice. One that is there already is kept up to date; a new one only
+/// after the user asks for it, told what it gives and what it costs.
+fn sandbox(assistant: &Assistant, machine: &str, wanted: bool) -> anyhow::Result<Sandbox> {
+    if !wanted && !crate::vm::sandbox_present(machine) {
+        println!();
         println!(
             "{}",
             tr(
-                "Fertig. Im Ordner eines Projekts gibt `hearth init` es für Web-Chats frei, \
-                 `hearth` startet den Agent im Terminal.",
-                "Done. In a project's folder, `hearth init` offers it to web chats, `hearth` \
-                 starts the agent in the terminal."
+                "Sandbox (optional): Ohne sie arbeitet der Agent im Direktmodus direkt in deinem \
+                 Projektordner, mit deinen Rechten; jeden Befehl und alles außerhalb des Ordners \
+                 gibst du einzeln frei. In der Sandbox arbeitet er in einer eigenen Linux-VM: Er \
+                 sieht deine Dateien nicht, ins Netz kommt er nur über ein Gateway mit Rückfragen, \
+                 und `hearth` startet Agents auch im Terminal. Das braucht Windows Pro mit \
+                 Hyper-V, Podman, rund 1,5 GB Download und Arbeitsspeicher für die VM (ab 1 GB).",
+                "Sandbox (optional): without it, the agent works in the direct mode right in your \
+                 project's folder, with your rights; you approve every command and anything \
+                 outside the folder one by one. In the sandbox it works in a Linux VM of its own: \
+                 it does not see your files, reaches the network only through a gateway that \
+                 asks, and `hearth` starts agents in the terminal too. It needs Windows Pro with \
+                 Hyper-V, Podman, about 1.5 GB of downloads and memory for the VM (from 1 GB).",
             )
         );
-    } else {
-        println!(
-            "{}",
-            tr(
-                "Fertig für das Terminal: Im Ordner eines Projekts startet `hearth` den Agent. \
-                 Für Web-Chats später `hearth login <Server>`.",
-                "Done for the terminal: in a project's folder, `hearth` starts the agent. For \
-                 web chats, later `hearth login <server>`."
-            )
-        );
+        let question = tr("Sandbox jetzt einrichten?", "Set the sandbox up now?");
+        // Opt-in: `--yes` agrees to the steps of a sandbox, not to having one.
+        let agreed = assistant.interactive && !assistant.yes && project::confirm(question, false)?;
+        if !agreed {
+            ok(tr(
+                "Ohne Sandbox: Projekte laufen im Direktmodus. Später: `hearth setup --sandbox`",
+                "Without the sandbox: projects run in the direct mode. Later: `hearth setup --sandbox`",
+            ));
+            return Ok(Sandbox::Skipped);
+        }
     }
-    Ok(true)
+    if !hyperv(assistant)? {
+        return Ok(Sandbox::Failed);
+    }
+    let podman = tool(
+        assistant,
+        "Podman",
+        find_podman().ok(),
+        "RedHat.Podman",
+        tr("etwa 30 MB", "about 30 MB"),
+        &["RedHat", "Podman", "podman.exe"],
+    )?;
+    if podman.is_none() || !vm_service(assistant, machine)? || !images(assistant, machine)? {
+        return Ok(Sandbox::Failed);
+    }
+    Ok(Sandbox::Ready)
+}
+
+/// The last words of `hearth setup` on Windows.
+fn done_text(paired: bool, sandbox: Sandbox) -> String {
+    let mut text = if paired {
+        tr(
+            "Fertig. Im Ordner eines Projekts gibt `hearth init` es für Web-Chats frei. Der Agent \
+             arbeitet dort im Direktmodus: ohne VM im Ordner, jeder Befehl mit deiner Freigabe in \
+             der Hearth-App oder mit `hearth host`.",
+            "Done. In a project's folder, `hearth init` offers it to web chats. The agent works \
+             there in the direct mode: in the folder without a VM, every command with your \
+             approval in the Hearth app or with `hearth host`.",
+        )
+        .to_owned()
+    } else {
+        tr(
+            "Fertig. Für Web-Chats fehlt noch die Kopplung mit dem Server: `hearth login <Server>`.",
+            "Done. Web chats still need the pairing with the server: `hearth login <server>`.",
+        )
+        .to_owned()
+    };
+    // A failed step said above what is missing.
+    if sandbox == Sandbox::Failed {
+        return text;
+    }
+    text.push(' ');
+    text.push_str(if sandbox == Sandbox::Ready {
+        tr(
+            "In der Sandbox: `hearth init --sandbox` (oder in der App umschalten); `hearth` startet \
+             den Agent im Terminal.",
+            "In the sandbox: `hearth init --sandbox` (or switch in the app); `hearth` starts the \
+             agent in the terminal.",
+        )
+    } else {
+        tr(
+            "Die Sandbox (VM) richtet `hearth setup --sandbox` ein, wenn du sie später willst.",
+            "`hearth setup --sandbox` sets the sandbox (VM) up if you want it later.",
+        )
+    });
+    text
 }
 
 /// `hearth setup` on Linux and macOS: no VM service and nothing that needs

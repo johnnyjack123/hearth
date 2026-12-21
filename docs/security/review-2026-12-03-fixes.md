@@ -15,7 +15,7 @@ Stand 3.12.2026 (Release 0.4.2). Die Behebungen tragen je einen Test.
 | 7 (mittel) rohe Tunnel mit unerwartetem ersten Byte | **Behoben.** Nur binäre Protokolle laufen roh durch, alles Druckbare liest das Gateway als HTTP zum geprüften Host. Bleibt: Domain-Fronting innerhalb von TLS sieht das Gateway nicht. |
 | 8 (mittel) Subdomains vervielfachen den Auswahl-Kanal | **Behoben.** Drei Abrufe je registrierter Domain und höchstens zwölf je Antwort ohne Rückfrage. |
 | 9 (mittel) Mermaid-Direktiven | **Behoben.** HTML-Labels, Stile und Sicherheit stehen auf Mermaids Liste `secure`. |
-| 10 (mittel) OSC-Filter nur unter Windows | **Offen**, geplant für 0.5.0. |
+| 10 (mittel) OSC-Filter nur unter Windows | **Behoben** (21.12.): Linux und macOS laufen auf einem eigenen Pseudo-Terminal mit demselben Filter (`terminal/unix.rs`). Der Filter liest auch C1-Steuerzeichen in UTF-8 und beendet einen erlaubten Titel an jedem neuen ESC. |
 | 11 (mittel) Hook-Konfiguration im Direktmodus | **Behoben.** `package.json` schreiben fragt, wenn es Install-Skripte oder Hook-Schlüssel ändert; lefthooks andere Dateinamen und ein absolutes `core.hooksPath` im Projekt zählen. |
 | 12 (niedrig) ein Worker für alle Seiten | **Offen.** |
 | 13 (niedrig) Größengrenzen je Anfrage | **Offen.** |

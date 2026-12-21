@@ -49,12 +49,13 @@ trap cleanup EXIT
 
 echo "== Server und Mock-LLM"
 (cd "$REPO/apps/web" && MOCK_PORT=$MOCK_PORT node e2e/mock-llm.mjs > "$WORK/mock.log" 2>&1) &
-(cd "$REPO/apps/server" && DATA_DIR="$WORK/server-data" PORT=$SERVER_PORT PUBLIC_URL="$URL" \
+(cd "$REPO/apps/server" && DATA_DIR="$WORK/server-data" PORT=$SERVER_PORT PUBLIC_URL="$URL" HEARTH_SETUP_CODE=SMOKE-RUN \
   node_modules/.bin/tsx src/index.ts > "$WORK/server.log" 2>&1) &
 for _ in $(seq 60); do curl -s "$URL/api/health" > /dev/null && break; sleep 0.5; done
 J='Content-Type: application/json'
 O="Origin: $URL"
-curl -s -c "$WORK/cookies" -H "$J" -H "$O" \
+# The first account needs the setup code (since 8.11.).
+curl -s -c "$WORK/cookies" -H "$J" -H "$O" -H "x-hearth-setup-code: SMOKE-RUN" \
   -d '{"email":"smoke@example.com","name":"Smoke","password":"correct-horse-battery"}' \
   "$URL/api/auth/sign-up/email" > /dev/null
 curl -s -b "$WORK/cookies" -H "$J" -H "$O" \

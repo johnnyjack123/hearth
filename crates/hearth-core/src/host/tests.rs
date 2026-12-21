@@ -920,3 +920,52 @@ fn package_json_scripts_ask_and_git_configs_are_secret() {
         Plan::Ask(_)
     ));
 }
+
+#[test]
+fn a_write_question_shows_what_gets_written() {
+    // Review of 1.12., finding 48: a question for `.git/config` named only
+    // the path, and "once" allowed any content.
+    assert_eq!(
+        write(".git/config", "[core]\r\n\tfsmonitor = ./x\r\n").preview(),
+        Some("[core]\n\tfsmonitor = ./x".to_owned())
+    );
+    let edit = ToolCall::Edit {
+        path: "a.txt".to_owned(),
+        edits: vec![
+            Replacement {
+                old_text: "one\ntwo".to_owned(),
+                new_text: "1".to_owned(),
+            },
+            Replacement {
+                old_text: "x".to_owned(),
+                new_text: "y".to_owned(),
+            },
+        ],
+    };
+    assert_eq!(
+        edit.preview(),
+        Some("- one\n- two\n+ 1\n\n- x\n+ y".to_owned())
+    );
+    assert_eq!(read("a.txt").preview(), None);
+
+    // Escape sequences and direction marks do not reach the screen as such.
+    let hidden = write("a.txt", "safe\u{202E}txt\x1b]52;c;eA==\x07")
+        .preview()
+        .unwrap();
+    assert!(
+        !hidden.contains('\u{202E}') && !hidden.contains('\x1b'),
+        "{hidden:?}"
+    );
+    assert!(hidden.contains("<U+202E>"), "{hidden:?}");
+
+    // Long content is cut and says so.
+    let long: String = (0..100).map(|n| format!("line {n}\n")).collect();
+    let cut = write("a.txt", &long).preview().unwrap();
+    assert_eq!(cut.lines().count(), PREVIEW_LINES + 1);
+    assert!(cut.ends_with("… gekürzt, 60 weitere Zeilen"), "{cut}");
+    let wide = write("a.txt", &"x".repeat(PREVIEW_CHARS + 50))
+        .preview()
+        .unwrap();
+    assert!(wide.ends_with("… gekürzt"), "{wide}");
+    assert_eq!(wide.lines().next().unwrap().chars().count(), PREVIEW_CHARS);
+}

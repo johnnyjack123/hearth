@@ -1774,6 +1774,7 @@ dependencies = [
  "anyhow",
  "clap",
  "hearth-core",
+ "libc",
  "native-tls",
  "serde",
  "serde_json",

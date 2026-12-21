@@ -128,6 +128,14 @@ fn check_vm(machine_name: &str, report: &mut Report) -> anyhow::Result<()> {
         }
         return Ok(());
     }
+    // Since 21.12. the sandbox is a choice in `hearth setup`.
+    if !crate::vm::sandbox_present(machine_name) {
+        report.ok(tr(
+            "Ohne Sandbox: Projekte laufen im Direktmodus (einrichten: `hearth setup --sandbox`)",
+            "Without the sandbox: projects run in the direct mode (set up: `hearth setup --sandbox`)",
+        ));
+        return Ok(());
+    }
     let machine = match MachineConfig::load(machine_name) {
         Ok(machine) => {
             report.ok(tr!(

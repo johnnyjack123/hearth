@@ -43,9 +43,36 @@ pub fn provider(machine: &str) -> anyhow::Result<PodmanProvider> {
     provider_with(machine, &Terminal::default())
 }
 
+/// Whether the sandbox is set up here: a Podman machine on Windows and
+/// macOS, Podman itself on Linux. Since 21.12. it is a choice in `hearth
+/// setup`; without it projects run in the direct mode.
+pub fn sandbox_present(machine: &str) -> bool {
+    if cfg!(target_os = "linux") {
+        hearth_core::podman::find_podman().is_ok()
+    } else {
+        // The VM service's copy counts as well (`MachineConfig::default_path`).
+        hearth_core::podman::MachineConfig::load(machine).is_ok()
+    }
+}
+
+/// What to do when a command needs the sandbox and there is none.
+pub fn no_sandbox() -> String {
+    tr(
+        "Die Sandbox (VM) ist auf diesem Rechner nicht eingerichtet. `hearth setup --sandbox` \
+         richtet sie ein. Web-Chats arbeiten ohne sie im Direktmodus (`hearth project host on`).",
+        "The sandbox (VM) is not set up on this computer. `hearth setup --sandbox` sets it up. \
+         Web chats work without it in the direct mode (`hearth project host on`).",
+    )
+    .to_owned()
+}
+
 /// [`provider`], reporting a VM start to `progress`.
 pub fn provider_with(machine: &str, progress: &dyn Progress) -> anyhow::Result<PodmanProvider> {
-    let provider = PodmanProvider::for_machine(machine)?;
+    let provider = match PodmanProvider::for_machine(machine) {
+        Ok(provider) => provider,
+        Err(_) if !sandbox_present(machine) => bail!(no_sandbox()),
+        Err(error) => return Err(error.into()),
+    };
     if provider.answers(Duration::from_secs(3)) {
         return Ok(provider);
     }
