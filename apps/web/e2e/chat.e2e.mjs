@@ -47,7 +47,15 @@ let holdingSend = false;
 const browser = await puppeteer.launch({
   executablePath: findBrowser(),
   headless: true,
-  args: ['--no-first-run', '--disable-extensions', '--lang=de-DE'],
+  args: [
+    '--no-first-run',
+    '--disable-extensions',
+    '--lang=de-DE',
+    // A desktop with a mouse everywhere: headless Chrome on a Linux runner
+    // reports no hover otherwise, and Tailwind's hover variants only apply
+    // with \`(hover: hover)\`. Pages with touch emulation still get touch.
+    '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4',
+  ],
   defaultViewport: { width: 1280, height: 820, deviceScaleFactor: 1 },
 });
 const page = await browser.newPage();
