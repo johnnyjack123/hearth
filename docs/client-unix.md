@@ -79,11 +79,7 @@ hearth project host off                      # zurück zur Sandbox
 ## Deinstallieren
 
 ```sh
-hearth daemon uninstall     # Autostart weg, Dienst stoppt
-hearth logout               # Gerät beim Server entfernen
-rm ~/.local/bin/hearth ~/.local/bin/hearthd ~/.local/bin/hearth-app
-rm -rf ~/.hearth            # Konfiguration und Protokolle (optional)
-# Sandbox: podman ps -a --filter label=io.hearth.managed, dann podman rm/volume rm; macOS: podman machine rm hearth
-# Linux: rm ~/.local/share/applications/io.hearth.app.desktop
-# macOS: rm -rf ~/Applications/Hearth.app
+hearth uninstall            # fragt einmal nach; --yes ohne Nachfrage
 ```
+
+Das entfernt Dienst und Autostart, die Kopplung (das Gerät verschwindet auch beim Server), die Sandbox (unter Linux Container, Volumes, Netze und Images von hearth im Podman des Rechners, unter macOS Podmans Machine `hearth`), `~/.hearth`, `~/.local/share/hearth`, den Menüeintrag und die Programme (unter macOS `Hearth.app` samt den Links in `~/.local/bin`). Arbeit der Agents, die nie auf dem Rechner ankam, liegt danach als Git-Bundle in `~/hearth-gesichert`. Projektordner, git und Podman bleiben; allgemeine Images, aus denen hearth gebaut hat (debian, node, uv, rust), ebenfalls.

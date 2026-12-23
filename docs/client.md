@@ -218,13 +218,15 @@ Protokolle: `%USERPROFILE%\.hearth\daemon.log` (Hintergrunddienst) und `C:\Progr
 
 ## Deinstallieren
 
-```powershell
-hearth daemon uninstall     # Hintergrunddienst und Autostart
-hearth logout               # Kopplung widerrufen
-hearth vmd uninstall        # VM-Dienst (fragt per UAC)
-# in einer Administrator-PowerShell:
-$env:CONTAINERS_MACHINE_PROVIDER = 'hyperv'
-& "C:\Program Files\RedHat\Podman\podman.exe" machine rm -f hearth
-```
+In den Windows-Einstellungen unter **Apps → Installierte Apps → Hearth → Deinstallieren** (seit 0.4.5; `hearth setup` legt den Eintrag an, ein Update schreibt ihn neu). Das startet `hearth uninstall` in einem Fenster: Es zählt auf, was verschwindet, fragt einmal nach und entfernt dann alles, was Einrichtungsprogramm und `hearth setup` angelegt haben:
 
-Danach `%LOCALAPPDATA%\Programs\hearth`, `%LOCALAPPDATA%\hearth`, `C:\ProgramData\hearth` und `%USERPROFILE%\.hearth` löschen und den Eintrag aus dem PATH (Benutzervariablen) entfernen, dazu den Startmenü-Eintrag `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Hearth.lnk`. Git und Podman bleiben installiert; wer sie nicht mehr braucht, entfernt sie wie andere Programme über die Windows-Einstellungen.
+- Hintergrunddienst, Tray-Symbol und Autostart,
+- die Kopplung (der Rechner verschwindet auch aus der Web-App) und gespeicherte Anmeldungen,
+- die Sandbox, falls es eine gibt: VM-Dienst, die VM `hearth` samt Festplatte, `C:\ProgramData\hearth` und `C:\Program Files\hearth` (dafür fragt Windows einmal per UAC),
+- `%USERPROFILE%\.hearth`, `%LOCALAPPDATA%\hearth`, den PATH-Eintrag, den Startmenü-Eintrag, den Eintrag in den Einstellungen und die Programme in `%LOCALAPPDATA%\Programs\hearth`.
+
+Arbeit der Agents, die noch in der Sandbox liegt und nie auf dem Rechner ankam, sichert es vorher als Git-Bundle nach `%USERPROFILE%\hearth-gesichert` (Holen im Projekt: `git fetch <bundle> "refs/heads/*:refs/remotes/gesichert/*"`). Lässt sich das nicht prüfen, ändert es nichts, außer man bestätigt im Fenster, dass die Sandbox trotzdem gehen soll.
+
+Es bleiben: die Projektordner mit ihren Branches, git, Podman und Hyper-V. Wer Podman oder Git nicht mehr braucht, entfernt sie wie andere Programme in den Einstellungen.
+
+Im Terminal geht dasselbe mit `hearth uninstall` (`--yes` ohne Nachfrage). Unter Linux entfernt es statt der VM die Container, Volumes, Netze und Images von hearth im Podman des Rechners, unter macOS Podmans Machine `hearth` und `Hearth.app`.

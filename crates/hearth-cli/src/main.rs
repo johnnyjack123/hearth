@@ -25,6 +25,7 @@ mod setup;
 mod status;
 mod takeover;
 mod terminal;
+mod uninstall;
 mod uploads;
 mod vm;
 mod vmd;
@@ -91,6 +92,17 @@ enum Command {
             "Set the sandbox (VM) up; without, setup asks if there is none yet"
         ))]
         sandbox: bool,
+    },
+    #[command(about = tr(
+        "Entfernt hearth von diesem Rechner: Dienst, Kopplung, Sandbox, Einstellungen, Programme (Projektordner bleiben)",
+        "Removes hearth from this computer: service, pairing, sandbox, settings, programs (project folders stay)"
+    ))]
+    Uninstall {
+        #[arg(long, help = tr(
+            "Ohne Nachfrage (wie „Deinstallieren“ ohne Rückfragen in den Windows-Einstellungen)",
+            "Without asking (like a quiet uninstall from the Windows settings)"
+        ))]
+        yes: bool,
     },
     #[command(about = tr("Images verwalten", "Manage images"))]
     Image {
@@ -511,6 +523,9 @@ fn run(cli: Cli) -> anyhow::Result<bool> {
                 sandbox,
             },
         ),
+        Command::Uninstall { yes } => {
+            uninstall::run(&config, &machine_name(&config, cli.machine)?, yes)
+        }
         Command::Image {
             command:
                 ImageCommand::Build {
