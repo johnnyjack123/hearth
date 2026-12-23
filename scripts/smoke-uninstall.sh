@@ -83,6 +83,8 @@ in_path() { ps_true "[bool](((Get-ItemProperty 'HKCU:\\Environment').Path -split
 autostart() { ps_true "[bool]((Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run').hearth)"; }
 token() { ps_true "[bool](cmdkey /list | Select-String -SimpleMatch '$URL.hearth')"; }
 running() { ps_true "[bool](Get-Process -Name 'hearth*' -ErrorAction SilentlyContinue)"; }
+# The shortcut names the app's own icon (crates/hearth-app/build.rs).
+link_icon() { ps_true "\$l = (New-Object -ComObject WScript.Shell).CreateShortcut('$(cygpath -w "$LINK")'); [Environment]::ExpandEnvironmentVariables(\$l.IconLocation) -eq (\$l.TargetPath + ',0')"; }
 devices() { api GET /api/devices | json 'v.length'; }
 online() { [ "$(api GET /api/devices | json 'v.length === 1 && v[0].online')" = "true" ]; }
 
@@ -123,8 +125,12 @@ check "Eintrag in den Windows-Einstellungen" entry
 check "PATH-Eintrag" in_path
 check "Autostart" autostart
 check "Startmenü-Eintrag" test -f "$LINK"
+check "Startmenü-Eintrag mit dem Symbol der App" link_icon
 check "Token gespeichert" token
 check "Rechner beim Server online" wait_for 30 online
+# A second run finds everything in place and leaves the shortcut alone.
+"$H" setup --yes --server "$URL" > "$WORK/setup-again.log" 2>&1
+check "zweites setup schreibt den Startmenü-Eintrag nicht neu" grep -q 'Hearth-App im Startmenü$' "$WORK/setup-again.log"
 
 echo "== hearth init"
 PROJECT="$WORK/projekt"

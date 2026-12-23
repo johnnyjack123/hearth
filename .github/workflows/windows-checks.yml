@@ -74,7 +74,22 @@ jobs:
           cargo test --locked --workspace
 
       - name: Build hearth
-        run: cargo build --locked -p hearth-cli -p hearth-app -p hearth-vmd
+        run: cargo build --locked -p hearth-cli -p hearth-app -p hearth-vmd -p hearth-setup
+
+      # Explorer, the start menu and the taskbar take the icon from the
+      # program file (crates/hearth-app/build/windows_icon.rs). hearth.exe
+      # has none and shows that the count works.
+      - name: The app and the installer carry the Hearth icon
+        shell: pwsh
+        run: |
+          Add-Type -Namespace Win32 -Name Shell -MemberDefinition '[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern uint ExtractIconExW(string file, int index, IntPtr[] large, IntPtr[] small, uint count);'
+          $expected = @{ 'hearth-app.exe' = 1; 'hearth-setup.exe' = 1; 'hearth.exe' = 0 }
+          foreach ($exe in $expected.Keys) {
+            $path = (Resolve-Path "target/debug/$exe").Path
+            $count = [Win32.Shell]::ExtractIconExW($path, -1, $null, $null, 0)
+            "${exe}: $count icon(s)"
+            if ($count -ne $expected[$exe]) { throw "${exe}: expected $($expected[$exe]) icon(s), found $count" }
+          }
 
       - name: Server dependencies
         run: |
