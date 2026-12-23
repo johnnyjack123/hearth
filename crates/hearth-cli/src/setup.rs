@@ -505,13 +505,19 @@ fn settings_entry(assistant: &Assistant) {
     let _ = assistant;
 }
 
-/// Writes the shortcut unless one with this target exists; prints `same`
-/// or `saved`. Paths come in through the environment, never as script text.
+/// Writes the shortcut unless one with this target and icon exists; prints
+/// `same` or `saved`. Paths come in through the environment, never as
+/// script text. The icon is the program's own (`hearth-app/build.rs`);
+/// naming it rewrites shortcuts from before 0.4.6, whose generic icon
+/// Explorer would otherwise keep. Windows may store the icon path with
+/// `%LOCALAPPDATA%` in it, hence the expansion before comparing.
 const SHORTCUT_PS: &str = r#"$ErrorActionPreference = 'Stop'
 $shell = New-Object -ComObject WScript.Shell
 $link = $shell.CreateShortcut($env:HEARTH_LINK)
-if ((Test-Path -LiteralPath $env:HEARTH_LINK) -and $link.TargetPath -eq $env:HEARTH_TARGET) { 'same'; exit 0 }
+$icon = $env:HEARTH_TARGET + ',0'
+if ((Test-Path -LiteralPath $env:HEARTH_LINK) -and $link.TargetPath -eq $env:HEARTH_TARGET -and [Environment]::ExpandEnvironmentVariables($link.IconLocation) -eq $icon) { 'same'; exit 0 }
 $link.TargetPath = $env:HEARTH_TARGET
+$link.IconLocation = $icon
 $link.WorkingDirectory = Split-Path -Parent $env:HEARTH_TARGET
 $link.Description = $env:HEARTH_DESCRIPTION
 $link.Save()
@@ -539,10 +545,13 @@ fn start_menu_shortcut(app: &Path, link: &Path) {
                 "Hearth app in the start menu",
             ));
         }
-        Ok(output) if String::from_utf8_lossy(&output.stdout).trim() == "saved" => ok(tr(
-            "Hearth-App im Startmenü eingetragen",
-            "Hearth app added to the start menu",
-        )),
+        Ok(output) if String::from_utf8_lossy(&output.stdout).trim() == "saved" => {
+            sys::refresh_icons();
+            ok(tr(
+                "Hearth-App im Startmenü eingetragen",
+                "Hearth app added to the start menu",
+            ));
+        }
         Ok(output) => warn(tr!(
             "Kein Startmenü-Eintrag für die Hearth-App: {}",
             "No start menu entry for the Hearth app: {}",
@@ -953,6 +962,7 @@ mod sys {
         HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_EXPAND_SZ, RRF_NOEXPAND,
         RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW, RegSetKeyValueW,
     };
+    use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
     };
@@ -1071,10 +1081,26 @@ mod sys {
         }
         Ok(())
     }
+
+    /// Has Explorer drop its cached icons. It keeps a program's icon by
+    /// path, so after an update that brought one, the start menu and pinned
+    /// taskbar buttons would still show the generic icon.
+    pub fn refresh_icons() {
+        // SAFETY: a notification without items.
+        unsafe {
+            SHChangeNotify(
+                SHCNE_ASSOCCHANGED as i32,
+                SHCNF_IDLIST,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+        }
+    }
 }
 
 #[cfg(not(windows))]
 mod sys {
+    pub fn refresh_icons() {}
     pub fn edition() -> Option<String> {
         None
     }

@@ -18,6 +18,11 @@ mod theme;
 
 #[cfg(test)]
 mod tests;
+/// The program icon written by `build.rs`, here only for its tests.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../build/windows_icon.rs"]
+mod windows_icon;
 
 use std::fs::{self, File, OpenOptions};
 
