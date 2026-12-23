@@ -1,0 +1,94 @@
+# Lints and tests the Rust workspace on Windows on arm64, the platform of the
+# user's machine, and runs the direct mode for real (scripts/smoke-host.sh:
+# throwaway server, mock model, pairing, background service, approvals).
+# Nothing is built on the development machine any more (wish of the user,
+# 23.12.: its RAM and disk are tight). Linux and macOS: unix.yml; the
+# release builds: windows.yml.
+name: Windows checks
+
+on:
+  push:
+    paths:
+      - crates/**
+      - images/**
+      - scripts/**
+      - Cargo.toml
+      - Cargo.lock
+      - apps/server/**
+      - packages/**
+      - .github/workflows/windows-checks.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUSTUP_TOOLCHAIN: "1.99"
+  CARGO_TERM_COLOR: always
+  # .cargo/config.toml limits jobs for the RAM of the development machine.
+  CARGO_BUILD_JOBS: "4"
+  NODE_VERSION: "24"
+  PNPM_VERSION: "12.10.1"
+
+jobs:
+  check:
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Toolchain
+        shell: pwsh
+        run: |
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            Invoke-WebRequest https://win.rustup.rs/aarch64 -OutFile "$env:RUNNER_TEMP\rustup-init.exe"
+            & "$env:RUNNER_TEMP\rustup-init.exe" -y --default-toolchain none --profile minimal
+            "$env:USERPROFILE\.cargo\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+            $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+          }
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component clippy,rustfmt
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        shell: bash
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.com"
+          # The runner's git converts line endings; the tests expect them as written.
+          git config --global core.autocrlf false
+          cargo test --locked --workspace
+
+      - name: Build hearth
+        run: cargo build --locked -p hearth-cli
+
+      - name: Server dependencies
+        run: |
+          npm install --global "pnpm@${{ env.PNPM_VERSION }}"
+          pnpm install --frozen-lockfile --filter @hearth/server...
+
+      - name: Direct mode for real
+        shell: bash
+        run: KEEP_LOGS="$RUNNER_TEMP/smoke-host" bash scripts/smoke-host.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: smoke-logs
+          path: ${{ runner.temp }}/smoke-host
+          retention-days: 14
+          if-no-files-found: ignore

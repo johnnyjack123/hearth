@@ -126,7 +126,21 @@ describe.each(DIALECTS)('daily cost limit on %s', (kind) => {
     // Each message stops the one before; stopped ones count an estimate,
     // so the limit ends the series.
     expect(statuses.filter((status) => status === 429).length).toBeGreaterThan(10);
-    await eventually(async () => (await costs()).spent >= 3 * CALL);
+    // How many get through depends on timing (on Postgres on a CI runner
+    // only two did). Each but the last was stopped by the next and counts
+    // at least a twelfth of the limit, the last one at least its call;
+    // before the fix the stopped ones counted nothing.
+    const through = statuses.filter((status) => status === 200).length;
+    const least = ((through - 1) * 3 * CALL) / 12 + CALL;
+    let spent = 0;
+    await eventually(async () => {
+      spent = (await costs()).spent;
+      return spent >= least - 0.000_001 * through;
+    }, 15_000).catch(() => {
+      throw new Error(`spent ${spent}, wanted at least ${least}; statuses ${statuses.join(',')}`);
+    });
+    // And the limit holds, give or take the reply that reached it.
+    expect(spent).toBeLessThan(2 * 3 * CALL);
   });
 
   it('counts model calls of devices through the pass-through that no reply reports (security review 1.12., finding 29)', async () => {
