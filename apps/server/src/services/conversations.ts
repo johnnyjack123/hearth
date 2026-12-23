@@ -510,6 +510,17 @@ export async function saveMessage(db: Kysely<DB>, conversationId: string, messag
   const searchText = message.role === 'system' ? null : searchTextOf(message.parts);
 
   await db.transaction().execute(async (trx) => {
+    // Locks the chat's row until the end of the transaction, so two saves
+    // into one chat take turns: on Postgres both read the same highest
+    // `seq` otherwise and the second insert breaks the unique index
+    // (parallel messages into one chat, seen in CI on 23.12.). SQLite runs
+    // one write transaction at a time anyway; this stays portable, unlike
+    // `for update`.
+    await trx
+      .updateTable('conversation')
+      .set((eb) => ({ updatedAt: eb.ref('updatedAt') }))
+      .where('id', '=', conversationId)
+      .execute();
     const existing = await trx
       .selectFrom('message')
       .select(['id', 'metadata'])
