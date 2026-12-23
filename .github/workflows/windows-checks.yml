@@ -74,7 +74,7 @@ jobs:
           cargo test --locked --workspace
 
       - name: Build hearth
-        run: cargo build --locked -p hearth-cli
+        run: cargo build --locked -p hearth-cli -p hearth-app -p hearth-vmd
 
       - name: Server dependencies
         run: |
@@ -83,12 +83,18 @@ jobs:
 
       - name: Direct mode for real
         shell: bash
-        run: KEEP_LOGS="$RUNNER_TEMP/smoke-host" bash scripts/smoke-host.sh
+        run: KEEP_LOGS="$RUNNER_TEMP/smoke/host" bash scripts/smoke-host.sh
+
+      # Install like a user, then "Uninstall" from the Windows settings.
+      # Last, because it changes the runner's profile.
+      - name: Install and uninstall for real
+        shell: bash
+        run: KEEP_LOGS="$RUNNER_TEMP/smoke/uninstall" bash scripts/smoke-uninstall.sh
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: smoke-logs
-          path: ${{ runner.temp }}/smoke-host
+          path: ${{ runner.temp }}/smoke
           retention-days: 14
           if-no-files-found: ignore

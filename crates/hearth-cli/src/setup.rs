@@ -162,6 +162,7 @@ pub fn run(config: &ConfigDir, machine: &str, options: Options) -> anyhow::Resul
     }
     path(&assistant)?;
     desktop_entry(&assistant)?;
+    settings_entry(&assistant);
     let sandbox = sandbox(&assistant, machine, options.sandbox)?;
     println!();
     println!("{}", done_text(paired, sandbox));
@@ -413,18 +414,13 @@ fn desktop_entry(assistant: &Assistant) -> anyhow::Result<()> {
     if !app.is_file() {
         return Ok(());
     }
+    let Some(file) = menu_entry() else {
+        return Ok(());
+    };
     if cfg!(windows) {
-        start_menu_shortcut(&app);
+        start_menu_shortcut(&app, &file);
         return Ok(());
     }
-    let data = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .map_or_else(
-            || hearth_core::paths::home_dir().map(|home| home.join(".local/share")),
-            Ok,
-        )?;
-    let file = data.join("applications").join("io.hearth.app.desktop");
     let entry = format!(
         "[Desktop Entry]\nType=Application\nName=Hearth\nComment={}\nExec=\"{}\"\nTerminal=false\nCategories=Development;Utility;\nStartupWMClass=io.hearth.app\n",
         tr(
@@ -454,6 +450,61 @@ fn desktop_entry(assistant: &Assistant) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Where the menu entry for the desktop app goes: `Hearth.lnk` in the
+/// user's start menu on Windows, `io.hearth.app.desktop` on Linux; none on
+/// macOS, where the app bundle is the entry.
+pub(crate) fn menu_entry() -> Option<PathBuf> {
+    if cfg!(windows) {
+        let appdata = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())?;
+        return Some(
+            [
+                "Microsoft",
+                "Windows",
+                "Start Menu",
+                "Programs",
+                "Hearth.lnk",
+            ]
+            .iter()
+            .fold(appdata, |path, part| path.join(part)),
+        );
+    }
+    if cfg!(target_os = "macos") {
+        return None;
+    }
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            hearth_core::paths::home_dir()
+                .ok()
+                .map(|home| home.join(".local/share"))
+        })?;
+    Some(data.join("applications").join("io.hearth.app.desktop"))
+}
+
+/// The entry in the Windows settings (Apps, Installed apps), so
+/// "Uninstall" there takes everything off again (`hearth uninstall`).
+/// Written after every install and update, with the current version.
+fn settings_entry(assistant: &Assistant) {
+    #[cfg(windows)]
+    if assistant.system {
+        match crate::uninstall::register() {
+            Ok(()) => ok(tr(
+                "In den Windows-Einstellungen unter Apps; „Deinstallieren“ dort entfernt alles",
+                "In the Windows settings under Apps; “Uninstall” there removes everything",
+            )),
+            Err(error) => warn(tr!(
+                "Kein Eintrag in den Windows-Einstellungen: {error:#}",
+                "No entry in the Windows settings: {error:#}"
+            )),
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = assistant;
+}
+
 /// Writes the shortcut unless one with this target exists; prints `same`
 /// or `saved`. Paths come in through the environment, never as script text.
 const SHORTCUT_PS: &str = r#"$ErrorActionPreference = 'Stop'
@@ -468,25 +519,10 @@ $link.Save()
 
 /// `Hearth.lnk` in the user's start menu. A `.lnk` needs COM, which
 /// PowerShell has at hand; a failure is only a warning, the app still runs.
-fn start_menu_shortcut(app: &Path) {
-    let Some(appdata) = std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-    else {
-        return;
-    };
-    let link = [
-        "Microsoft",
-        "Windows",
-        "Start Menu",
-        "Programs",
-        "Hearth.lnk",
-    ]
-    .iter()
-    .fold(appdata, |path, part| path.join(part));
+fn start_menu_shortcut(app: &Path, link: &Path) {
     let output = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", SHORTCUT_PS])
-        .env("HEARTH_LINK", &link)
+        .env("HEARTH_LINK", link)
         .env("HEARTH_TARGET", app)
         .env(
             "HEARTH_DESCRIPTION",
@@ -817,7 +853,6 @@ fn background(assistant: &Assistant, config: &ConfigDir) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Whether `dir` is one of the entries of a PATH value.
 /// A PATH value without the entries naming `dir`.
 fn without_entry(value: &str, dir: &Path) -> String {
     let wanted = dir
@@ -831,6 +866,24 @@ fn without_entry(value: &str, dir: &Path) -> String {
         .join(";")
 }
 
+/// Takes `dirs` off the user's PATH (`hearth uninstall`); returns whether
+/// anything changed.
+#[cfg(windows)]
+pub(crate) fn remove_from_path(dirs: &[PathBuf]) -> anyhow::Result<bool> {
+    let Some(user) = sys::user_path() else {
+        return Ok(false);
+    };
+    let kept = dirs
+        .iter()
+        .fold(user.clone(), |value, dir| without_entry(&value, dir));
+    if kept == user {
+        return Ok(false);
+    }
+    sys::set_user_path(&kept)?;
+    Ok(true)
+}
+
+/// Whether `dir` is one of the entries of a PATH value.
 fn in_path(value: &str, dir: &Path) -> bool {
     let wanted = dir
         .to_string_lossy()

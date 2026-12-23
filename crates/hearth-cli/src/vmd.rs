@@ -108,6 +108,16 @@ pub enum VmdCommand {
         #[arg(long)]
         log: PathBuf,
     },
+    // Called by `hearth uninstall` with administrator rights.
+    #[command(hide = true)]
+    PurgeElevated {
+        #[arg(long)]
+        machine: String,
+        #[arg(long)]
+        profile: PathBuf,
+        #[arg(long)]
+        log: PathBuf,
+    },
 }
 
 /// `hearth vmd …`.
@@ -143,6 +153,11 @@ pub fn run(config: &ConfigDir, machine: &str, command: Option<VmdCommand>) -> an
             profile,
             log,
         } => elevated(&log, |log| uninstall_elevated(log, &machine, &profile)),
+        VmdCommand::PurgeElevated {
+            machine,
+            profile,
+            log,
+        } => elevated(&log, |log| purge_elevated(log, &machine, &profile)),
     }
 }
 
@@ -178,9 +193,10 @@ fn status() -> anyhow::Result<bool> {
     }
 }
 
-/// Whether a volume belongs to a project that no longer exists here.
-fn orphaned(volume: &str, projects: &[String]) -> Option<String> {
-    let name = volume
+/// The project a volume of hearth holds data of (working copy, home or
+/// harness configuration); `None` for shared ones like the tools.
+pub(crate) fn volume_project(volume: &str) -> Option<&str> {
+    volume
         .strip_prefix("hearth-ws-")
         .or_else(|| volume.strip_prefix("hearth-home-"))
         .or_else(|| {
@@ -188,7 +204,12 @@ fn orphaned(volume: &str, projects: &[String]) -> Option<String> {
                 .strip_prefix("hearth-cfg-")
                 .and_then(|rest| rest.split_once('_'))
                 .map(|(project, _)| project)
-        })?;
+        })
+}
+
+/// Whether a volume belongs to a project that no longer exists here.
+fn orphaned(volume: &str, projects: &[String]) -> Option<String> {
+    let name = volume_project(volume)?;
     (!projects.iter().any(|project| project == name)).then(|| name.to_owned())
 }
 
@@ -660,6 +681,56 @@ fn uninstall(machine: &str) -> anyhow::Result<bool> {
     ];
     let code = run_elevated(&args, &log)?;
     Ok(code == 0)
+}
+
+/// `C:\ProgramData\hearth`, the service's data folder and its parent.
+fn service_root() -> PathBuf {
+    let dir = vmd::service_dir();
+    dir.parent().map_or(dir.clone(), Path::to_owned)
+}
+
+/// Whether removing the sandbox needs administrator rights: the service,
+/// its folders or a Hyper-V machine of hearth are there.
+#[cfg(windows)]
+pub fn needs_purge(machine: &str) -> bool {
+    let Ok(profile) = hearth_core::paths::home_dir() else {
+        return false;
+    };
+    let user_json = user_machine_json(&profile, machine);
+    service_state().is_some()
+        || service_root().exists()
+        || program_dir().exists()
+        || user_json.exists()
+        || user_json.with_extension(format!("json.{MOVED}")).exists()
+}
+
+/// Removes the sandbox for `hearth uninstall`: the service, the Hyper-V
+/// machine with its disk and the folders below ProgramData and Program
+/// Files. Asks once for administrator rights.
+#[cfg(windows)]
+pub fn purge(machine: &str) -> anyhow::Result<bool> {
+    let profile = hearth_core::paths::home_dir()?;
+    let log = log_file("purge");
+    println!(
+        "{}",
+        tr(
+            "Entferne die Sandbox (VM-Dienst, VM und ihre Festplatte). Windows fragt dafür einmal \
+             nach Administratorrechten.",
+            "Removing the sandbox (VM service, VM and its disk). Windows asks once for \
+             administrator rights."
+        )
+    );
+    let args: Vec<String> = vec![
+        "vmd".into(),
+        "purge-elevated".into(),
+        "--machine".into(),
+        machine.to_owned(),
+        "--profile".into(),
+        profile.display().to_string(),
+        "--log".into(),
+        log.display().to_string(),
+    ];
+    Ok(run_elevated(&args, &log)? == 0)
 }
 
 /// Prints what the elevated half wrote to `log` since `offset`, line by
@@ -1287,6 +1358,135 @@ fn enable_hyperv_elevated(log: &mut Log) -> anyhow::Result<()> {
 }
 
 fn uninstall_elevated(log: &mut Log, machine: &str, profile: &Path) -> anyhow::Result<()> {
+    release_machine(log, machine, profile)?;
+    log.line(tr(
+        "✓ Die VM startest du jetzt wieder selbst (Admin-PowerShell: podman machine start)",
+        "✓ From now on you start the VM yourself again (admin PowerShell: podman machine start)",
+    ));
+    Ok(())
+}
+
+/// Removes the VM from Hyper-V when podman no longer knows it (the user
+/// saw "VM does not exist" on 23.12. for a machine Hyper-V still listed).
+/// The name comes from the environment, never from the script text.
+const REMOVE_VM_PS: &str = r#"
+$ErrorActionPreference = 'Stop'
+$vm = Get-VM -Name $env:HEARTH_VM -ErrorAction SilentlyContinue
+if ($vm) {
+  if ($vm.State -ne 'Off') { Stop-VM -VM $vm -TurnOff -Force }
+  Remove-VM -VM $vm -Force
+  'removed'
+} else {
+  'absent'
+}
+"#;
+
+/// Ends the gvproxy of the machine; the service's one would otherwise keep
+/// files below ProgramData open.
+const STOP_GVPROXY_PS: &str = r#"
+$pipe = 'podman-' + $env:HEARTH_VM
+Get-CimInstance Win32_Process -Filter "Name='gvproxy.exe'" |
+  Where-Object { $_.CommandLine -and $_.CommandLine.Contains($pipe) } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+"#;
+
+fn powershell(script: &str, machine: &str) -> anyhow::Result<std::process::Output> {
+    Ok(
+        Command::new(system32(r"WindowsPowerShell\v1.0\powershell.exe"))
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .env("HEARTH_VM", machine)
+            .output()?,
+    )
+}
+
+/// `hearth uninstall`, elevated half: the service goes, the machine is
+/// deleted with its disk, and so are the folders only administrators may
+/// change.
+fn purge_elevated(log: &mut Log, machine: &str, profile: &Path) -> anyhow::Result<()> {
+    release_machine(log, machine, profile)?;
+    let user_json = user_machine_json(profile, machine);
+    // Read before podman deletes the JSON: where the disk is.
+    let disk = hearth_core::podman::MachineConfig::from_path(&user_json)
+        .ok()
+        .and_then(|config| config.disk);
+    if user_json.is_file() {
+        let removed = find_podman().ok().and_then(|podman| {
+            Command::new(podman)
+                .args(["machine", "rm", "--force", machine])
+                .env("CONTAINERS_MACHINE_PROVIDER", "hyperv")
+                .env("HOME", profile)
+                .env("USERPROFILE", profile)
+                .output()
+                .ok()
+        });
+        match removed {
+            Some(output) if output.status.success() => {
+                log.line(&tr!("✓ VM {machine} entfernt", "✓ VM {machine} removed"));
+            }
+            other => {
+                if let Some(output) = other {
+                    log.line(&format!(
+                        "! podman machine rm: {}",
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    ));
+                }
+            }
+        }
+    }
+    // Whatever podman left: the VM in Hyper-V, its process and files.
+    let output = powershell(REMOVE_VM_PS, machine)?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success() {
+        bail!(tr!(
+            "VM {machine} nicht aus Hyper-V entfernt: {}",
+            "VM {machine} not removed from Hyper-V: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    if text.trim() == "removed" {
+        log.line(&tr!(
+            "✓ VM {machine} aus Hyper-V entfernt",
+            "✓ VM {machine} removed from Hyper-V"
+        ));
+    }
+    let _ = powershell(STOP_GVPROXY_PS, machine);
+    let mut files: Vec<PathBuf> = disk.into_iter().collect();
+    files.extend([
+        user_json.clone(),
+        user_json.with_extension("ign"),
+        user_json.with_extension("lock"),
+    ]);
+    for file in files.iter().filter(|file| file.is_file()) {
+        fs::remove_file(file).with_context(|| tr!("{} löschen", "Deleting {}", file.display()))?;
+        log.line(&tr!("✓ {} gelöscht", "✓ {} deleted", file.display()));
+    }
+    // podman's download of the machine's system, unless another machine
+    // still lives in the same folder.
+    if let Some(machines) = user_json.parent()
+        && !fs::read_dir(machines).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+        })
+    {
+        let cache = profile.join(r".local\share\containers\podman\machine\hyperv\cache");
+        if cache.is_dir() && fs::remove_dir_all(&cache).is_ok() {
+            log.line(&tr!("✓ {} gelöscht", "✓ {} deleted", cache.display()));
+        }
+    }
+    for dir in [service_root(), program_dir()] {
+        if dir.exists() {
+            // remove_dir_all deletes links themselves, never their targets.
+            fs::remove_dir_all(&dir)
+                .with_context(|| tr!("{} löschen", "Deleting {}", dir.display()))?;
+            log.line(&tr!("✓ {} gelöscht", "✓ {} deleted", dir.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Stops and deletes the service and gives the machine back to the user.
+fn release_machine(log: &mut Log, machine: &str, profile: &Path) -> anyhow::Result<()> {
     hearth_core::provider::validate_resource_name(tr("Machine-Name", "machine name"), machine)?;
     stop_service(log);
     if service_state().is_some() {
@@ -1311,10 +1511,6 @@ fn uninstall_elevated(log: &mut Log, machine: &str, profile: &Path) -> anyhow::R
         fs::remove_file(&service_json)?;
     }
     let _ = fs::remove_file(program_dir().join("hearth-vmd.exe"));
-    log.line(tr(
-        "✓ Die VM startest du jetzt wieder selbst (Admin-PowerShell: podman machine start)",
-        "✓ From now on you start the VM yourself again (admin PowerShell: podman machine start)",
-    ));
     Ok(())
 }
 

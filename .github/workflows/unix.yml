@@ -103,3 +103,13 @@ jobs:
           git config --global user.name "CI"
           git config --global user.email "ci@example.com"
           cargo test --locked -p hearth-core --test sync_vm --test gateway_vm --test instance_vm -- --ignored --test-threads=1
+
+      # Last: takes hearth's containers, volumes, networks and images off
+      # the runner's Podman, as on a user's Linux computer.
+      - name: Uninstall
+        run: |
+          cargo run --locked -p hearth-cli --bin hearth -- uninstall --yes
+          left=$(podman volume ls --format '{{.Name}}' | grep '^hearth-' || true)
+          left="$left$(podman images --format '{{.Repository}}' | grep '^localhost/hearth/' || true)"
+          left="$left$(podman network ls --format '{{.Name}}' | grep '^hearth-' || true)"
+          if [ -n "$left" ]; then echo "left over: $left"; exit 1; fi
