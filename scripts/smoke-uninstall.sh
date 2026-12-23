@@ -68,7 +68,9 @@ json() { # json <expression> (reads stdin)
 }
 # PowerShell without quoting troubles: the script goes in encoded.
 psx() { # psx <script>
-  powershell.exe -NoProfile -NonInteractive -EncodedCommand "$(printf '%s' "$1" | iconv -t UTF-16LE | base64 -w0)" | tr -d '\r'
+  local script="\$ProgressPreference = 'SilentlyContinue'
+$1"
+  powershell.exe -NoProfile -NonInteractive -EncodedCommand "$(printf '%s' "$script" | iconv -t UTF-16LE | base64 -w0)" | tr -d '\r'
 }
 ps_true() { # ps_true <script printing True or False>
   [ "$(psx "$1")" = "True" ]
