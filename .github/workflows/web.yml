@@ -1,0 +1,107 @@
+# Checks the server, the web app and the shared package on every push that
+# touches them. Nothing is built on the development machine any more (wish
+# of the user, 23.12.: its RAM and disk are tight), so this is where
+# typecheck, tests, the production build and the browser E2E run.
+name: Server and web
+
+on:
+  push:
+    paths:
+      - apps/**
+      - packages/**
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .github/workflows/web.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "24"
+  PNPM_VERSION: "12.10.1"
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      # The server supports SQLite and Postgres; the tests run against both.
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: hearth
+          POSTGRES_PASSWORD: hearth
+          POSTGRES_DB: harness_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U hearth"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Dependencies
+        run: |
+          npm install --global "pnpm@$PNPM_VERSION"
+          pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm -r typecheck
+
+      - name: Server tests (SQLite and Postgres)
+        env:
+          TEST_POSTGRES_URL: postgres://hearth:hearth@127.0.0.1:5432/harness_test
+        run: pnpm --filter @hearth/server test
+
+      - name: Web tests
+        run: pnpm --filter @hearth/web test
+
+      - name: Production build
+        run: pnpm --filter @hearth/web build
+
+      - name: Offline reading and drafts (service worker, production build)
+        env:
+          E2E_BROWSER: /usr/bin/google-chrome
+        run: pnpm --filter @hearth/web e2e:offline
+
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Dependencies
+        run: |
+          npm install --global "pnpm@$PNPM_VERSION"
+          pnpm install --frozen-lockfile
+
+      - name: Browser E2E
+        env:
+          E2E_BROWSER: /usr/bin/google-chrome
+        run: pnpm --filter @hearth/web e2e
+
+      # The screenshots, to look at UI changes without a local browser:
+      # `gh run download <run> -n e2e-screens`.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: e2e-screens
+          path: apps/web/e2e/.output
+          retention-days: 14
+          if-no-files-found: ignore
