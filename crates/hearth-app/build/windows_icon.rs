@@ -108,14 +108,14 @@ fn bitmap(side: u32, rgba: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&size(pixels).to_le_bytes());
     out.extend_from_slice(&[0; 16]);
     for row in rgba.chunks_exact(width * 4).rev() {
-        for pixel in row.chunks_exact(4) {
-            out.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
+        for [r, g, b, a] in row.as_chunks::<4>().0 {
+            out.extend_from_slice(&[*b, *g, *r, *a]);
         }
     }
     for row in rgba.chunks_exact(width * 4).rev() {
         let mut bits = vec![0u8; mask_row];
-        for (x, pixel) in row.chunks_exact(4).enumerate() {
-            if pixel[3] == 0 {
+        for (x, [_, _, _, alpha]) in row.as_chunks::<4>().0.iter().enumerate() {
+            if *alpha == 0 {
                 bits[x / 8] |= 0x80 >> (x % 8);
             }
         }
