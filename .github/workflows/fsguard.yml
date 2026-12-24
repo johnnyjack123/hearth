@@ -1,0 +1,56 @@
+# Every file access of the desktop app (crates/hearth-app) and the server
+# (apps/server/src) goes through fsguard's Guard. clippy (windows-checks,
+# unix, with crates/hearth-app/clippy.toml) and the server's ESLint
+# (web.yml) ban the direct APIs; this job adds fsguard's bypass scanner,
+# which sees more forms, and makes sure no attribute switches the clippy
+# rules off without a reason.
+name: fsguard
+
+on:
+  push:
+    paths:
+      - apps/server/src/**
+      - crates/hearth-app/**
+      - .github/workflows/fsguard.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fsguard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The scanner comes by commit, the one the app and the server pin, so
+      # a moved tag cannot change what runs here.
+      - name: Bypass scan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FSGUARD_REF: e87a538a2387a3b1158b54f274f3964a7fe098e9 # v1.0.0
+        run: |
+          curl -fsSL --proto '=https' -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github.raw" \
+            "https://api.github.com/repos/johnnyjack123/fsguard/contents/tools/bypass_scan.py?ref=$FSGUARD_REF" \
+            -o "$RUNNER_TEMP/bypass_scan.py"
+          python3 -I "$RUNNER_TEMP/bypass_scan.py" apps/server/src crates/hearth-app --format github
+
+      # Attributes in the source win over clippy's -D on the command line.
+      - name: No clippy rule switched off without a reason
+        run: |
+          if git grep -nE '(allow|expect)\(.*clippy::(all|style)([^_a-z]|$)' -- '*.rs'; then
+            echo "::error::clippy::all or clippy::style switched off; that also switches off fsguard's rules"
+            exit 1
+          fi
+          if git grep -nE '(allow|expect)\(.*clippy::disallowed_(methods|types)' -- '*.rs' | grep -v 'fsguard: allow('; then
+            echo "::error::an exception to fsguard's rules needs // fsguard: allow(<reason>) on the same line"
+            exit 1
+          fi
