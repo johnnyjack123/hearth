@@ -184,7 +184,7 @@ export function deviceRoutes(deps: AppDeps) {
  */
 export function deviceSelfRoutes(deps: AppDeps) {
   const { db } = deps.database;
-  const files = fileStore(db, deps.config.dataDir);
+  const files = fileStore(db, deps.config);
 
   /**
    * A file the device may read: the owner's, attached to a chat that is

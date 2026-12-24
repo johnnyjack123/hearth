@@ -8,7 +8,8 @@
     "build": "tsup",
     "start": "node dist/index.js",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "lint:files": "eslint src"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.78",
@@ -21,6 +22,7 @@
     "ai": "^7.0.136",
     "better-auth": "^1.7.7",
     "better-sqlite3": "^13.0.3",
+    "fsguard": "https://github.com/johnnyjack123/fsguard/releases/download/v1.0.0/fsguard-1.0.0.tgz",
     "hono": "^4.13.13",
     "kysely": "^0.29.6",
     "linkedom": "^0.18.13",

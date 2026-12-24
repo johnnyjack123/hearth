@@ -218,7 +218,7 @@ export function conversationRoutes(deps: AppDeps) {
   const streams = deps.streams ?? new ActiveStreams();
   // The user's other open pages (phone and laptop) learn about every change.
   const events = deps.events ?? new LiveEvents();
-  const files = fileStore(db, deps.config.dataDir);
+  const files = fileStore(db, deps.config);
 
   /**
    * Has the agent of a linked chat summarize its context and stores pi's

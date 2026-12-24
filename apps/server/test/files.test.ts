@@ -6,6 +6,7 @@ import path from 'node:path';
 import type { Kysely } from 'kysely';
 import type { DB } from '../src/db/schema.ts';
 import { cleanFileName, detectFile } from '../src/files/detect.ts';
+import { createServerGuard } from '../src/files/guard.ts';
 import { FileStore } from '../src/files/store.ts';
 import { HttpError } from '../src/http/errors.ts';
 import type { ChatMessage } from '../src/services/conversations.ts';
@@ -44,7 +45,7 @@ describe('FileStore', () => {
     // A file where the directory should be: it cannot be created.
     const dataDir = mkdtempSync(path.join(tmpdir(), 'hearth-files-'));
     writeFileSync(path.join(dataDir, 'files'), 'in the way');
-    const store = new FileStore({} as Kysely<DB>, dataDir);
+    const store = new FileStore({} as Kysely<DB>, createServerGuard(dataDir, null), dataDir);
     const upload = { userId: 'u1', name: 'a.txt', mediaType: 'text/plain', kind: 'text' as const, text: 'a', truncated: false };
     const failure = await store.save(upload, new Uint8Array([97])).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(HttpError);

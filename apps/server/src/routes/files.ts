@@ -31,7 +31,7 @@ export function documentConverter(deps: AppDeps): DocumentConverter | null {
 const MAX_USER_FILE_BYTES = 1024 * 1024 * 1024;
 
 export function fileRoutes(deps: AppDeps) {
-  const store = fileStore(deps.database.db, deps.config.dataDir);
+  const store = fileStore(deps.database.db, deps.config);
   const converter = documentConverter(deps);
 
   return (
