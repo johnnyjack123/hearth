@@ -14,6 +14,7 @@ import { SETUP_CODE_HEADER } from '../src/routes/auth.ts';
 import { createDatabase, type Database, type DatabaseKind } from '../src/db/index.ts';
 import { migrateToLatest } from '../src/db/migrations.ts';
 import type { DocumentConverter } from '../src/files/convert.ts';
+import { addWebRoot, createServerGuard } from '../src/files/guard.ts';
 import { type LlmGateway, ProviderRequestError } from '../src/llm.ts';
 import { PricingCatalog } from '../src/pricing.ts';
 import { createDeviceHub } from '../src/server.ts';
@@ -176,6 +177,9 @@ export async function createTestServer(
 ): Promise<TestServer> {
   const dataDir = mkdtempSync(path.join(tmpdir(), 'hearth-test-'));
   const databaseUrl = kind === 'postgres' ? (process.env.TEST_POSTGRES_URL as string) : 'sqlite::memory:';
+  // The same roots as loadConfig: the data directory and the web build.
+  const files = createServerGuard(dataDir, null);
+  const webDist = options.webDist && addWebRoot(files, options.webDist) ? options.webDist : null;
   const config: ServerConfig = {
     host: '127.0.0.1',
     port: 0,
@@ -184,7 +188,8 @@ export async function createTestServer(
     databaseUrl,
     secret: 'test-secret-that-is-long-enough-for-hkdf-0123456789',
     trustedOrigins: [ORIGIN],
-    webDist: options.webDist ?? null,
+    webDist,
+    files,
     trustedProxies: parseTrustedProxies('10.0.0.0/8'),
     setupCode: SETUP_CODE,
   };

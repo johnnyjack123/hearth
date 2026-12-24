@@ -2,16 +2,16 @@
 //! actions at the bottom.
 
 use std::collections::HashSet;
-use std::fs;
 use std::time::Duration;
 
 use eframe::egui::{self, RichText};
+use fsguard::Guard;
 use hearth_core::config::ConfigDir;
 use hearth_core::lang::tr;
 
 use crate::jobs::{Jobs, Outcome};
 use crate::model::{self, Refresher, Snapshot};
-use crate::{FOCUS_FILE, mark, pages, theme};
+use crate::{files, mark, pages, theme};
 
 /// The pages of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -98,6 +98,8 @@ pub struct Notice {
 pub struct HearthApp {
     /// The configuration folder.
     pub config: ConfigDir,
+    /// Every file the app opens itself goes through it (`files.rs`).
+    pub guard: Guard,
     /// The page shown.
     pub page: Page,
     /// What was read from the folder last.
@@ -115,9 +117,9 @@ pub struct HearthApp {
 }
 
 impl HearthApp {
-    /// A window on `config`, opened at `page`.
-    pub fn new(config: ConfigDir, page: Page) -> Self {
-        let snapshot = model::load(&config);
+    /// A window on `config`, opened at `page`; it reads through `guard`.
+    pub fn new(config: ConfigDir, guard: Guard, page: Page) -> Self {
+        let snapshot = model::load(&config, &guard);
         let seen = snapshot
             .approvals
             .iter()
@@ -125,6 +127,7 @@ impl HearthApp {
             .collect();
         HearthApp {
             config,
+            guard,
             page,
             snapshot,
             refresher: Refresher::new(Duration::from_millis(800)),
@@ -153,7 +156,7 @@ impl HearthApp {
         if !self.refresher.due() {
             return;
         }
-        self.snapshot = model::load(&self.config);
+        self.snapshot = model::load(&self.config, &self.guard);
         let waiting: HashSet<String> = self
             .snapshot
             .approvals
@@ -169,9 +172,7 @@ impl HearthApp {
             ));
         }
         self.seen = waiting;
-        let focus = self.config.root().join(FOCUS_FILE);
-        if let Ok(wanted) = fs::read_to_string(&focus) {
-            let _ = fs::remove_file(&focus);
+        if let Some(wanted) = files::take_focus_request(&self.guard, &self.config) {
             if let Some(page) = Page::from_name(wanted.trim()) {
                 self.page = page;
             }

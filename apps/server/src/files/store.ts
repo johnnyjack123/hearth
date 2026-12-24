@@ -1,11 +1,11 @@
-import { mkdirSync } from 'node:fs';
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { ChatFile, ChatFileKind } from '@hearth/shared';
+import { FsGuardError, type Guard } from 'fsguard';
 import type { Kysely, Selectable } from 'kysely';
 import { v7 as uuidv7 } from 'uuid';
 import type { DB, FileTable } from '../db/schema.ts';
 import { HttpError } from '../http/errors.ts';
+import { addUploadsRoot } from './guard.ts';
 
 /** A stored file as the database has it. */
 export type FileRow = Selectable<FileTable>;
@@ -37,31 +37,32 @@ export function describeFile(row: FileRow): ChatFile {
 }
 
 /**
- * Uploads of the chats: a row in `file` and the bytes in `<dataDir>/files`.
+ * Uploads of the chats: a row in `file` and the bytes in `<dataDir>/files`,
+ * read and written only through the server's guard (root `uploads`).
  * Only the owner reads a file; a message attaches it to its chat, and the
  * chat's deletion removes it.
  */
 export class FileStore {
+  readonly #files: Guard;
+  readonly #dataDir: string;
   readonly #dir: string;
   #sweptAt = 0;
 
   /**
    * @param db - Open database.
+   * @param files - The server's guard.
    * @param dataDir - The server's data directory.
    */
   constructor(
     private readonly db: Kysely<DB>,
+    files: Guard,
     dataDir: string,
   ) {
+    this.#files = files;
+    this.#dataDir = dataDir;
     this.#dir = path.join(dataDir, 'files');
-    // A data directory the server cannot write must not keep it from
-    // starting (2.11.: Docker had created the bind mount as root, and with
-    // Postgres nothing had written there before); uploads say why instead.
-    try {
-      mkdirSync(this.#dir, { recursive: true });
-    } catch (error) {
-      console.warn(`[files] ${this.#dir} cannot be created, uploads will fail: ${(error as Error).message}`);
-    }
+    // Warns instead of failing when the folder cannot be created.
+    addUploadsRoot(files, dataDir);
   }
 
   #path(id: string): string {
@@ -96,16 +97,15 @@ export class FileStore {
     };
     // The bytes first: a row without them would break every later request.
     const unwritable = () => new HttpError(503, 'storage_unavailable', `The server cannot write to ${this.#dir}`);
-    try {
-      await mkdir(this.#dir, { recursive: true });
-    } catch {
+    // The folder may have become writable since the start.
+    if (addUploadsRoot(this.#files, this.#dataDir) === null) {
       throw unwritable();
     }
     try {
-      await writeFile(this.#path(row.id), bytes);
+      await this.#files.write(this.#path(row.id), bytes, { overwrite: false });
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      throw code === 'EACCES' || code === 'EPERM' || code === 'EROFS' ? unwritable() : error;
+      const errno = error instanceof FsGuardError ? error.errno : undefined;
+      throw errno === 'EACCES' || errno === 'EPERM' || errno === 'EROFS' ? unwritable() : error;
     }
     await this.db.insertInto('file').values(row).execute();
     void this.sweep();
@@ -149,7 +149,7 @@ export class FileStore {
    * @returns The stored bytes.
    */
   read(id: string): Promise<Buffer> {
-    return readFile(this.#path(id));
+    return this.#files.read(this.#path(id));
   }
 
   /**
@@ -190,7 +190,22 @@ export class FileStore {
    */
   async removeConversation(conversationId: string): Promise<void> {
     const rows = await this.db.selectFrom('file').select('id').where('conversationId', '=', conversationId).execute();
-    await Promise.all(rows.map((row) => rm(this.#path(row.id), { force: true })));
+    await Promise.all(rows.map((row) => this.#remove(row.id)));
+  }
+
+  /**
+   * Removes the bytes of one file; a file that is already gone is fine.
+   *
+   * @param id - File id.
+   */
+  async #remove(id: string): Promise<void> {
+    try {
+      await this.#files.deleteFile(this.#path(id));
+    } catch (error) {
+      if (!(error instanceof FsGuardError && error.code === 'not-found')) {
+        throw error;
+      }
+    }
   }
 
   /**
@@ -210,7 +225,9 @@ export class FileStore {
         .where('conversationId', 'is', null)
         .where('createdAt', '<', now - ORPHAN_AGE_MS)
         .execute();
-      const names = (await readdir(this.#dir)).filter((name) => ID.test(name));
+      const names = (await this.#files.listDir(this.#dir))
+        .filter((entry) => entry.kind === 'file' && ID.test(entry.name))
+        .map((entry) => entry.name);
       const known = new Set<string>();
       // In slices: SQLite takes a limited number of parameters per query.
       for (let start = 0; start < names.length; start += 500) {
@@ -218,7 +235,7 @@ export class FileStore {
           known.add(row.id);
         }
       }
-      await Promise.all(names.filter((name) => !known.has(name)).map((name) => rm(this.#path(name), { force: true })));
+      await Promise.all(names.filter((name) => !known.has(name)).map((name) => this.#remove(name)));
     } catch (error) {
       console.warn('[files] cleanup failed:', error instanceof Error ? error.message : error);
     }
@@ -231,13 +248,13 @@ const stores = new WeakMap<Kysely<DB>, FileStore>();
  * The file store of a database, one per server.
  *
  * @param db - Open database.
- * @param dataDir - The server's data directory.
+ * @param config - The server's guard and data directory.
  * @returns The store.
  */
-export function fileStore(db: Kysely<DB>, dataDir: string): FileStore {
+export function fileStore(db: Kysely<DB>, config: { files: Guard; dataDir: string }): FileStore {
   let store = stores.get(db);
   if (!store) {
-    store = new FileStore(db, dataDir);
+    store = new FileStore(db, config.files, config.dataDir);
     stores.set(db, store);
   }
   return store;

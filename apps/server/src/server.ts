@@ -93,7 +93,7 @@ export function startupNotes(config: ServerConfig, users: number): string[] {
  */
 export async function startServer(options: StartServerOptions = {}): Promise<ReturnType<typeof serve>> {
   const config = loadConfig();
-  const database = createDatabase(config.databaseUrl);
+  const database = createDatabase(config.databaseUrl, config.files);
   await migrateAuth(config, database);
   await migrateToLatest(database.db);
   const auth = createAuth(config, database);

@@ -30,8 +30,12 @@ eframe = { version = "0.37", default-features = false, features = [
 ] }
 # Native folder dialogs; on Linux through the desktop portal, without GTK.
 rfd = "0.18"
+# Every file access of the app goes through a deny-by-default guard (files.rs).
+# Pinned to the commit of a release; the comment names it for Renovate.
+fsguard = { git = "https://github.com/johnnyjack123/fsguard", rev = "e87a538a2387a3b1158b54f274f3964a7fe098e9" } # v1.0.0
 
 [dev-dependencies]
+fsguard = { git = "https://github.com/johnnyjack123/fsguard", rev = "e87a538a2387a3b1158b54f274f3964a7fe098e9", features = ["testing"] } # v1.0.0
 egui_kittest = { version = "0.37", features = ["eframe", "snapshot", "wgpu"] }
 hearth-core = { workspace = true, features = ["test-german"] }
 tempfile.workspace = true

@@ -10,8 +10,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 
 use eframe::egui;
+use fsguard::Guard;
 
-/// The `hearth` program next to this one.
+/// The `hearth` program next to this one, else the one on the PATH.
+// Only asks whether a program file is there to start; nothing is read or
+// written, and the guard has no root for the program folder.
+#[allow(clippy::disallowed_methods)] // fsguard: allow(probes for the program to start)
 pub fn hearth_program() -> PathBuf {
     let name = if cfg!(windows) {
         "hearth.exe"
@@ -21,6 +25,7 @@ pub fn hearth_program() -> PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join(name)))
+        // fsguard: allow(probes for the program to start, reads nothing)
         .filter(|path| path.is_file())
         .unwrap_or_else(|| PathBuf::from(name))
 }
@@ -165,25 +170,32 @@ impl Jobs {
 }
 
 /// Opens a terminal window that runs `hearth <args>` in `dir`, for what
-/// needs one (pi's interface, a shell, a merge to confirm).
-pub fn open_terminal(dir: &std::path::Path, args: &[&str]) -> Result<(), String> {
+/// needs one (pi's interface, a shell, a merge to confirm). On macOS the
+/// small script for Terminal.app lies in the temp folder of `guard`.
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+pub fn open_terminal(guard: &Guard, dir: &std::path::Path, args: &[&str]) -> Result<(), String> {
     let program = hearth_program();
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
         const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
-        // Windows Terminal if installed, else a classic console window.
-        let terminal = std::env::var_os("LOCALAPPDATA")
-            .map(|dir| PathBuf::from(dir).join(r"Microsoft\WindowsApps\wt.exe"))
-            .filter(|path| path.is_file());
-        let result = match terminal {
-            Some(wt) => Command::new(wt)
-                .arg("-d")
-                .arg(dir)
-                .arg(&program)
-                .args(args)
-                .spawn(),
-            None => Command::new(&program)
+        // Windows Terminal if installed (an app alias in WindowsApps), else
+        // a classic console window. Starting it is the test: a missing
+        // alias fails with "not found".
+        let started = std::env::var_os("LOCALAPPDATA")
+            .map(|local| PathBuf::from(local).join(r"Microsoft\WindowsApps\wt.exe"))
+            .map(|wt| {
+                Command::new(wt)
+                    .arg("-d")
+                    .arg(dir)
+                    .arg(&program)
+                    .args(args)
+                    .spawn()
+            });
+        let result = match started {
+            Some(Ok(child)) => Ok(child),
+            Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Command::new(&program)
                 .args(args)
                 .current_dir(dir)
                 .creation_flags(CREATE_NEW_CONSOLE)
@@ -199,17 +211,28 @@ pub fn open_terminal(dir: &std::path::Path, args: &[&str]) -> Result<(), String>
             .chain(args.iter().map(|arg| quote(arg)))
             .collect::<Vec<_>>()
             .join(" ");
-        let script = std::env::temp_dir().join(format!("hearth-{}.command", std::process::id()));
-        std::fs::write(
-            &script,
+        // In the guard's own temp folder, which goes when the app ends;
+        // Terminal.app has read the script by then.
+        let script = guard
+            .temp_file("hearth-", ".command")
+            .map_err(|error| error.to_string())?;
+        let mut file = guard
+            .open(&script, fsguard::OpenMode::Write)
+            .map_err(|error| error.to_string())?;
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt as _;
+        file.write_all(
             format!(
                 "#!/bin/sh\ncd {}\nexec {line}\n",
                 quote(&dir.to_string_lossy())
-            ),
+            )
+            .as_bytes(),
         )
         .map_err(|error| error.to_string())?;
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700));
+        // On the open file, so the script is executable by the same name.
+        file.set_permissions(std::fs::Permissions::from_mode(0o700))
+            .map_err(|error| error.to_string())?;
+        drop(file);
         Command::new("open")
             .arg("-a")
             .arg("Terminal")

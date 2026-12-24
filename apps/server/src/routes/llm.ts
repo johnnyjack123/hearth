@@ -334,7 +334,7 @@ export function llmRoutes(deps: AppDeps) {
       const owner = c.get('owner').id;
       // Only the chats of the agent's own project (security review M6).
       const sessions = deps.hub.runningSessions(c.get('device').id, projectOf(c));
-      const rows = await fileStore(db, deps.config.dataDir).ofConversations(owner, sessions);
+      const rows = await fileStore(db, deps.config).ofConversations(owner, sessions);
       const limit = await overLimit(owner);
       if (limit) {
         return c.json({ error: limit }, 429);

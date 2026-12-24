@@ -25,8 +25,10 @@ const GROUP_FLAGS: u16 = 0x1030;
 
 /// Writes `icon.res` with `images` (side length, RGBA rows top first) into
 /// `out` and has the linker add it to the package's programs.
+#[allow(clippy::disallowed_methods)] // fsguard: allow(build script, writes only into Cargo's OUT_DIR)
 pub fn link(out: &Path, images: &[(u32, Vec<u8>)]) {
     let file = out.join("icon.res");
+    // fsguard: allow(build script, writes only into Cargo's OUT_DIR)
     std::fs::write(&file, resource(images))
         .unwrap_or_else(|e| panic!("{} schreiben: {e}", file.display()));
     println!("cargo::rustc-link-arg-bins={}", file.display());

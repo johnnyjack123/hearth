@@ -1,6 +1,6 @@
-import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import BetterSqlite3 from 'better-sqlite3';
+import type { Guard } from 'fsguard';
 import { Kysely, PostgresDialect, SqliteDialect } from 'kysely';
 import pg from 'pg';
 import type { DB } from './schema.ts';
@@ -57,9 +57,12 @@ pg.types.setTypeParser(pg.types.builtins.INT8, (value) => Number(value));
  * Opens a database for the given URL.
  *
  * @param url - Connection string, see {@link parseDatabaseUrl}.
+ * @param files - The server's guard; needed for a SQLite file, whose folder
+ *   must be one of its roots (`loadConfig` registers it).
  * @returns The open database. Postgres connects lazily on the first query.
+ * @throws {FsGuardError} If the guard does not allow the SQLite file.
  */
-export function createDatabase(url: string): Database {
+export function createDatabase(url: string, files?: Guard): Database {
   const target = parseDatabaseUrl(url);
 
   if (target.kind === 'postgres') {
@@ -69,7 +72,13 @@ export function createDatabase(url: string): Database {
   }
 
   if (target.file !== ':memory:') {
-    mkdirSync(path.dirname(path.resolve(target.file)), { recursive: true });
+    if (!files) {
+      throw new Error('A SQLite file needs the server guard (createDatabase(url, config.files))');
+    }
+    // better-sqlite3 opens the file (and its -wal and -shm siblings) itself,
+    // so the guard can only decide on the path first: inside its roots,
+    // not a link, writable there.
+    files.check('open:w', path.resolve(target.file));
   }
   const sqlite = new BetterSqlite3(target.file);
   sqlite.pragma('journal_mode = WAL');

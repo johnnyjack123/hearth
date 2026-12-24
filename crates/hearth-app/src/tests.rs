@@ -3,7 +3,7 @@
 //! drawn (wgpu, no window on the desktop) into `target/app-screens/` for a
 //! look by eye; CI runners have no graphics adapter for that.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
 use eframe::egui;
@@ -14,7 +14,7 @@ use hearth_core::host::{Assessment, Decision, Grant, GrantKind, Request, inbox};
 use hearth_core::project::ProjectName;
 
 use crate::app::{HearthApp, Page};
-use crate::theme;
+use crate::{files, theme};
 
 /// One test at a time draws: several wgpu devices at once crashed the
 /// graphics driver of the development machine (Windows ARM64, DirectX 12).
@@ -32,6 +32,9 @@ struct Fixture {
     config: ConfigDir,
 }
 
+// Stands in for the CLI, which made these folders; the app's guard is not
+// what is tested here.
+#[allow(clippy::disallowed_methods)] // fsguard: allow(test fixture, creates the project folders in a temp dir)
 fn fixture() -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
     let config = ConfigDir::new(tmp.path().join("home"));
@@ -135,13 +138,15 @@ fn harness_sized(
         .with_size(egui::vec2(1020.0, height))
         .with_theme(theme);
     let builder = if screens() { builder.wgpu() } else { builder };
+    let guard = files::guard(&config).unwrap();
     builder.build_eframe(move |cc| {
-        theme::apply(&cc.egui_ctx);
-        HearthApp::new(config, page)
+        theme::apply(&cc.egui_ctx, &guard);
+        HearthApp::new(config, guard, page)
     })
 }
 
 /// Renders the window and keeps the picture for a look by eye.
+#[allow(clippy::disallowed_methods)] // fsguard: allow(test output under target/, not part of the app)
 fn picture(harness: &mut Harness<'static, HearthApp>, name: &str) {
     harness.run_steps(4);
     if !screens() {
@@ -156,10 +161,6 @@ fn picture(harness: &mut Harness<'static, HearthApp>, name: &str) {
     image.save(dir.join(format!("{name}.png"))).unwrap();
 }
 
-fn decision_file(root: &Path, id: &str) -> PathBuf {
-    root.join(inbox::DECISIONS_DIR).join(format!("{id}.json"))
-}
-
 #[test]
 fn a_question_is_answered_from_the_window() {
     let _gpu = gpu();
@@ -172,7 +173,7 @@ fn a_question_is_answered_from_the_window() {
     h.get_by_label("Im Chat erlauben, bis das Modell etwas schreibt")
         .click();
     h.run_steps(2);
-    assert!(decision_file(&root, "W7KD3P").exists());
+    // `take` reads the decision file the button wrote.
     assert_eq!(inbox::take(&root, "W7KD3P"), Some(Decision::Chat));
     // Hidden until the service drops it.
     assert!(h.query_by_label("cargo test --workspace").is_none());

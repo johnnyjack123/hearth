@@ -60,6 +60,10 @@ jobs:
       - name: Typecheck
         run: pnpm -r typecheck
 
+      # Every file access of the server goes through fsguard (src/files/guard.ts).
+      - name: File access only through fsguard
+        run: pnpm --filter @hearth/server lint:files
+
       - name: Server tests (SQLite and Postgres)
         env:
           TEST_POSTGRES_URL: postgres://hearth:hearth@127.0.0.1:5432/harness_test

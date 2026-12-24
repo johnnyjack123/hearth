@@ -1,7 +1,9 @@
 import { randomBytes, randomInt } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { FsGuardError, type Guard } from 'fsguard';
 import { z } from 'zod';
+import { parseDatabaseUrl } from './db/index.ts';
+import { addWebRoot, createServerGuard } from './files/guard.ts';
 import { parseTrustedProxies, type TrustedProxies } from './http/client-ip.ts';
 
 const envSchema = z.object({
@@ -38,6 +40,12 @@ export interface ServerConfig {
   trustedOrigins: string[];
   /** Directory of the built web app, or null to serve the API only. */
   webDist: string | null;
+  /**
+   * Every file the server opens itself goes through this guard: the data
+   * directory, the uploads, a SQLite folder elsewhere and the web build
+   * (`files/guard.ts`).
+   */
+  files: Guard;
   /**
    * Document converter (apps/markitdown), e.g. `http://markitdown:8080`;
    * without it, chats take images and text files but no documents.
@@ -80,13 +88,30 @@ function legacyVariables(env: Record<string, string | undefined>): Record<string
  * The SQLite file without `DATABASE_URL`: `hearth.db`, or `harness.db` of a
  * server from before the rename, so its accounts and chats stay.
  *
+ * @param files - The server's guard.
  * @param dataDir - The data directory.
  * @returns The file's path.
  */
-function sqliteFile(dataDir: string): string {
+function sqliteFile(files: Guard, dataDir: string): string {
   const current = path.join(dataDir, 'hearth.db');
   const legacy = path.join(dataDir, 'harness.db');
-  return !existsSync(current) && existsSync(legacy) ? legacy : current;
+  return !files.existsSync(current) && files.existsSync(legacy) ? legacy : current;
+}
+
+/**
+ * Where SQLite will keep its file, for the roots of the guard.
+ *
+ * @param databaseUrl - `DATABASE_URL`, if set.
+ * @param dataDir - The data directory.
+ * @returns The file, or null for Postgres and an in-memory database.
+ */
+function sqliteTarget(databaseUrl: string | undefined, dataDir: string): string | null {
+  if (!databaseUrl) {
+    // hearth.db or harness.db, both in the data directory.
+    return path.join(dataDir, 'hearth.db');
+  }
+  const target = parseDatabaseUrl(databaseUrl);
+  return target.kind === 'sqlite' && target.file !== ':memory:' ? target.file : null;
 }
 
 /**
@@ -177,7 +202,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     checkDatabaseUrl(parsed.DATABASE_URL);
   }
   const dataDir = path.resolve(parsed.DATA_DIR);
-  mkdirSync(dataDir, { recursive: true });
+  // Creates the data directory if it is missing.
+  const files = createServerGuard(dataDir, sqliteTarget(parsed.DATABASE_URL, dataDir));
 
   const publicUrl = parsed.PUBLIC_URL.replace(/\/+$/, '');
   const extraOrigins = (parsed.TRUSTED_ORIGINS ?? '')
@@ -194,22 +220,23 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     port: parsed.PORT,
     publicUrl,
     dataDir,
-    databaseUrl: parsed.DATABASE_URL ?? `sqlite:${sqliteFile(dataDir)}`,
-    secret: parsed.HEARTH_SECRET ?? readOrCreateSecret(dataDir),
+    databaseUrl: parsed.DATABASE_URL ?? `sqlite:${sqliteFile(files, dataDir)}`,
+    secret: parsed.HEARTH_SECRET ?? readOrCreateSecret(files, dataDir),
     // As origins (lowercase, no default port), the form `hearth login`
     // compares with the address it dialled.
     trustedOrigins: [...new Set([publicUrl, ...extraOrigins].map(asOrigin))],
-    webDist: resolveWebDist(parsed.WEB_DIST),
+    webDist: resolveWebDist(files, parsed.WEB_DIST),
+    files,
     markitdownUrl: parsed.MARKITDOWN_URL?.replace(/\/+$/, '') ?? null,
     trustedProxies: parseTrustedProxies(parsed.TRUSTED_PROXIES),
     setupCode: parsed.HEARTH_SETUP_CODE ?? newSetupCode(),
   };
 }
 
-function readOrCreateSecret(dataDir: string): string {
+function readOrCreateSecret(files: Guard, dataDir: string): string {
   const file = path.join(dataDir, SECRET_FILE);
-  if (existsSync(file)) {
-    const stored = readFileSync(file, 'utf8').trim();
+  if (files.existsSync(file)) {
+    const stored = files.readTextSync(file).trim();
     // An empty or truncated file would make every key derivable from little.
     if (stored.length < MIN_SECRET_LENGTH) {
       throw new Error(
@@ -221,11 +248,19 @@ function readOrCreateSecret(dataDir: string): string {
   }
   const secret = randomBytes(48).toString('base64url');
   try {
-    writeFileSync(file, `${secret}\n`, { mode: 0o600 });
+    // Readable only by the server's user (0600): fsguard creates new files
+    // with 0666 less the umask, so the umask hides it from everyone else.
+    // loadConfig runs once at start, before anything else creates files.
+    const umask = process.umask(0o077);
+    try {
+      files.writeSync(file, `${secret}\n`, { overwrite: false });
+    } finally {
+      process.umask(umask);
+    }
   } catch (error) {
     // Typical with a bind mount that Docker created as root: the image runs
     // as uid 1000 and cannot write there.
-    if ((error as NodeJS.ErrnoException).code === 'EACCES') {
+    if (error instanceof FsGuardError && error.errno === 'EACCES') {
       throw new Error(
         `Cannot write ${file}: the data directory is not writable for uid ${process.getuid?.() ?? '?'}. ` +
           'For a bind mount, give the folder to that user (chown 1000:1000 <folder>) or set HEARTH_SECRET.',
@@ -236,11 +271,14 @@ function readOrCreateSecret(dataDir: string): string {
   return secret;
 }
 
-function resolveWebDist(configured: string | undefined): string | null {
-  if (configured) {
-    return path.resolve(configured);
-  }
+function resolveWebDist(files: Guard, configured: string | undefined): string | null {
   // In the monorepo the server runs from apps/server; serve the sibling build if present.
-  const sibling = path.resolve('../web/dist');
-  return existsSync(path.join(sibling, 'index.html')) ? sibling : null;
+  const dir = path.resolve(configured ?? '../web/dist');
+  if (addWebRoot(files, dir)) {
+    return dir;
+  }
+  if (configured) {
+    console.warn(`[http] web build not found at ${dir}; serving API only`);
+  }
+  return null;
 }

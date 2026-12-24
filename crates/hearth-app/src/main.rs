@@ -10,6 +10,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app;
+mod files;
 mod jobs;
 mod mark;
 mod model;
@@ -24,26 +25,8 @@ mod tests;
 #[path = "../build/windows_icon.rs"]
 mod windows_icon;
 
-use std::fs::{self, File, OpenOptions};
-
 use eframe::egui;
 use hearth_core::config::ConfigDir;
-
-/// A request of a second start to show the running window.
-const FOCUS_FILE: &str = "app.focus";
-
-/// Holds the app's lock in the configuration folder; `None` if another
-/// window of this configuration is open.
-fn single_instance(config: &ConfigDir) -> Option<File> {
-    fs::create_dir_all(config.root()).ok()?;
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(config.root().join("app.lock"))
-        .ok()?;
-    file.try_lock().ok().map(|()| file)
-}
 
 fn main() -> eframe::Result {
     let config = match ConfigDir::open_default() {
@@ -53,19 +36,27 @@ fn main() -> eframe::Result {
             std::process::exit(1);
         }
     };
+    let guard = match files::guard(&config) {
+        Ok(guard) => guard,
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    };
     let page = std::env::args()
         .skip_while(|arg| arg != "--page")
         .nth(1)
         .and_then(|name| app::Page::from_name(&name));
-    let Some(_lock) = single_instance(&config) else {
+    let Some(_lock) = files::single_instance(&guard, &config) else {
         // The open window notices this and comes to the front.
-        let _ = fs::write(
-            config.root().join(FOCUS_FILE),
+        files::request_focus(
+            &guard,
+            &config,
             page.map(app::Page::name).unwrap_or_default(),
         );
         return Ok(());
     };
-    let _ = fs::remove_file(config.root().join(FOCUS_FILE));
+    files::forget_focus_request(&guard, &config);
 
     // OpenGL needs far less memory than wgpu (measured on Windows ARM64:
     // 78 against 315 MB private).
@@ -92,9 +83,10 @@ fn main() -> eframe::Result {
         "Hearth",
         options,
         Box::new(move |creation| {
-            theme::apply(&creation.egui_ctx);
+            theme::apply(&creation.egui_ctx, &guard);
             Ok(Box::new(app::HearthApp::new(
                 config,
+                guard,
                 page.unwrap_or_default(),
             )))
         }),

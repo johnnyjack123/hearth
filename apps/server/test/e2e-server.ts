@@ -35,7 +35,8 @@ startServer({
         return;
       }
       if (request.method === 'POST' && request.url === '/skill-template') {
-        const { db } = createDatabase(loadConfig().databaseUrl);
+        const config = loadConfig();
+        const { db } = createDatabase(config.databaseUrl, config.files);
         db.updateTable('skill')
           .set({ templateHash: 'e2e-older', instructions: sql<string>`instructions || ${'\n\nMeine Ergänzung.'}` })
           .where('template', '=', 'math-flow')

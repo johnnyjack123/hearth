@@ -1,12 +1,13 @@
-import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { serveStatic } from '@hono/node-server/serve-static';
+import { FsGuardError, type Guard } from 'fsguard';
 import { type Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { csrf } from 'hono/csrf';
 import { createMiddleware } from 'hono/factory';
 import { logger } from 'hono/logger';
 import { secureHeaders } from 'hono/secure-headers';
+import { getMimeType } from 'hono/utils/mime';
+import { WEB_ROOT } from './files/guard.ts';
 import { peerAddress, resolveClientIp } from './http/client-ip.ts';
 import { type AppDeps, type AppEnv, requireUser } from './http/context.ts';
 import { HttpError, handleError, notFound } from './http/errors.ts';
@@ -205,23 +206,27 @@ export function createApp(given: AppDeps, options: CreateAppOptions = {}) {
   });
 
   if (deps.config.webDist) {
-    mountWebApp(app, deps.config.webDist);
+    mountWebApp(app, deps.config.webDist, deps.config.files);
   }
   return app;
 }
 
-function mountWebApp(app: Hono<AppEnv>, webDist: string): void {
-  const indexFile = path.join(webDist, 'index.html');
-  if (!existsSync(indexFile)) {
-    console.warn(`[http] web build not found at ${webDist}; serving API only`);
+function mountWebApp(app: Hono<AppEnv>, webDist: string, files: Guard): void {
+  let indexSource: string;
+  try {
+    indexSource = files.readTextSync(path.join(webDist, 'index.html'));
+  } catch (error) {
+    if (!(error instanceof FsGuardError)) {
+      throw error;
+    }
+    console.warn(`[http] web build not readable at ${webDist} (${error.code}); serving API only`);
     return;
   }
   // The page learns which build it is: once the server announces another one
   // (`/api/events`), it offers to reload.
   const build = (SERVER_COMMIT ?? SERVER_VERSION).replace(/[^\w.+-]/g, '');
-  const indexHtml = readFileSync(indexFile, 'utf8').replace('<head>', `<head>\n    <meta name="hearth-build" content="${build}" />`);
-  // serveStatic resolves `root` against the working directory.
-  const root = path.relative(process.cwd(), webDist) || '.';
+  const indexHtml = indexSource.replace('<head>', `<head>\n    <meta name="hearth-build" content="${build}" />`);
+  const serve = webFiles(files);
   // Without Cache-Control, browsers keep a page with Last-Modified for a
   // tenth of its age: an installed app opened days after an update started
   // the old build. Hashed assets are the only files that never change.
@@ -229,8 +234,7 @@ function mountWebApp(app: Hono<AppEnv>, webDist: string): void {
     c.header('Cache-Control', 'no-cache');
     return c.html(indexHtml);
   };
-  // serveStatic's `onFound` runs after the response is built (node-server
-  // 2.1), so a header set there never arrived; this sets it afterwards.
+  // Set after the file is served, on success only.
   const cache = (value: string) =>
     createMiddleware<AppEnv>(async (c, next) => {
       await next();
@@ -239,13 +243,50 @@ function mountWebApp(app: Hono<AppEnv>, webDist: string): void {
       }
     });
 
-  app.use('/assets/*', cache('public, max-age=31536000, immutable'), serveStatic({ root }));
+  app.use('/assets/*', cache('public, max-age=31536000, immutable'), serve);
   // A file of an older build: a page from before an update asks for it.
   // The SPA instead would arrive as a script and fail with a MIME error.
   app.get('/assets/*', (c) => c.text('Not found', 404));
   app.get('/', page);
   app.get('/index.html', page);
-  app.use('/*', cache('no-cache'), serveStatic({ root }));
+  app.use('/*', cache('no-cache'), serve);
   // Client-side routes: every unknown GET path renders the SPA.
   app.get('*', page);
+}
+
+/**
+ * Serves the files of the web build, read through the server's guard (root
+ * `web`, read only): nothing outside it, no link, nothing it denies. Like
+ * serveStatic before, a path with `%` or an empty part goes on to the next
+ * handler, and so does anything the guard refuses or cannot find.
+ *
+ * @param files - The server's guard.
+ * @returns The middleware.
+ */
+function webFiles(files: Guard) {
+  return createMiddleware<AppEnv>(async (c, next) => {
+    if ((c.req.method !== 'GET' && c.req.method !== 'HEAD') || c.req.path.includes('%')) {
+      return next();
+    }
+    const parts = c.req.path.split('/').slice(1);
+    const name = parts[parts.length - 1];
+    if (!name || parts.some((part) => part === '')) {
+      return next();
+    }
+    let bytes: Buffer;
+    try {
+      // join refuses `..`, separators and other names that leave the root.
+      const file = files.join(WEB_ROOT, ...parts);
+      if ((await files.metadata(file)).kind !== 'file') {
+        return next();
+      }
+      bytes = await files.read(file);
+    } catch (error) {
+      if (error instanceof FsGuardError) {
+        return next();
+      }
+      throw error;
+    }
+    return c.body(new Uint8Array(bytes), 200, { 'content-type': getMimeType(name) ?? 'application/octet-stream' });
+  });
 }
