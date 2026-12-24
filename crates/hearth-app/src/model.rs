@@ -3,10 +3,10 @@
 //! held merges and requested program files. Everything here is files the
 //! CLI and the service write; the app reads them about once a second.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use fsguard::{Guard, Kind};
 use hearth_core::config::{ConfigDir, HostConfig};
 use hearth_core::host::inbox;
 use serde::Deserialize;
@@ -131,20 +131,22 @@ impl Snapshot {
     }
 }
 
-fn read_all<T: for<'de> Deserialize<'de>>(dir: &Path) -> Vec<T> {
-    let Ok(entries) = fs::read_dir(dir) else {
+fn read_all<T: for<'de> Deserialize<'de>>(guard: &Guard, dir: &Path) -> Vec<T> {
+    let Ok(entries) = guard.list_dir(dir) else {
         return Vec::new();
     };
     entries
-        .flatten()
-        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
-        .filter_map(|entry| fs::read_to_string(entry.path()).ok())
+        .into_iter()
+        .filter(|entry| entry.kind == Kind::File)
+        .filter(|entry| entry.path.extension().is_some_and(|ext| ext == "json"))
+        .filter_map(|entry| guard.read_to_string(&entry.path).ok())
         .filter_map(|text| serde_json::from_str(&text).ok())
         .collect()
 }
 
-/// Reads everything from the configuration folder.
-pub fn load(config: &ConfigDir) -> Snapshot {
+/// Reads everything from the configuration folder; the app's own reads go
+/// through `guard`.
+pub fn load(config: &ConfigDir, guard: &Guard) -> Snapshot {
     let root = config.root();
     let machine = config
         .global()
@@ -158,13 +160,14 @@ pub fn load(config: &ConfigDir) -> Snapshot {
     let mut snapshot = Snapshot {
         sandbox,
         server: config.global().ok().and_then(|global| global.server.url),
-        service: fs::read_to_string(root.join("daemon-status.json"))
+        service: guard
+            .read_to_string(root.join("daemon-status.json"))
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok()),
         approvals: inbox::read_pending(root),
         grants: inbox::read_grants(root),
-        merges: read_all(&root.join("merge-requests")),
-        files: read_all(&root.join("app-requests")),
+        merges: read_all(guard, &root.join("merge-requests")),
+        files: read_all(guard, &root.join("app-requests")),
         ..Snapshot::default()
     };
     snapshot.merges.sort_by_key(|request| request.created);
@@ -232,9 +235,9 @@ impl Refresher {
     }
 }
 
-/// The last `count` lines of a text file.
-pub fn tail(path: &Path, count: usize) -> Vec<String> {
-    let Ok(text) = fs::read_to_string(path) else {
+/// The last `count` lines of a text file, read through `guard`.
+pub fn tail(guard: &Guard, path: &Path, count: usize) -> Vec<String> {
+    let Ok(text) = guard.read_to_string(path) else {
         return Vec::new();
     };
     let lines: Vec<&str> = text.lines().collect();

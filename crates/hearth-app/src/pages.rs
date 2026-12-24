@@ -254,7 +254,7 @@ pub fn approvals(app: &mut HearthApp, ui: &mut egui::Ui) {
             if ui.button(tr("Im Terminal prüfen …", "Check in a terminal …")).clicked() {
                 let dir = app.snapshot.projects.iter().find(|p| p.name == merge.project).map(|p| p.path.clone());
                 let dir = dir.unwrap_or_else(|| app.config.root().to_owned());
-                if let Err(error) = open_terminal(&dir, &["merge", "--approve", &merge.id]) {
+                if let Err(error) = open_terminal(&app.guard, &dir, &["merge", "--approve", &merge.id]) {
                     app.say(error, true);
                 }
             }
@@ -530,7 +530,7 @@ fn project_card(app: &mut HearthApp, ui: &mut egui::Ui, row: &ProjectRow) {
         ui.horizontal(|ui| {
             if !row.host.enabled
                 && ui.button(tr("pi im Terminal …", "pi in a terminal …")).clicked()
-                && let Err(error) = open_terminal(&row.path, &["run"])
+                && let Err(error) = open_terminal(&app.guard, &row.path, &["run"])
             {
                 app.say(error, true);
             }
@@ -864,7 +864,7 @@ pub fn computer(app: &mut HearthApp, ui: &mut egui::Ui) {
             )));
             ui.add_space(4.0);
             if ui.button(tr("Sandbox einrichten …", "Set the sandbox up …")).clicked()
-                && let Err(error) = open_terminal(app.config.root(), &["setup", "--sandbox"])
+                && let Err(error) = open_terminal(&app.guard, app.config.root(), &["setup", "--sandbox"])
             {
                 app.say(error, true);
             }
@@ -993,7 +993,7 @@ pub fn log(app: &mut HearthApp, ui: &mut egui::Ui) {
     };
     ui.add_space(10.0);
     let lines: Vec<String> = match &app.pages.record {
-        None => model::tail(&app.config.root().join("daemon.log"), 400),
+        None => model::tail(&app.guard, &app.config.root().join("daemon.log"), 400),
         Some(project) => audit::recent(app.config.root(), project, 300)
             .into_iter()
             .map(|entry| {

@@ -12,6 +12,7 @@ use eframe::egui::{
     Stroke, Theme, Vec2, Visuals, epaint,
 };
 use epaint::text::{Blob, FontData, FontDefinitions, VariationCoords};
+use fsguard::Guard;
 
 /// One theme's semantic colors, named like the web tokens.
 #[derive(Clone, Copy)]
@@ -180,8 +181,18 @@ const MONO: Option<&str> = Some("/System/Library/Fonts/SFNSMono.ttf");
 #[cfg(all(unix, not(target_os = "macos")))]
 const MONO: Option<&str> = None;
 
-fn read_font(path: &str) -> Option<Blob> {
-    let bytes = std::fs::read(path).ok()?;
+/// Every font file the theme may load, for the roots of the app's guard.
+pub fn font_paths() -> impl Iterator<Item = &'static str> {
+    FONTS
+        .iter()
+        .flat_map(|font| std::iter::once(font.regular).chain(font.semibold))
+        .chain(MONO)
+}
+
+/// A font file through the guard; a link or a missing file leaves the
+/// built-in font in place.
+fn read_font(guard: &Guard, path: &str) -> Option<Blob> {
+    let bytes = guard.read(path).ok()?;
     Some(Arc::new(bytes))
 }
 
@@ -195,7 +206,7 @@ fn weighted(blob: Blob, weight: Option<f32>) -> Arc<FontData> {
 
 /// The built-in fonts behind the system's: they keep the symbols and emoji
 /// the system font may lack.
-fn fonts() -> FontDefinitions {
+fn fonts(guard: &Guard) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let fallback = fonts
         .families
@@ -204,7 +215,7 @@ fn fonts() -> FontDefinitions {
         .unwrap_or_default();
     let mut titles = fallback.clone();
     for font in FONTS {
-        let Some(blob) = read_font(font.regular) else {
+        let Some(blob) = read_font(guard, font.regular) else {
             continue;
         };
         let (regular_weight, semibold_weight) = font.weights.unzip();
@@ -212,7 +223,7 @@ fn fonts() -> FontDefinitions {
             .font_data
             .insert("system".into(), weighted(blob.clone(), regular_weight));
         let bold = match font.semibold {
-            Some(path) => read_font(path).map(|bold| weighted(bold, None)),
+            Some(path) => read_font(guard, path).map(|bold| weighted(bold, None)),
             None => semibold_weight.map(|weight| weighted(blob, Some(weight))),
         };
         if let Some(bold) = bold {
@@ -227,7 +238,7 @@ fn fonts() -> FontDefinitions {
         break;
     }
     fonts.families.insert(semibold(), titles);
-    if let Some(blob) = MONO.and_then(read_font) {
+    if let Some(blob) = MONO.and_then(|path| read_font(guard, path)) {
         fonts
             .font_data
             .insert("system-mono".into(), weighted(blob, Some(400.0)));
@@ -297,9 +308,10 @@ fn visuals(theme: Theme, t: Tokens) -> Visuals {
     v
 }
 
-/// Sets fonts and both themes; egui follows the system's choice.
-pub fn apply(ctx: &egui::Context) {
-    ctx.set_fonts(fonts());
+/// Sets fonts (read through `guard`) and both themes; egui follows the
+/// system's choice.
+pub fn apply(ctx: &egui::Context, guard: &Guard) {
+    ctx.set_fonts(fonts(guard));
     for (theme, tokens) in [(Theme::Light, LIGHT), (Theme::Dark, DARK)] {
         ctx.set_visuals_of(theme, visuals(theme, tokens));
         ctx.style_mut_of(theme, |style| {
