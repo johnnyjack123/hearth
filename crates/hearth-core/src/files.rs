@@ -90,9 +90,19 @@ fn register(dir: &Path, perms: Perms, deny: &[&str], create: bool) -> Result<()>
     let options = RootOptions::new(wanted)
         .deny(patterns.iter().cloned())
         .create(create);
-    let name = guard()
-        .add_root_with(dir, options)
-        .map_err(|e| error(tr!("{} freigeben", "Registering {}", dir.display()), e))?;
+    let name = match guard().add_root_with(dir, options.clone()) {
+        Ok(name) => name,
+        // The guard knows a root by the identity of its folder. One that
+        // was deleted leaves its root behind, and Linux in particular hands
+        // its identity to the next new folder; the guard then takes the new
+        // folder for the old. Roots whose folder is gone reach nothing:
+        // drop them and try once more.
+        Err(e) if e.code() == Code::InvalidPolicy && drop_vanished(&mut registered) => {
+            guard().add_root_with(dir, options)
+        }
+        Err(e) => Err(e),
+    }
+    .map_err(|e| error(tr!("{} freigeben", "Registering {}", dir.display()), e))?;
     registered.insert(
         dir.to_path_buf(),
         Registration {
@@ -102,6 +112,20 @@ fn register(dir: &Path, perms: Perms, deny: &[&str], create: bool) -> Result<()>
         },
     );
     Ok(())
+}
+
+/// Takes the roots whose folder or file no longer exists away from the
+/// guard, and forgets them; whether there were any.
+fn drop_vanished(registered: &mut BTreeMap<PathBuf, Registration>) -> bool {
+    let guard = guard();
+    let mut dropped = false;
+    for (name, path, _) in guard.roots() {
+        if probe(&path).is_none() && guard.remove_root(&name).is_ok() {
+            registered.retain(|_, had| had.name != name);
+            dropped = true;
+        }
+    }
+    dropped
 }
 
 /// Takes every root at `dir` away from the guard again, also one registered

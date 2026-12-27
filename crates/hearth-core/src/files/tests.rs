@@ -156,6 +156,28 @@ fn a_forgotten_folder_is_out_of_reach_and_registers_afresh() {
 }
 
 #[test]
+fn roots_of_deleted_folders_go_before_a_new_folder_is_registered() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gone = tmp.path().join("gone");
+    fs::create_dir(&gone).unwrap();
+    allow(&gone, ALL).unwrap();
+    fs::remove_dir(&gone).unwrap();
+    // Linux may give the deleted folder's identity to the next new one,
+    // which the guard would then refuse as registered already; that cannot
+    // be forced here, so this checks the clean-up it then falls back on.
+    let mut registered = REGISTERED.lock().unwrap();
+    assert!(drop_vanished(&mut registered));
+    assert!(!registered.contains_key(&gone));
+    drop(registered);
+    assert!(
+        guard()
+            .roots()
+            .iter()
+            .all(|(_, path, _)| !crate::paths::same_path(path, &gone))
+    );
+}
+
+#[test]
 fn a_temporary_folder_goes_with_everything_in_it() {
     let dir = TempDir::new("hearth-test-").unwrap();
     let path = dir.path().to_owned();
