@@ -1,4 +1,13 @@
-import type { CompactSettings, CondenseSettings, SearchProvider, SearchSettings, SearchTestResult, ServerSettings, UpdateServerSettings } from '@hearth/shared';
+import type {
+  CompactSettings,
+  CondenseSettings,
+  SearchProvider,
+  SearchSettings,
+  SearchTestRequest,
+  SearchTestResult,
+  ServerSettings,
+  UpdateServerSettings,
+} from '@hearth/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CircleAlert, CircleCheck } from 'lucide-react';
 import { type FormEvent, useEffect, useState } from 'react';
@@ -317,13 +326,32 @@ const PROVIDER_HINTS = {
   tavily: 'admin.search.tavilyHint',
 } as const satisfies Record<SearchProvider, MessageKey>;
 
-/** What an unreachable provider most likely means, from the server's error code. */
-function causeHint(t: TranslateFn, detail: string): string {
-  if (detail === 'ENOTFOUND' || detail === 'EAI_AGAIN') {
+/** Network errors that mean the server has no way to the address. */
+const UNREACHABLE = new Set(['ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT']);
+
+/**
+ * What a failed test search most likely means, from the server's error code
+ * and detail; null if the error text says it all.
+ */
+function causeHint(t: TranslateFn, result: Extract<SearchTestResult, { ok: false }>): string | null {
+  if (result.code === 'timeout') {
+    return t('admin.search.causes.slow');
+  }
+  if (result.code !== 'network' || !result.detail) {
+    return null;
+  }
+  const detail = result.detail;
+  if (detail === 'ENOTFOUND') {
     return t('admin.search.causes.notFound');
+  }
+  if (detail === 'EAI_AGAIN') {
+    return t('admin.search.causes.dnsTimeout');
   }
   if (detail === 'ECONNREFUSED') {
     return t('admin.search.causes.refused');
+  }
+  if (UNREACHABLE.has(detail)) {
+    return t('admin.search.causes.unreachable');
   }
   if (detail === 'redirect') {
     return t('admin.search.causes.redirect');
@@ -333,7 +361,7 @@ function causeHint(t: TranslateFn, detail: string): string {
 
 /**
  * Provider, SearXNG address or API key of the web search, with a test
- * search against what is saved.
+ * search against what the form holds, saved or not.
  *
  * @param props - The stored search settings.
  * @returns The card.
@@ -346,7 +374,7 @@ function SearchSettingsCard({ search }: { search: SearchSettings }) {
   const [key, setKey] = useState('');
   const [helpers, setHelpers] = useState(search.helpers);
   const [submitted, setSubmitted] = useState(false);
-  const [result, setResult] = useState<SearchTestResult | null>(null);
+  const [result, setResult] = useState<{ draft: string; outcome: SearchTestResult } | null>(null);
   const keyed = provider === 'brave' || provider === 'tavily' ? provider : null;
   const storedHint = keyed ? search.keys[keyed] : null;
   const urlError =
@@ -360,6 +388,14 @@ function SearchSettingsCard({ search }: { search: SearchSettings }) {
     helpers.jevModel.trim() !== search.helpers.jevModel ||
     helpers.embeddingModel.trim() !== search.helpers.embeddingModel;
   const dirty = provider !== search.provider || url.trim() !== (search.searxngUrl ?? '') || key.trim() !== '' || helpersChanged;
+  // The test tries the form's values; a result shows only while they stay.
+  const draft: SearchTestRequest = {
+    provider,
+    ...(provider === 'searxng' ? { searxngUrl: url.trim() } : {}),
+    ...(keyed && key.trim() ? { [`${keyed}Key`]: key.trim() } : {}),
+  };
+  const draftKey = JSON.stringify(draft);
+  const outcome = result?.draft === draftKey ? result.outcome : null;
 
   const save = useMutation({
     mutationFn: () =>
@@ -384,8 +420,8 @@ function SearchSettingsCard({ search }: { search: SearchSettings }) {
     onError: (error) => toast.error(errorMessage(t, error)),
   });
   const test = useMutation({
-    mutationFn: api.settings.testSearch,
-    onSuccess: setResult,
+    mutationFn: (tried: SearchTestRequest) => api.settings.testSearch(tried),
+    onSuccess: (next, tried) => setResult({ draft: JSON.stringify(tried), outcome: next }),
     onError: (error) => toast.error(errorMessage(t, error)),
   });
 
@@ -504,36 +540,44 @@ function SearchSettingsCard({ search }: { search: SearchSettings }) {
           <Button
             variant="outline"
             loading={test.isPending}
-            disabled={search.provider === 'off' || dirty}
+            disabled={provider === 'off' || Boolean(urlError) || Boolean(keyError)}
             onClick={() => {
               setResult(null);
-              test.mutate();
+              test.mutate(draft);
             }}
           >
             {t('admin.search.test')}
           </Button>
         </div>
-        {search.provider === 'off' ? <p className="text-xs text-muted-foreground">{t('admin.search.notConfigured')}</p> : null}
-        {result ? (
+        {provider === 'off' ? (
+          <p className="text-xs text-muted-foreground">{t('admin.search.notConfigured')}</p>
+        ) : (
+          <p className="text-xs text-muted-foreground">{t(dirty ? 'admin.search.testDraft' : 'admin.search.testStored')}</p>
+        )}
+        {outcome ? (
           <p
             role="status"
+            data-search-test={outcome.ok ? 'ok' : 'failed'}
             className={cn(
               'flex items-start gap-2 rounded-lg px-3 py-2 text-sm',
-              result.ok ? 'bg-muted text-foreground' : 'bg-destructive-subtle text-destructive',
+              outcome.ok ? 'bg-muted text-foreground' : 'bg-destructive-subtle text-destructive',
             )}
           >
-            {result.ok ? (
+            {outcome.ok ? (
               <CircleCheck className="mt-0.5 size-4 shrink-0 text-success" aria-hidden="true" />
             ) : (
               <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             )}
             <span className="flex min-w-0 flex-col gap-1 break-words">
               <span>
-                {result.ok
-                  ? t('admin.search.testOk', { count: result.count })
-                  : t('admin.search.testFailed', { reason: t(`webSearch.errors.${result.code}`, { detail: result.detail ?? '' }) })}
+                {outcome.ok
+                  ? t('admin.search.testOk', { count: outcome.count, seconds: (outcome.ms / 1000).toFixed(1) })
+                  : t('admin.search.testFailed', { reason: t(`webSearch.errors.${outcome.code}`, { detail: outcome.detail ?? '' }) })}
               </span>
-              {!result.ok && result.code === 'network' && result.detail ? <span>{causeHint(t, result.detail)}</span> : null}
+              {outcome.ok && outcome.titles.length > 0 ? (
+                <span className="text-xs text-muted-foreground">{t('admin.search.testTitles', { titles: outcome.titles.join(' · ') })}</span>
+              ) : null}
+              {outcome.ok ? null : <span>{causeHint(t, outcome)}</span>}
             </span>
           </p>
         ) : null}

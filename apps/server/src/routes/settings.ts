@@ -1,4 +1,4 @@
-import { type PublicSettings, type SearchTestResult, updateServerSettingsSchema } from '@hearth/shared';
+import { type PublicSettings, type SearchTestResult, searchTestSchema, updateServerSettingsSchema } from '@hearth/shared';
 import { Hono } from 'hono';
 import { type AppDeps, type AppEnv, requireAdmin } from '../http/context.ts';
 import {
@@ -57,21 +57,32 @@ export function adminSettingsRoutes(deps: AppDeps) {
       }
       return c.json(await updateServerSettings(db, rest));
     })
-    // Searches once with the stored settings, so admins see at once whether
-    // SearXNG answers with JSON or the key works.
+    // Searches once, so admins see at once whether SearXNG answers with JSON
+    // or the key works: with the stored settings, or with the values of the
+    // form before they are saved. Admins may set any address anyway, so
+    // trying one gives them nothing new.
     .post('/search/test', async (c) => {
-      const backend = await loadSearchBackend(db, deps.secretBox, endpoints);
+      const text = await c.req.text();
+      const draft = searchTestSchema.parse(text.trim() ? JSON.parse(text) : {});
+      const backend = await loadSearchBackend(db, deps.secretBox, endpoints, draft);
+      const started = Date.now();
       if (!backend) {
         return c.json<SearchTestResult>({
           ok: false,
           code: 'not_configured',
           detail: null,
           message: 'No search provider is set up, or its key cannot be read.',
+          ms: 0,
         });
       }
       try {
         const results = await backend.search({ query: TEST_QUERY, count: 5, signal: c.req.raw.signal });
-        return c.json<SearchTestResult>({ ok: true, count: results.length, titles: results.slice(0, 3).map((result) => result.title) });
+        return c.json<SearchTestResult>({
+          ok: true,
+          count: results.length,
+          titles: results.slice(0, 3).map((result) => result.title),
+          ms: Date.now() - started,
+        });
       } catch (error) {
         if (error instanceof WebSearchError) {
           return c.json<SearchTestResult>({
@@ -79,6 +90,7 @@ export function adminSettingsRoutes(deps: AppDeps) {
             code: error.code,
             detail: error.detail ?? null,
             message: error.message.replace(/^\[[^\]]*\]\s*/, ''),
+            ms: Date.now() - started,
           });
         }
         throw error;

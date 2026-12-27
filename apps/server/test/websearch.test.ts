@@ -554,6 +554,21 @@ describe('research mode', () => {
     providers.provider.answer = () => ({ status: 403, body: '' });
     const failed = (await (await server.request('POST', '/api/admin/settings/search/test', { cookie })).json()) as SearchTestResult;
     expect(failed).toMatchObject({ ok: false, code: 'rejected', detail: '403', message: expect.stringContaining('JSON output') });
+    // Unsaved values of the form: tried, not stored.
+    const unsaved = (await (
+      await server.request('POST', '/api/admin/settings/search/test', {
+        cookie,
+        body: { provider: 'searxng', searxngUrl: 'http://searxng.invalid:8080' },
+      })
+    ).json()) as SearchTestResult;
+    expect(unsaved).toMatchObject({ ok: false, code: 'network', detail: 'ENOTFOUND' });
+    expect(((await (await server.request('GET', '/api/admin/settings', { cookie })).json()) as ServerSettings).search.searxngUrl).not.toContain(
+      'invalid',
+    );
+    expect(
+      (await server.request('POST', '/api/admin/settings/search/test', { cookie, body: { searxngUrl: 'file:///etc/passwd' } })).status,
+    ).toBe(400);
+    expect((await server.request('POST', '/api/admin/settings/search/test', { cookie: bob })).status).toBe(403);
     providers.provider.answer = (url) => ({
       status: 200,
       body: JSON.stringify({ query: url.searchParams.get('q'), results: RESULTS(pagePort) }),

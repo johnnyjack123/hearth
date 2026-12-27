@@ -4,6 +4,7 @@ import {
   KEYED_SEARCH_PROVIDERS,
   type KeyedSearchProvider,
   type SearchSettings,
+  type SearchTestRequest,
   type ServerSettings,
   type UpdateSearchSettings,
 } from '@hearth/shared';
@@ -173,6 +174,8 @@ export async function updateSearchSettings(
  * @param db - Open database.
  * @param secretBox - Decrypts the stored key.
  * @param endpoints - Endpoints and time limit; tests replace them.
+ * @param draft - Unsaved values of the admins' form to try instead
+ *   (provider, address, key); a key left out means the stored one.
  * @returns The backend, or null if search is off or its key unreadable
  *   (e.g. after the server secret changed).
  */
@@ -180,8 +183,10 @@ export async function loadSearchBackend(
   db: Kysely<DB>,
   secretBox: SecretBox,
   endpoints: SearchEndpoints = DEFAULT_SEARCH_ENDPOINTS,
+  draft: SearchTestRequest = {},
 ): Promise<SearchBackend | null> {
-  const { search } = await getServerSettings(db);
+  const stored = (await getServerSettings(db)).search;
+  const search = draft.provider ? { provider: draft.provider, searxngUrl: draft.searxngUrl ?? stored.searxngUrl } : stored;
   if (search.provider === 'off') {
     return null;
   }
@@ -189,6 +194,10 @@ export async function loadSearchBackend(
     return search.searxngUrl ? searxngBackend(search.searxngUrl, endpoints) : null;
   }
   const provider = search.provider;
+  const typed = provider === 'brave' ? draft.braveKey : draft.tavilyKey;
+  if (typed) {
+    return provider === 'brave' ? braveBackend(typed, endpoints) : tavilyBackend(typed, endpoints);
+  }
   const row = await db.selectFrom('setting').select('value').where('key', '=', searchKeyRow(provider)).executeTakeFirst();
   if (!row) {
     return null;

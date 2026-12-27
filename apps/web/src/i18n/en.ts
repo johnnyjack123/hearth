@@ -1377,9 +1377,12 @@ export const en: Messages = {
       keyMissing: 'This provider needs a key.',
       save: 'Save web search',
       test: 'Test search',
-      testOk: 'Search works: {count} results.',
+      testOk: 'Search works: {count} results in {seconds} s.',
+      testTitles: 'First results: {titles}',
       testFailed: 'The search failed. {reason}',
-      notConfigured: 'Save a provider first.',
+      testStored: 'The test searches once with the saved settings, from the server.',
+      testDraft: 'The test takes the values in the form, saved or not, and searches once from the server.',
+      notConfigured: 'Choose a provider first.',
       helpers: 'Helper models via OpenRouter',
       helpersHint:
         'Jev ranks the search hits, the embedding model picks the matching sections of a page. They use the OpenRouter key of each user; without one, research works as before. The query, the latest message and page texts then go to OpenRouter.',
@@ -1390,8 +1393,13 @@ export const en: Messages = {
       modelInvalid: 'An OpenRouter id looks like provider/model.',
       causes: {
         notFound:
-          'The server does not know this name. Does the SearXNG container run in the same compose project? Without the profile “search”, compose does not create it at all.',
+          'The server cannot resolve this name. A container name only works in a shared Docker network: if SearXNG runs in another compose project, both need the same network. A name from the home network must resolve inside the server container too.',
+        dnsTimeout:
+          'The DNS server of the server container did not answer in time. Often the server machine asks a DNS server for this name that it cannot reach (for example over a VPN such as Tailscale).',
         refused: 'Nothing accepts connections at this address. Is SearXNG still starting, or did the container crash? “docker compose logs searxng” shows it.',
+        unreachable:
+          'The server cannot reach this address. Is SearXNG in another network, behind a firewall or behind VPN rules that keep the server out?',
+        slow: 'No answer within 15 seconds. Either SearXNG answers too slowly, or the way there hangs (DNS, firewall).',
         redirect: 'SearXNG answers with a redirect. Is the address right (only scheme, host and port, without “/search”)?',
         other: 'Technical reason: {detail}',
       },

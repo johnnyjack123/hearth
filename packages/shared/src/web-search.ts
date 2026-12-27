@@ -84,6 +84,16 @@ export const updateSearchSettingsSchema = z
 export type UpdateSearchSettings = z.infer<typeof updateSearchSettingsSchema>;
 
 /**
+ * What the admins' test search tries: the values of the form, saved or not.
+ * Without a provider it tests the stored settings; a key left out means the
+ * stored one.
+ */
+export const searchTestSchema = updateSearchSettingsSchema.omit({ helpers: true }).strict();
+
+/** See {@link searchTestSchema}. */
+export type SearchTestRequest = z.infer<typeof searchTestSchema>;
+
+/**
  * Kinds of questions with their own preferred sources: facts and science,
  * explanations and learning, experiences and opinions, software and
  * documentation, current news.
@@ -174,5 +184,5 @@ export function parseWebSearchError(
  * failed.
  */
 export type SearchTestResult =
-  | { ok: true; count: number; titles: string[] }
-  | { ok: false; code: WebSearchErrorCode; detail: string | null; message: string };
+  | { ok: true; count: number; titles: string[]; ms: number }
+  | { ok: false; code: WebSearchErrorCode; detail: string | null; message: string; ms: number };

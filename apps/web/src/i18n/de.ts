@@ -1378,9 +1378,12 @@ export const de = {
       keyMissing: 'Dieser Anbieter braucht einen Key.',
       save: 'Websuche speichern',
       test: 'Suche testen',
-      testOk: 'Die Suche funktioniert: {count} Treffer.',
+      testOk: 'Die Suche funktioniert: {count} Treffer in {seconds} s.',
+      testTitles: 'Erste Treffer: {titles}',
       testFailed: 'Die Suche ist fehlgeschlagen. {reason}',
-      notConfigured: 'Erst einen Anbieter speichern.',
+      testStored: 'Der Test sucht einmal mit den gespeicherten Einstellungen, vom Server aus.',
+      testDraft: 'Der Test nimmt die Angaben im Formular, auch ungespeichert, und sucht einmal vom Server aus.',
+      notConfigured: 'Erst einen Anbieter wählen.',
       helpers: 'Hilfsmodelle über OpenRouter',
       helpersHint:
         'Jev reiht die Suchtreffer, das Embedding-Modell wählt die passenden Abschnitte einer Seite. Genutzt wird der OpenRouter-Key des jeweiligen Nutzers; ohne diesen Key läuft die Recherche wie bisher. Suchanfrage, letzte Nachricht und Seitentexte gehen dann an OpenRouter.',
@@ -1391,8 +1394,13 @@ export const de = {
       modelInvalid: 'Eine OpenRouter-ID hat die Form anbieter/modell.',
       causes: {
         notFound:
-          'Der Server kennt diesen Namen nicht. Läuft der SearXNG-Container im selben Compose-Projekt? Ohne das Profil „search“ legt Compose ihn gar nicht an.',
+          'Der Server kann diesen Namen nicht auflösen. Ein Container-Name gilt nur in einem gemeinsamen Docker-Netz: Läuft SearXNG in einem anderen Compose-Projekt, müssen beide in dasselbe Netz. Ein Name aus dem Heimnetz muss auch im Server-Container auflösbar sein.',
+        dnsTimeout:
+          'Der DNS-Server des Server-Containers hat nicht rechtzeitig geantwortet. Oft fragt der Rechner des Servers für diesen Namen einen DNS-Server, den er nicht erreicht (etwa über ein VPN wie Tailscale).',
         refused: 'Unter dieser Adresse nimmt niemand Verbindungen an. Startet SearXNG noch, oder ist der Container abgestürzt? Das zeigt „docker compose logs searxng“.',
+        unreachable:
+          'Der Server erreicht diese Adresse nicht. Liegt SearXNG in einem anderen Netz, hinter einer Firewall oder hinter VPN-Regeln, die den Server nicht durchlassen?',
+        slow: 'Keine Antwort innerhalb von 15 Sekunden. Entweder antwortet SearXNG zu langsam, oder der Weg dorthin bleibt hängen (DNS, Firewall).',
         redirect: 'SearXNG antwortet mit einer Weiterleitung. Stimmt die Adresse (nur Schema, Host und Port, ohne „/search“)?',
         other: 'Technischer Grund: {detail}',
       },
