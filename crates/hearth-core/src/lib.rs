@@ -12,6 +12,7 @@ pub mod briefing;
 pub mod busy;
 pub mod config;
 pub mod error;
+pub mod files;
 pub mod gateway;
 pub mod host;
 pub mod image;

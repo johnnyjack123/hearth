@@ -1799,6 +1799,7 @@ dependencies = [
 name = "hearth-core"
 version = "0.4.6"
 dependencies = [
+ "fsguard",
  "getrandom 0.4.3",
  "globset",
  "hearth-gateway",
