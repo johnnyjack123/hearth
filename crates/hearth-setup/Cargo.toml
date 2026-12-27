@@ -11,9 +11,16 @@ publish.workspace = true
 name = "hearth-setup"
 path = "src/main.rs"
 
+[dependencies]
+# Every file the installer touches goes through a deny-by-default guard
+# (files.rs). Pinned to the commit of a release in the workspace's Cargo.toml.
+fsguard.workspace = true
+
 # The UI language of Windows (German or English texts).
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
 
 [dev-dependencies]
+# assert_confined: fsguard's probes against a mirror of the program folder.
+fsguard = { workspace = true, features = ["testing"] }
 tempfile.workspace = true

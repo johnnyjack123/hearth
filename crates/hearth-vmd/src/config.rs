@@ -2,9 +2,9 @@
 //! Only administrators can change it, and the service still checks every
 //! value: it decides what runs as SYSTEM and who may talk to the service.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
+use hearth_core::files;
 use hearth_core::lang::tr;
 use hearth_core::provider::validate_resource_name;
 use hearth_core::tr;
@@ -49,9 +49,10 @@ fn default_maximum() -> u32 {
 }
 
 impl Config {
-    /// Reads and validates `path`.
+    /// Reads and validates `path` (through the file guard, read only).
     pub fn load(path: &Path) -> Result<Config, String> {
-        let text = fs::read_to_string(path)
+        let text = files::guard()
+            .read_to_string(path)
             .map_err(|e| tr!("{} lesen: {e}", "Reading {}: {e}", path.display()))?;
         let config: Config = toml::from_str(&text)
             .map_err(|e| tr!("{} ist ungültig: {e}", "{} is invalid: {e}", path.display()))?;

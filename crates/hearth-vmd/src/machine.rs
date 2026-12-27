@@ -6,13 +6,13 @@
 //! else could let a user process steer what podman reads or starts.
 
 use std::ffi::OsString;
-use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use hearth_core::files;
 use hearth_core::lang::{self, tr};
 use hearth_core::podman::MachineConfig;
 use hearth_core::tr;
@@ -20,7 +20,7 @@ use hearth_core::vmd::{self, SSH_BANNER_TIMEOUT, VmState};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
-use crate::log;
+use crate::{log, roots};
 
 /// Upper bound for `podman machine start`; the first start after a host
 /// reboot can take a while.
@@ -136,12 +136,12 @@ impl Compacted {
     }
 
     fn load() -> Option<Compacted> {
-        serde_json::from_str(&fs::read_to_string(Self::path()).ok()?).ok()
+        serde_json::from_str(&files::guard().read_to_string(Self::path()).ok()?).ok()
     }
 
     fn save(self) {
         if let Ok(text) = serde_json::to_string(&self) {
-            let _ = fs::write(Self::path(), text);
+            let _ = files::guard().write(Self::path(), text);
         }
     }
 }
@@ -160,10 +160,6 @@ fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
-}
-
-fn file_size(path: &Path) -> u64 {
-    fs::metadata(path).map_or(0, |m| m.len())
 }
 
 /// Memory Windows keeps for itself when the VM starts with what is free
@@ -305,6 +301,11 @@ fn tail(text: &str) -> String {
     lines[lines.len().saturating_sub(6)..].join(" | ")
 }
 
+/// podman's private folders in the service folder besides its home: its
+/// APPDATA, LOCALAPPDATA, ProgramData and TEMP ([`Vm::base_env`]).
+/// `roots::register` creates them.
+pub const PRIVATE_DIRS: [&str; 4] = ["appdata", "localappdata", "programdata", "tmp"];
+
 /// The machine the service owns.
 pub struct Vm {
     config: Config,
@@ -354,14 +355,15 @@ impl Vm {
             std::env::join_paths(path).unwrap_or_default(),
         ));
         let home = vmd::podman_home();
+        let [appdata, localappdata, programdata, tmp] = PRIVATE_DIRS.map(Self::dir);
         for (key, value) in [
             ("HOME", home.clone()),
             ("USERPROFILE", home),
-            ("APPDATA", Self::dir("appdata")),
-            ("LOCALAPPDATA", Self::dir("localappdata")),
-            ("ProgramData", Self::dir("programdata")),
-            ("TEMP", Self::dir("tmp")),
-            ("TMP", Self::dir("tmp")),
+            ("APPDATA", appdata),
+            ("LOCALAPPDATA", localappdata),
+            ("ProgramData", programdata),
+            ("TEMP", tmp.clone()),
+            ("TMP", tmp),
             (
                 "CONTAINERS_CONF",
                 vmd::service_dir().join("containers.conf"),
@@ -372,19 +374,6 @@ impl Vm {
         env.push(("CONTAINERS_MACHINE_PROVIDER".into(), "hyperv".into()));
         env.push(("HEARTH_VM".into(), self.config.machine.clone().into()));
         env
-    }
-
-    /// Creates the private directories podman uses.
-    pub fn prepare_dirs(&self) {
-        for dir in [
-            vmd::podman_home(),
-            Self::dir("appdata"),
-            Self::dir("localappdata"),
-            Self::dir("programdata"),
-            Self::dir("tmp"),
-        ] {
-            let _ = fs::create_dir_all(dir);
-        }
     }
 
     fn podman(&self, args: &[&str]) -> Command {
@@ -581,7 +570,7 @@ impl Vm {
         let due = self
             .disk()
             .ok()
-            .filter(|disk| compaction_due(file_size(disk), Compacted::load(), unix_now()));
+            .filter(|disk| compaction_due(roots::disk_size(disk), Compacted::load(), unix_now()));
         let stopped = self.stop()?;
         let Some(disk) = due else {
             return Ok(stopped);
@@ -619,7 +608,7 @@ impl Vm {
         // the disk has grown.
         Compacted {
             at: unix_now(),
-            size: file_size(disk),
+            size: roots::disk_size(disk),
         }
         .save();
         if ok {
