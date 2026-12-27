@@ -39,6 +39,7 @@ import type {
   ProviderCredential,
   PublicSettings,
   RequestAppFileInput,
+  SearchTestRequest,
   SearchTestResult,
   ServerActivity,
   ServerSettings,
@@ -157,7 +158,7 @@ export const api = {
     public: () => request<PublicSettings>('GET', '/settings'),
     get: () => request<ServerSettings>('GET', '/admin/settings'),
     update: (patch: UpdateServerSettings) => request<ServerSettings>('PATCH', '/admin/settings', patch),
-    testSearch: () => request<SearchTestResult>('POST', '/admin/settings/search/test'),
+    testSearch: (draft: SearchTestRequest = {}) => request<SearchTestResult>('POST', '/admin/settings/search/test', draft),
   },
   providers: {
     list: () => request<ProviderCredential[]>('GET', '/providers'),

@@ -750,20 +750,21 @@ try {
     await page.click('[role=tab]::-p-text(Server)');
     await page.waitForSelector(text('Suchanbieter'), { timeout: 10_000 });
     await page.click(`[aria-label="Suchanbieter"] ${text('SearXNG')}`);
-    // A wrong port first: the test names the likely cause.
+    // The test tries the form before it is saved: a wrong port first, and
+    // the result names the likely cause.
     await page.type('input[type=url]', 'http://127.0.0.1:8099');
-    await page.click(text('Websuche speichern'));
-    await page.waitForSelector(text('Einstellung gespeichert'), { timeout: 5_000 });
     await page.click(text('Suche testen'));
     await page.waitForSelector(text('Unter dieser Adresse nimmt niemand Verbindungen an.'), { timeout: 10_000 });
     await shot('26-admin-web-search-refused');
     await page.click('input[type=url]', { count: 3 });
     await page.type('input[type=url]', 'http://127.0.0.1:8091');
-    await page.click(text('Websuche speichern'));
-    await page.waitForSelector(text('Websuche speichern'));
-    await page.waitForFunction(() => !document.querySelector('[role=status]')?.textContent?.includes('Verbindungen'), { timeout: 5_000 });
+    // A result belongs to the address it tried.
+    await page.waitForFunction(() => !document.querySelector('[data-search-test]'), { timeout: 5_000 });
     await page.click(text('Suche testen'));
-    await page.waitForSelector(text('Die Suche funktioniert: 3 Treffer.'), { timeout: 10_000 });
+    await page.waitForSelector('[data-search-test=ok]', { timeout: 10_000 });
+    await page.waitForSelector(text('Die Suche funktioniert: 3 Treffer'), { timeout: 5_000 });
+    await page.click(text('Websuche speichern'));
+    await page.waitForSelector(text('Einstellung gespeichert'), { timeout: 5_000 });
     await shot('26-admin-web-search');
 
     // Thresholds for condensing long chats.
