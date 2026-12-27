@@ -2,6 +2,8 @@
 # native runners, runs its self-test in each image without network, and
 # publishes one multi-arch image to GHCR:
 # ghcr.io/<owner>/hearth-markitdown:{latest,sha-<commit>,<version>}.
+# Before that, the lint job checks that every file access goes through
+# fsguard.
 name: Markitdown-Image
 
 on:
@@ -27,7 +29,37 @@ env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/hearth-markitdown
 
 jobs:
+  # ruff with fsguard's rules (apps/markitdown/ruff.toml) bans the direct file
+  # APIs; fsguard's bypass scanner finds the forms ruff cannot see (methods
+  # of path objects, the bare open(), file commands run as processes).
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: ruff with fsguard's rules
+        run: pipx run --spec ruff==0.17.8 ruff check --output-format=github apps/markitdown
+
+      # The scanner comes by commit, the one requirements.txt pins, so a
+      # moved tag cannot change what runs here.
+      - name: Bypass scan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FSGUARD_REF: e87a538a2387a3b1158b54f274f3964a7fe098e9 # v1.0.0
+        run: |
+          curl -fsSL --proto '=https' -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github.raw" \
+            "https://api.github.com/repos/johnnyjack123/fsguard/contents/tools/bypass_scan.py?ref=$FSGUARD_REF" \
+            -o "$RUNNER_TEMP/bypass_scan.py"
+          python3 -I "$RUNNER_TEMP/bypass_scan.py" apps/markitdown --format github
+
   build:
+    needs: lint
     strategy:
       fail-fast: false
       matrix:

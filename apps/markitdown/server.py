@@ -18,17 +18,23 @@ API:
        -> 413 too large, 415 unsupported type, 422 not convertible, 504 timeout
 
 Scanned PDFs are read with OCR (tesseract), see convert.py.
+
+Every file access goes through fsguard's Guard (make_guard): this process
+reaches nothing but a private temp root, and convert.py has a guard of its
+own.
 """
 
 import http.server
 import json
 import os
 import resource
+import secrets
 import subprocess
 import sys
-import tempfile
 import threading
 import urllib.parse
+
+from fsguard import FsGuardError, Guard, safe_join
 
 PORT = int(os.environ.get("PORT", "8080"))
 # The server's own limit is the same; this one guards the container.
@@ -55,6 +61,20 @@ SUFFIXES = {
     ".md",
 }
 CONVERT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "convert.py")
+# Never touched in any root, as in the hearth server: version control,
+# environment files, keys.
+DENY = [".git", ".env", ".env.*", "*.key", "*.pem", "*.p12", "*.pfx"]
+
+
+def make_guard() -> Guard:
+    """The guard of this process: a private temp root (0700) and nothing else.
+
+    Each conversion gets a folder in it, created with fsguard's marker; deleting
+    a folder without the marker is refused (require_marker).
+    """
+    guard = Guard(require_marker=True, deny=DENY)
+    guard.enable_temp()
+    return guard
 
 
 def limit_cpu() -> None:
@@ -62,34 +82,69 @@ def limit_cpu() -> None:
     resource.setrlimit(resource.RLIMIT_CPU, (TIMEOUT_SECONDS, TIMEOUT_SECONDS))
 
 
-def convert(data: bytes, suffix: str) -> tuple[int, dict]:
-    with SLOTS, tempfile.TemporaryDirectory() as work:
-        path = os.path.join(work, "input" + suffix)
-        with open(path, "wb") as file:
-            file.write(data)
+def convert(guard: Guard, data: bytes, suffix: str) -> tuple[int, dict]:
+    with SLOTS:
+        # A folder of its own per conversion: the child writes its scratch
+        # files there (HOME, TMPDIR), and whatever it leaves behind, also after
+        # a timeout, goes with the folder.
+        work = guard.join("temp", f"convert-{secrets.token_hex(8)}")
+        guard.create_dir(work, marker=True)
         try:
-            run = subprocess.run(
-                [sys.executable, "-I", CONVERT, path],
-                capture_output=True,
-                timeout=TIMEOUT_SECONDS,
-                preexec_fn=limit_cpu,
-                cwd=work,
-                env={"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": work, "TMPDIR": work},
-            )
-        except subprocess.TimeoutExpired:
-            return 504, {"error": f"conversion took longer than {TIMEOUT_SECONDS} s"}
-        if run.returncode != 0:
-            lines = run.stderr.decode("utf-8", "replace").strip().splitlines()
-            reason = lines[-1] if lines else f"exit code {run.returncode}"
-            return 422, {"error": reason[:500]}
-        output = run.stdout[:MAX_OUTPUT]
-        return 200, {
-            "markdown": output.decode("utf-8", "replace"),
-            "truncated": len(run.stdout) > MAX_OUTPUT,
-        }
+            return run_converter(guard, work, data, suffix)
+        finally:
+            remove(guard, work)
+
+
+def run_converter(guard: Guard, work: str, data: bytes, suffix: str) -> tuple[int, dict]:
+    # The suffix is one of SUFFIXES, never the client's file name.
+    path = safe_join(work, "input" + suffix)
+    guard.write(path, data, overwrite=False)
+    try:
+        run = subprocess.run(
+            [sys.executable, "-I", CONVERT, path],
+            capture_output=True,
+            timeout=TIMEOUT_SECONDS,
+            preexec_fn=limit_cpu,
+            cwd=work,
+            env={"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": work, "TMPDIR": work},
+        )
+    except subprocess.TimeoutExpired:
+        return 504, {"error": f"conversion took longer than {TIMEOUT_SECONDS} s"}
+    if run.returncode != 0:
+        lines = run.stderr.decode("utf-8", "replace").strip().splitlines()
+        reason = lines[-1] if lines else f"exit code {run.returncode}"
+        return 422, {"error": reason[:500]}
+    output = run.stdout[:MAX_OUTPUT]
+    return 200, {
+        "markdown": output.decode("utf-8", "replace"),
+        "truncated": len(run.stdout) > MAX_OUTPUT,
+    }
+
+
+def remove(guard: Guard, work: str) -> None:
+    """Deletes the folder of a conversion; the answer stands even if that fails."""
+    try:
+        guard.delete_tree(work)
+    except FsGuardError as error:
+        # Only a misbehaving converter gets here (a denied name, more than the
+        # circuit breaker allows, the folder gone); what is left stays in the
+        # temp root until the guard is closed. No path in the log, as for
+        # requests.
+        sys.stderr.write(f"cleanup of a conversion failed: {error.code}\n")
+
+
+class Server(http.server.ThreadingHTTPServer):
+    """The HTTP server, holding the guard its requests write through."""
+
+    daemon_threads = True
+
+    def __init__(self, address: tuple[str, int], guard: Guard) -> None:
+        super().__init__(address, Handler)
+        self.guard = guard
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    server: Server
     server_version = "hearth-markitdown"
     sys_version = ""
 
@@ -127,7 +182,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if suffix not in SUFFIXES:
             self.reply(415, {"error": f"unsupported file type {suffix or '(none)'}"})
             return
-        status, body = convert(data, suffix)
+        status, body = convert(self.server.guard, data, suffix)
         self.reply(status, body)
 
     def log_message(self, format: str, *args) -> None:
@@ -136,10 +191,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    server = http.server.ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
-    server.daemon_threads = True
-    sys.stderr.write(f"markitdown listening on {PORT}\n")
-    server.serve_forever()
+    with make_guard() as guard:
+        server = Server(("0.0.0.0", PORT), guard)
+        sys.stderr.write(f"markitdown listening on {PORT}\n")
+        server.serve_forever()
 
 
 if __name__ == "__main__":
