@@ -1,0 +1,10 @@
+# Python packages of the document converter; the Dockerfile installs them.
+
+# Only the converters for local files; the extras for audio, YouTube and
+# Azure call web services and stay out.
+markitdown[pdf,docx,pptx,xlsx,xls]==0.1.9
+
+# Every file access goes through fsguard's Guard. Pinned to the commit of the
+# release, with its tag as a comment on the same line: Renovate and the
+# fsguard update check (fsguard-update.yml) read the version from it.
+fsguard @ git+https://github.com/johnnyjack123/fsguard@e87a538a2387a3b1158b54f274f3964a7fe098e9#subdirectory=python  # v1.0.0
