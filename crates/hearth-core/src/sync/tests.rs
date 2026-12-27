@@ -2,6 +2,7 @@
 //! played by `FakeContainer`, which runs the same git commands as
 //! `PREPARE_SCRIPT`/`EXPORT_SCRIPT`; the real scripts run in
 //! `tests/sync_vm.rs` against the VM.
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)] // fsguard: allow(tests set up folders around the guard)
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -176,7 +177,7 @@ impl Setup {
     }
 
     fn new() -> Self {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::files::testing::test_dir();
         let root = crate::paths::canonical(tmp.path()).unwrap();
         let host = host_repo(&root.join("host"));
         let in_bundle = root.join("in.bundle");
@@ -417,14 +418,14 @@ fn bundle_must_contain_the_branch() {
 
 #[test]
 fn export_needs_a_commit() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::files::testing::test_dir();
     git(tmp.path(), &["init", "--quiet"]);
     let repo = HostRepo::open(tmp.path()).unwrap();
     assert!(matches!(
         repo.export_bundle(&tmp.path().join("x.bundle"), BRANCH),
         Err(Error::Sync(_))
     ));
-    let plain = tempfile::tempdir().unwrap();
+    let plain = crate::files::testing::test_dir();
     // A folder outside any repository (the temp dir is not inside one).
     assert!(HostRepo::open(plain.path()).is_err());
 }
@@ -433,7 +434,7 @@ fn export_needs_a_commit() {
 /// reach the container; other work stays on the host.
 #[test]
 fn only_the_checked_out_branch_reaches_the_container() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::files::testing::test_dir();
     let root = crate::paths::canonical(tmp.path()).unwrap();
     let dir = root.join("host");
     let host = host_repo(&dir);
@@ -536,7 +537,7 @@ fn script_output_parsing() {
 
 #[test]
 fn incoming_lists_what_a_merge_brings() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::files::testing::test_dir();
     let dir = crate::paths::canonical(tmp.path()).unwrap().join("host");
     let host = host_repo(&dir);
     commit(&dir, "gone.txt", "bye\n", "to be deleted");
@@ -580,7 +581,7 @@ fn incoming_lists_what_a_merge_brings() {
 
 #[test]
 fn merged_attributes_do_not_blind_the_next_review() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::files::testing::test_dir();
     let dir = crate::paths::canonical(tmp.path()).unwrap().join("host");
     let host = host_repo(&dir);
     // An earlier merge brought `* -diff` and the repository names its own
@@ -625,7 +626,7 @@ fn merges_run_no_filter_of_the_users_git() {
 
 #[test]
 fn branch_helpers_follow_a_merge() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = crate::files::testing::test_dir();
     let host = temp.path().join("host");
     let repo = host_repo(&host);
     assert_eq!(repo.current_branch().unwrap().as_deref(), Some("main"));
@@ -657,7 +658,7 @@ fn branch_helpers_follow_a_merge() {
 
 #[test]
 fn contains_only_answers_for_plain_commit_ids() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::files::testing::test_dir();
     let repo = host_repo(dir.path());
     let head = repo.head_commit().unwrap().unwrap();
     assert!(repo.contains(&head).unwrap());
@@ -670,7 +671,7 @@ fn contains_only_answers_for_plain_commit_ids() {
 
 #[test]
 fn added_lines_that_look_like_file_headers_stay_with_their_file() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::files::testing::test_dir();
     let dir = crate::paths::canonical(tmp.path()).unwrap().join("host");
     let host = host_repo(&dir);
     git(&dir, &["switch", "--quiet", "-c", BRANCH]);
@@ -709,7 +710,7 @@ fn added_lines_that_look_like_file_headers_stay_with_their_file() {
 
 #[test]
 fn diff_prefix_settings_do_not_blind_the_review() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::files::testing::test_dir();
     let dir = crate::paths::canonical(tmp.path()).unwrap().join("host");
     let host = host_repo(&dir);
     git(&dir, &["config", "diff.noprefix", "true"]);
@@ -723,7 +724,7 @@ fn diff_prefix_settings_do_not_blind_the_review() {
 
 #[test]
 fn package_json_comes_whole_for_the_review() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::files::testing::test_dir();
     let dir = crate::paths::canonical(tmp.path()).unwrap().join("host");
     let host = host_repo(&dir);
     commit(&dir, "package.json", "{ \"name\": \"x\" }\n", "start");

@@ -43,6 +43,10 @@ fn main() -> eframe::Result {
             std::process::exit(1);
         }
     };
+    if let Err(error) = files::register_core(&config) {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
     let page = std::env::args()
         .skip_while(|arg| arg != "--page")
         .nth(1)

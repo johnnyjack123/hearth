@@ -13,7 +13,6 @@ pub mod machine;
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsStr;
-use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -24,6 +23,7 @@ use serde::Deserialize;
 
 pub use machine::{DEFAULT_MACHINE, MachineConfig, MachineMount};
 
+use crate::files::{self, Kind, OpenMode};
 use crate::lang::tr;
 use crate::paths::{find_on_path, local_data_dir};
 use crate::provider::{
@@ -161,7 +161,7 @@ impl PodmanProvider {
             return Ok(());
         };
         let file = Self::known_hosts(home);
-        if fs::metadata(&file).is_ok_and(|m| m.len() > 0) {
+        if files::guard().metadata(&file).is_ok_and(|m| m.size > 0) {
             return Ok(());
         }
         Self::probe_ssh_port(machine)?;
@@ -188,12 +188,12 @@ impl PodmanProvider {
             });
         }
         let dir = file.parent().unwrap_or(home);
-        fs::create_dir_all(dir).map_err(|e| Error::io(creating(dir), e))?;
-        // Write-then-rename so a concurrent hearth process never sees a
-        // half-written file.
-        let partial = file.with_extension("partial");
-        fs::write(&partial, keys).map_err(|e| Error::io(writing(&partial), e))?;
-        fs::rename(&partial, &file).map_err(|e| Error::io(writing(&file), e))
+        files::ensure_dir(dir).map_err(|e| files::error(creating(dir), e))?;
+        // Atomic (the guard writes and renames), so a concurrent hearth
+        // process never sees a half-written file.
+        files::guard()
+            .write(&file, keys)
+            .map_err(|e| files::error(writing(&file), e))
     }
 
     /// TRIM inside the VM (`sudo fstrim -av` as the machine's user): tells
@@ -246,8 +246,10 @@ impl PodmanProvider {
         };
         self.ensure_known_hosts()?;
         let config = home.join(".ssh").join("config-empty");
-        if !config.is_file() {
-            fs::write(&config, "").map_err(|e| Error::io(writing(&config), e))?;
+        if !files::is_file(&config) {
+            files::guard()
+                .write(&config, b"")
+                .map_err(|e| files::error(writing(&config), e))?;
         }
         let ssh = find_openssh("ssh");
         let output = Command::new(&ssh)
@@ -498,7 +500,7 @@ impl Provider for PodmanProvider {
     }
 
     fn build_image(&self, build: &ImageBuild) -> Result<()> {
-        if !build.context.join("Containerfile").is_file() {
+        if !files::is_file(&build.context.join("Containerfile")) {
             return Err(Error::Unsupported(tr!(
                 "Kein Containerfile in {}",
                 "No Containerfile in {}",
@@ -830,8 +832,9 @@ impl Provider for PodmanProvider {
             let _ = stderr.read_to_string(&mut text);
             text
         });
-        let written = File::create(host_file)
-            .map_err(|e| Error::io(creating(host_file), e))
+        let written = files::guard()
+            .open(host_file, OpenMode::Write)
+            .map_err(|e| files::error(creating(host_file), e))
             .and_then(|file| {
                 let mut out = BufWriter::new(file);
                 let copied = io::copy(&mut stdout.take(max_bytes + 1), &mut out)
@@ -897,7 +900,7 @@ pub fn find_podman() -> Result<PathBuf> {
     let program_files = env::var_os("ProgramFiles").map(PathBuf::from);
     if let Some(path) = program_files
         .map(|dir| dir.join("RedHat").join("Podman").join(exe))
-        .filter(|p| p.is_file())
+        .filter(|p| files::probe(p) == Some(Kind::File))
     {
         return Ok(path);
     }
@@ -927,7 +930,7 @@ fn find_openssh(program: &str) -> PathBuf {
             .join("System32")
             .join("OpenSSH")
             .join(&exe);
-        if path.is_file() {
+        if files::probe(&path) == Some(Kind::File) {
             return path;
         }
     }

@@ -4,6 +4,7 @@
 //!
 //! Ignored by default; needs a running machine, both images and internet
 //! access: `cargo test -p hearth-core --test instance_vm -- --ignored --nocapture`
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)] // fsguard: allow(tests set up folders around the guard)
 
 use std::path::PathBuf;
 
@@ -57,6 +58,12 @@ impl Drop for Cleanup<'_> {
 #[ignore = "needs the running Podman machine, both images and internet access"]
 fn instances_install_harnesses_and_keep_their_volumes() {
     let machine = std::env::var("HEARTH_MACHINE").unwrap_or_else(|_| DEFAULT_MACHINE.into());
+    // What the programs register before they use hearth-core.
+    hearth_core::files::allow_created(
+        &hearth_core::paths::local_data_dir().unwrap(),
+        hearth_core::files::ALL,
+    )
+    .unwrap();
     let provider = PodmanProvider::for_machine(&machine).unwrap();
     for image in [BASE_IMAGE, GATEWAY_IMAGE] {
         assert_eq!(

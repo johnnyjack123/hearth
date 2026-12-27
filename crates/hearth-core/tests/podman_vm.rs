@@ -5,6 +5,7 @@
 //! (`HEARTH_MACHINE` selects another machine than `hearth`).
 //!
 //! Uses `alpine:3.22`, so it does not depend on the base image.
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)] // fsguard: allow(tests set up folders around the guard)
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -91,6 +92,12 @@ fn timed<T>(label: &str, f: impl FnOnce() -> T) -> T {
 #[ignore = "needs the running Podman machine"]
 fn provider_against_vm() {
     let machine = std::env::var("HEARTH_MACHINE").unwrap_or_else(|_| DEFAULT_MACHINE.into());
+    // What the programs register before they use hearth-core.
+    hearth_core::files::allow_created(
+        &hearth_core::paths::local_data_dir().unwrap(),
+        hearth_core::files::ALL,
+    )
+    .unwrap();
     let provider = PodmanProvider::for_machine(&machine).unwrap();
 
     let info = timed("ping", || provider.ping().unwrap());
@@ -246,6 +253,7 @@ fn provider_against_vm() {
 
     // Files in and out: the only way data moves; the VM sees no host folder.
     let scratch = tempfile::tempdir().unwrap();
+    hearth_core::files::allow(scratch.path(), hearth_core::files::ALL).unwrap();
     let source = scratch.path().join("hello.txt");
     fs::write(&source, "from host\n").unwrap();
     timed("copy_into", || {

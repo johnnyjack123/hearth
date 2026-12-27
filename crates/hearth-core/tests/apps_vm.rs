@@ -9,6 +9,7 @@
 //!
 //! Ignored by default; needs a running machine and both images:
 //! `cargo test -p hearth-core --test apps_vm -- --ignored --nocapture`
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)] // fsguard: allow(tests set up folders around the guard)
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -85,6 +86,12 @@ fn git(dir: &std::path::Path, args: &[&str]) -> String {
 #[ignore = "needs the running Podman machine and both images"]
 fn apps_install_once_mount_read_only_and_work_is_rescued() {
     let machine = std::env::var("HEARTH_MACHINE").unwrap_or_else(|_| DEFAULT_MACHINE.into());
+    // What the programs register before they use hearth-core.
+    hearth_core::files::allow_created(
+        &hearth_core::paths::local_data_dir().unwrap(),
+        hearth_core::files::ALL,
+    )
+    .unwrap();
     let provider = PodmanProvider::for_machine(&machine).unwrap();
     for image in [BASE_IMAGE, GATEWAY_IMAGE] {
         assert_eq!(
@@ -232,6 +239,7 @@ fn apps_install_once_mount_read_only_and_work_is_rescued() {
 
     // Rescue: a commit and an uncommitted file the host never got.
     let host = tempfile::tempdir().unwrap();
+    hearth_core::files::allow(host.path(), hearth_core::files::ALL).unwrap();
     git(host.path(), &["init", "-q", "-b", "main"]);
     git(host.path(), &["config", "user.email", "t@t"]);
     git(host.path(), &["config", "user.name", "t"]);
@@ -257,6 +265,7 @@ fn apps_install_once_mount_read_only_and_work_is_rescued() {
     let bundle = host.path().join("rescued.bundle");
     rescue::save(&provider, &name, &bundle).unwrap();
     let clone = tempfile::tempdir().unwrap();
+    hearth_core::files::allow(clone.path(), hearth_core::files::ALL).unwrap();
     git(
         clone.path(),
         &[

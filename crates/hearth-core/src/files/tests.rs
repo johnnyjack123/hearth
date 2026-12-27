@@ -121,3 +121,49 @@ fn helpers_answer_through_the_guard() {
     );
     assert_eq!(probe(&dir.path().join("missing.txt")), None);
 }
+
+#[test]
+fn registering_again_keeps_what_was_kept_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("tokens.json"), "{}").unwrap();
+    allow_denying(tmp.path(), Perms::READ, &["tokens.json"]).unwrap();
+    allow(tmp.path(), ALL).unwrap();
+    assert_eq!(
+        code(guard().read(tmp.path().join("tokens.json"))),
+        Code::DeniedByPattern
+    );
+    guard().write(tmp.path().join("other.txt"), "x").unwrap();
+}
+
+#[test]
+fn a_temporary_folder_goes_with_everything_in_it() {
+    let dir = TempDir::new("hearth-test-").unwrap();
+    let path = dir.path().to_owned();
+    guard().write(path.join("a.txt"), "x").unwrap();
+    assert!(path.join("a.txt").is_file());
+    drop(dir);
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_named_file_is_readable_only_while_its_grant_lives() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("ca.pem.txt");
+    fs::write(&file, "x").unwrap();
+    let grant = readable(&file).unwrap();
+    assert!(grant.is_some());
+    assert_eq!(guard().read(&file).unwrap(), b"x");
+    // Only the file, and only to read.
+    assert_eq!(code(guard().write(&file, "y")), Code::PermissionMissing);
+    assert_eq!(
+        code(guard().read(tmp.path().join("other.txt"))),
+        Code::OutsideRoots
+    );
+    drop(grant);
+    assert_eq!(code(guard().read(&file)), Code::OutsideRoots);
+
+    // In a registered folder no grant is needed, and none would narrow it.
+    allow(tmp.path(), ALL).unwrap();
+    assert!(readable(&file).unwrap().is_none());
+    guard().write(&file, "y").unwrap();
+}

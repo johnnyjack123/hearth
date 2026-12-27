@@ -1,3 +1,5 @@
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)] // fsguard: allow(tests set up folders around the guard)
+
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -16,7 +18,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = crate::files::testing::test_dir();
         let root = tmp.path().join("project");
         let outside = tmp.path().join("elsewhere");
         let hearth = tmp.path().join("hearth-config");
@@ -708,7 +710,7 @@ fn bounded_output_keeps_start_and_end() {
 
 #[test]
 fn the_record_keeps_entries_per_project() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = crate::files::testing::test_dir();
     let mut entry = audit::Entry::now("chat-1", "shell", "cargo test", "once", "app");
     entry.exit = Some(0);
     audit::record(tmp.path(), "demo", &entry).unwrap();

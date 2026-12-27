@@ -127,3 +127,55 @@ fn a_link_out_of_the_configuration_leads_nowhere() {
         Code::LinkInPath
     );
 }
+
+#[test]
+#[allow(clippy::disallowed_methods)] // fsguard: allow(test fixture in a temp dir)
+fn hearth_core_may_only_do_what_the_app_asks_of_it() {
+    use hearth_core::host::{Decision, inbox};
+
+    let (tmp, config, _guard) = setup();
+    let projects = config.projects_dir();
+    std::fs::create_dir_all(&projects).unwrap();
+    std::fs::write(projects.join("demo.toml"), "name = \"demo\"\n").unwrap();
+    std::fs::write(config.root().join("config.toml"), "").unwrap();
+    register_core(&config).unwrap();
+    let core = hearth_core::files::guard();
+    let code = |result: Result<(), fsguard::Error>| result.unwrap_err().code();
+
+    // Reading the configuration, never its secrets.
+    core.read(config.root().join("daemon-status.json")).unwrap();
+    assert_eq!(
+        core.read(config.root().join("tokens.json"))
+            .unwrap_err()
+            .code(),
+        Code::DeniedByPattern
+    );
+    assert_eq!(
+        code(core.write(config.root().join("config.toml"), "x")),
+        Code::PermissionMissing
+    );
+    // Switches change existing project files; new ones come from the CLI.
+    core.write(projects.join("demo.toml"), "name = \"demo\"\n# x\n")
+        .unwrap();
+    assert_eq!(
+        code(core.write(projects.join("other.toml"), "x")),
+        Code::PermissionMissing
+    );
+    assert_eq!(
+        code(core.delete_file(projects.join("demo.toml"))),
+        Code::PermissionMissing
+    );
+    // Answers go to the service; taking them is the service's.
+    inbox::submit(config.root(), "Q4MZ8T", Decision::Once).unwrap();
+    let answer = config.root().join(inbox::DECISIONS_DIR).join("Q4MZ8T.json");
+    assert!(answer.is_file());
+    assert_eq!(code(core.delete_file(&answer)), Code::PermissionMissing);
+    inbox::request_revoke(config.root(), "Q4MZ8T").unwrap();
+    // Nothing next to the configuration.
+    assert_eq!(
+        core.read(tmp.path().join("outside.txt"))
+            .unwrap_err()
+            .code(),
+        Code::OutsideRoots
+    );
+}

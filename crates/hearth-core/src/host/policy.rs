@@ -539,15 +539,22 @@ fn hook_dirs(root: &Path) -> Vec<String> {
 /// The first part of `path` that is a link whose target is missing (or a
 /// loop): such a link cannot be resolved for the check, yet writing through
 /// it creates its target, wherever that is.
+///
+/// The rules judge the model's paths before any guard is asked, so this
+/// looks at links directly; it reads no content.
+#[allow(clippy::disallowed_methods)] // fsguard: allow(the rules look at links of the model's path before judging it; reads no content)
 fn dangling_link(path: &Path) -> Option<PathBuf> {
+    // fsguard: allow(the rules look at links of the model's path before judging it; reads no content)
+    let (link, target) = (std::fs::symlink_metadata, std::fs::metadata);
     let mut current = PathBuf::new();
     for component in path.components() {
         current.push(component.as_os_str());
-        let Ok(meta) = std::fs::symlink_metadata(&current) else {
+        let Ok(meta) = link(&current) else {
             // Nothing there: neither are the parts below it.
             return None;
         };
-        if meta.file_type().is_symlink() && std::fs::metadata(&current).is_err() {
+        let is_link = meta.file_type().is_symlink(); // fsguard: allow(FileType of the metadata above, not a path query)
+        if is_link && target(&current).is_err() {
             return Some(current);
         }
     }

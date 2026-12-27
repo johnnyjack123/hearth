@@ -8,11 +8,12 @@
 //! belonged to a process that has ended, also one that crashed; one that
 //! stays is in use.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::files::{self, Kind, OpenMode};
 use crate::lang::tr;
 use crate::{Error, Result, paths, tr};
 
@@ -52,14 +53,23 @@ impl Marker {
     }
 
     /// [`Marker::acquire`] in an explicit directory (tests).
+    #[allow(clippy::disallowed_types, clippy::disallowed_methods)] // fsguard: allow(the marker needs a Windows share mode the guard cannot set; the path is checked first)
     pub fn acquire_in(dir: &Path, label: &str) -> Result<Marker> {
-        fs::create_dir_all(dir)
-            .map_err(|e| Error::io(tr("Belegt-Ordner anlegen", "Creating the in-use folder"), e))?;
+        files::ensure_dir(dir).map_err(|e| {
+            files::error(tr("Belegt-Ordner anlegen", "Creating the in-use folder"), e)
+        })?;
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         let path = dir.join(format!("{}-{nanos}.busy", std::process::id()));
-        let mut options = OpenOptions::new();
+        // Opened outside the guard for the share mode below; the guard
+        // decides first whether the file may be created there at all.
+        let path = files::guard()
+            .check(files::Op::Open(OpenMode::CreateNew), &path, None)
+            .map_err(|e| {
+                files::error(tr("Belegt-Marker anlegen", "Creating the in-use marker"), e)
+            })?;
+        let mut options = std::fs::OpenOptions::new(); // fsguard: allow(the marker needs a Windows share mode the guard cannot set; the path is checked first)
         options.write(true).create_new(true);
         #[cfg(windows)]
         {
@@ -83,7 +93,7 @@ impl Marker {
 impl Drop for Marker {
     fn drop(&mut self) {
         drop(self.file.take());
-        let _ = fs::remove_file(&self.path);
+        let _ = files::guard().delete_file(&self.path);
     }
 }
 
@@ -99,17 +109,17 @@ pub fn users(machine: &str) -> Vec<String> {
 /// [`users`] in an explicit directory, without the markers of process
 /// `except` (tests pass `None`).
 pub fn users_in(dir: &Path, except: Option<u32>) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(dir) else {
+    let Ok(entries) = files::guard().list_dir(dir) else {
         return Vec::new();
     };
     let own = except.map(|pid| format!("{pid}-"));
     let mut users = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().is_none_or(|ext| ext != "busy") {
+    for entry in entries {
+        let path = entry.path;
+        if entry.kind != Kind::File || path.extension().is_none_or(|ext| ext != "busy") {
             continue;
         }
-        let name = entry.file_name();
+        let name = entry.name;
         if own
             .as_deref()
             .is_some_and(|own| name.to_string_lossy().starts_with(own))
@@ -119,7 +129,8 @@ pub fn users_in(dir: &Path, except: Option<u32>) -> Vec<String> {
         if released(&path) {
             continue;
         }
-        let label = fs::read(&path)
+        let label = files::guard()
+            .read(&path)
             .map(|bytes| {
                 let text = String::from_utf8_lossy(&bytes);
                 text.chars()
@@ -142,7 +153,7 @@ pub fn users_in(dir: &Path, except: Option<u32>) -> Vec<String> {
 #[cfg(windows)]
 fn released(path: &Path) -> bool {
     // Fails with a sharing violation while the holder keeps it open.
-    fs::remove_file(path).is_ok()
+    files::guard().delete_file(path).is_ok()
 }
 
 /// Without Windows' share modes a marker cannot tell whether its holder
@@ -153,44 +164,4 @@ fn released(_path: &Path) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn machine_names_stay_inside_the_directory() {
-        assert!(dir("hearth").is_ok());
-        assert!(dir("podman-machine-default").is_ok());
-        assert!(dir("..").is_err());
-        assert!(dir("a/b").is_err());
-        assert!(dir("a\\b").is_err());
-        assert!(dir("").is_err());
-    }
-
-    #[test]
-    fn held_markers_count_and_released_ones_vanish() {
-        let temp = tempfile::tempdir().unwrap();
-        assert!(users_in(temp.path(), None).is_empty());
-        let run = Marker::acquire_in(temp.path(), "hearth run").unwrap();
-        let shell = Marker::acquire_in(temp.path(), "hearth shell").unwrap();
-        assert_eq!(users_in(temp.path(), None), ["hearth run", "hearth shell"]);
-        // A process does not count itself.
-        assert!(users_in(temp.path(), Some(std::process::id())).is_empty());
-        drop(run);
-        assert_eq!(users_in(temp.path(), None), ["hearth shell"]);
-        drop(shell);
-        assert!(users_in(temp.path(), None).is_empty());
-        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn markers_of_ended_processes_are_cleaned_up() {
-        let temp = tempfile::tempdir().unwrap();
-        // What a crashed process leaves behind: a marker nobody holds.
-        fs::write(temp.path().join("4242-1.busy"), "hearth run").unwrap();
-        fs::write(temp.path().join("notes.txt"), "kein Marker").unwrap();
-        assert!(users_in(temp.path(), None).is_empty());
-        assert!(!temp.path().join("4242-1.busy").exists());
-        assert!(temp.path().join("notes.txt").exists());
-    }
-}
+mod tests;

@@ -8,12 +8,12 @@
 //! and with object checks on fetch (ARCHITECTURE.md §3.6).
 
 use std::env;
-use std::fs;
 use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use super::bundle::BundleHeader;
+use crate::files;
 use crate::lang::tr;
 use crate::paths::{find_on_path, local_data_dir};
 use crate::{Error, Result, tr};
@@ -287,8 +287,8 @@ impl HostRepo {
     pub fn open(path: &Path) -> Result<Self> {
         let git = find_git()?;
         let no_hooks = local_data_dir()?.join("git-no-hooks");
-        fs::create_dir_all(&no_hooks)
-            .map_err(|e| Error::io(tr!("{} anlegen", "creating {}", no_hooks.display()), e))?;
+        files::ensure_dir(&no_hooks)
+            .map_err(|e| files::error(tr!("{} anlegen", "creating {}", no_hooks.display()), e))?;
         let repo = HostRepo {
             path: path.to_owned(),
             git,
@@ -511,7 +511,9 @@ impl HostRepo {
         }
         for dir in ["rebase-merge", "rebase-apply"] {
             let path = self.run("rev-parse", &["rev-parse", "--git-path", dir])?;
-            if self.path.join(path.trim()).exists() {
+            // The repository is the user's, not a folder hearth registers;
+            // this only looks whether git left the folder there.
+            if files::probe(&self.path.join(path.trim())).is_some() {
                 return Err(Error::Sync(
                     tr(
                         "Im Repository läuft noch ein Rebase. Bitte erst abschließen",

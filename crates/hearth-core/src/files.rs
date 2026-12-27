@@ -7,19 +7,22 @@
 //! folder. A file the user names (a CA certificate, a program to install)
 //! is a [`grant`] for as long as it is read.
 //!
-//! hearth-core registers nothing on its own, so each program decides what
-//! it may touch: the desktop app reads the configuration, the CLI changes
-//! it, the VM service only knows its own folder. A function of hearth-core
-//! that reaches a folder its program did not register fails with
-//! `outside-roots` instead of touching it.
+//! The configuration and hearth's data folder each program registers
+//! itself, so it decides what it may touch: the desktop app reads the
+//! configuration, the CLI changes it, the VM service only knows its own
+//! folder. hearth-core adds only what one step needs while it runs: a
+//! grant for a single file it was told to read (a CA certificate, a program
+//! file, Podman's machine file) and the project folder of a direct-mode
+//! session. A function of hearth-core that reaches a folder its program did
+//! not register fails with `outside-roots` instead of touching it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 pub use fsguard::{
-    Code, DeleteStats, DirEntry, DirOptions, Grant, Guard, Kind, Metadata, MoveOptions, OpenMode,
-    Perms, RootOptions, TreeOptions, WriteOptions,
+    Code, DeleteStats, DirEntry, DirOptions, Grant, Guard, Kind, Metadata, MoveOptions, Op,
+    OpenMode, Perms, RootOptions, TreeOptions, WriteOptions,
 };
 
 use crate::{Error, Result, tr};
@@ -37,7 +40,15 @@ static GUARD: OnceLock<Guard> = OnceLock::new();
 
 /// Folders registered so far, with the name and permissions of their root,
 /// so registering a folder twice adds permissions instead of a second root.
-static REGISTERED: Mutex<BTreeMap<PathBuf, (String, Perms)>> = Mutex::new(BTreeMap::new());
+static REGISTERED: Mutex<BTreeMap<PathBuf, Registration>> = Mutex::new(BTreeMap::new());
+
+/// A folder this process registered: its root's name in the guard, its
+/// rights and what is kept out below it.
+struct Registration {
+    name: String,
+    perms: Perms,
+    deny: BTreeSet<String>,
+}
 
 /// The guard of this process. It starts without roots and allows nothing.
 pub fn guard() -> &'static Guard {
@@ -65,20 +76,31 @@ pub fn allow_denying(dir: &Path, perms: Perms, deny: &[&str]) -> Result<()> {
 fn register(dir: &Path, perms: Perms, deny: &[&str], create: bool) -> Result<()> {
     let mut registered = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
     let mut wanted = perms;
-    if let Some((name, had)) = registered.get(dir) {
-        if had.contains(perms) {
+    let mut patterns: BTreeSet<String> = deny.iter().map(|&p| p.to_owned()).collect();
+    if let Some(had) = registered.get(dir) {
+        if had.perms.contains(perms) && patterns.is_subset(&had.deny) {
             return Ok(());
         }
-        wanted = *had | perms;
-        let _ = guard().remove_root(name);
+        // Both registrations hold: the rights of either, and what either
+        // keeps out stays out.
+        wanted = had.perms | perms;
+        patterns.extend(had.deny.iter().cloned());
+        let _ = guard().remove_root(&had.name);
     }
     let options = RootOptions::new(wanted)
-        .deny(deny.iter().copied())
+        .deny(patterns.iter().cloned())
         .create(create);
     let name = guard()
         .add_root_with(dir, options)
         .map_err(|e| error(tr!("{} freigeben", "Registering {}", dir.display()), e))?;
-    registered.insert(dir.to_path_buf(), (name, wanted));
+    registered.insert(
+        dir.to_path_buf(),
+        Registration {
+            name,
+            perms: wanted,
+            deny: patterns,
+        },
+    );
     Ok(())
 }
 
@@ -88,6 +110,17 @@ pub fn grant(path: &Path, perms: Perms) -> Result<Grant> {
     guard()
         .grant(path, perms)
         .map_err(|e| error(tr!("{} freigeben", "Registering {}", path.display()), e))
+}
+
+/// Makes a file the user named readable while the returned grant lives,
+/// unless a registered folder allows reading it already. A grant there would
+/// be the most specific root and take that folder's other rights away from
+/// the file for as long as it lives.
+pub fn readable(path: &Path) -> std::result::Result<Option<Grant>, fsguard::Error> {
+    if guard().check(Op::Read, path, None).is_ok() {
+        return Ok(None);
+    }
+    guard().grant(path, Perms::READ).map(Some)
 }
 
 /// A guard error as hearth's error, with what was being done.
@@ -106,6 +139,47 @@ pub fn read_optional(path: &Path) -> std::result::Result<Option<String>, fsguard
         Ok(text) => Ok(Some(text)),
         Err(e) if not_found(&e) => Ok(None),
         Err(e) => Err(e),
+    }
+}
+
+/// Creates `dir` with its parents through the guard; an existing folder is
+/// fine.
+pub fn ensure_dir(dir: &Path) -> std::result::Result<(), fsguard::Error> {
+    guard().create_dir_with(
+        dir,
+        DirOptions {
+            parents: true,
+            exist_ok: true,
+            ..DirOptions::default()
+        },
+    )
+}
+
+/// A folder in the guard's private temporary folder, deleted with
+/// everything in it when dropped. The guard creates its temporary folder on
+/// first use, readable by the user alone, and removes it on `close`.
+#[derive(Debug)]
+pub struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    /// Creates a new folder whose name starts with `prefix`.
+    pub fn new(prefix: &str) -> std::result::Result<TempDir, fsguard::Error> {
+        Ok(TempDir {
+            path: guard().temp_dir(prefix)?,
+        })
+    }
+
+    /// Where the folder is.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = guard().delete_tree(&self.path);
     }
 }
 
@@ -130,18 +204,21 @@ pub fn is_dir(path: &Path) -> bool {
 /// repository above the working directory, a program on `PATH`, Podman's
 /// machine file. It reads no content and changes nothing; whatever is used
 /// afterwards goes through the guard.
+#[allow(clippy::disallowed_methods)] // fsguard: allow(finds a folder or program before it is registered; reads no content)
 pub fn probe(path: &Path) -> Option<Kind> {
-    #[allow(clippy::disallowed_methods)]
-    // fsguard: allow(finds a folder or program before it is registered; reads no content)
     let meta = std::fs::metadata(path).ok()?; // fsguard: allow(finds a folder or program before it is registered; reads no content)
-    Some(if meta.is_file() {
+    let kind = meta.file_type();
+    let (file, dir) = (kind.is_file(), kind.is_dir()); // fsguard: allow(FileType of the metadata above, not a path query)
+    Some(if file {
         Kind::File
-    } else if meta.is_dir() {
+    } else if dir {
         Kind::Dir
     } else {
         Kind::Other
     })
 }
 
+#[cfg(test)]
+pub(crate) mod testing;
 #[cfg(test)]
 mod tests;

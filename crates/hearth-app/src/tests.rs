@@ -37,6 +37,8 @@ struct Fixture {
 #[allow(clippy::disallowed_methods)] // fsguard: allow(test fixture, creates the project folders in a temp dir)
 fn fixture() -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
+    // As the CLI would: hearth-core may do anything in the fixture.
+    hearth_core::files::allow(tmp.path(), hearth_core::files::ALL).unwrap();
     let config = ConfigDir::new(tmp.path().join("home"));
     config.init().unwrap();
     for name in ["website", "werkstatt"] {

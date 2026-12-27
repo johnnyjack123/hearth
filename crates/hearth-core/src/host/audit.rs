@@ -2,12 +2,12 @@
 //! by whom, one JSON line each in `logs/host-<project>.jsonl` of the
 //! configuration folder. File contents never go in, only paths and commands.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+
+use crate::files;
 
 /// The record grows to this size, then the older half moves aside.
 const MAX_LOG: u64 = 5 * 1024 * 1024;
@@ -67,25 +67,24 @@ pub fn path(config_root: &Path, project: &str) -> PathBuf {
 ///
 /// When the folder or file cannot be written.
 pub fn record(config_root: &Path, project: &str, entry: &Entry) -> std::io::Result<()> {
+    let guard = files::guard();
     let file = path(config_root, project);
     if let Some(dir) = file.parent() {
-        fs::create_dir_all(dir)?;
+        files::ensure_dir(dir)?;
     }
-    if fs::metadata(&file).is_ok_and(|meta| meta.len() > MAX_LOG) {
-        let _ = fs::rename(&file, file.with_extension("jsonl.old"));
+    if guard.metadata(&file).is_ok_and(|meta| meta.size > MAX_LOG) {
+        let old = file.with_extension("jsonl.old");
+        let replace = files::MoveOptions { overwrite: true };
+        let _ = guard.rename_with(&file, old, replace);
     }
     let mut line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
     line.push('\n');
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&file)?
-        .write_all(line.as_bytes())
+    Ok(guard.append(&file, line)?)
 }
 
 /// The last `count` entries of `project`, newest last.
 pub fn recent(config_root: &Path, project: &str, count: usize) -> Vec<Entry> {
-    let Ok(text) = fs::read_to_string(path(config_root, project)) else {
+    let Ok(text) = files::guard().read_to_string(path(config_root, project)) else {
         return Vec::new();
     };
     let entries: Vec<Entry> = text

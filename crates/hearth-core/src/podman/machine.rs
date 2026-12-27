@@ -3,12 +3,11 @@
 //! The SSH port changes with every `init`, so it is always read from this file
 //! and never stored anywhere else.
 
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::files::{self, Kind};
 use crate::lang::tr;
 use crate::paths::home_dir;
 use crate::provider::validate_resource_name;
@@ -60,8 +59,10 @@ impl MachineConfig {
     /// on macOS the `applehv` or `libkrun` folder of the same place.
     pub fn default_path(name: &str) -> Result<PathBuf> {
         validate_resource_name(tr("Machine-Name", "machine name"), name)?;
+        // Podman's files lie outside hearth's folders; only looked at here,
+        // read through a grant in `from_path`.
         let service = crate::vmd::machine_json(name);
-        if service.is_file() {
+        if files::probe(&service) == Some(Kind::File) {
             return Ok(service);
         }
         let machines = home_dir()?
@@ -72,7 +73,7 @@ impl MachineConfig {
         // macOS: Apple's hypervisor (podman 5's default) or libkrun.
         if cfg!(target_os = "macos") {
             let libkrun = machines.join("libkrun").join(format!("{name}.json"));
-            if libkrun.is_file() {
+            if files::probe(&libkrun) == Some(Kind::File) {
                 return Ok(libkrun);
             }
             return Ok(machines.join("applehv").join(format!("{name}.json")));
@@ -87,15 +88,15 @@ impl MachineConfig {
 
     /// Loads a machine JSON from an explicit path.
     pub fn from_path(path: &Path) -> Result<Self> {
-        let text = fs::read_to_string(path).map_err(|e| {
-            if e.kind() == io::ErrorKind::NotFound {
-                Error::MachineConfigMissing {
-                    path: path.to_owned(),
-                }
-            } else {
-                Error::io(tr!("{} lesen", "reading {}", path.display()), e)
-            }
-        })?;
+        if files::probe(path).is_none() {
+            return Err(Error::MachineConfigMissing {
+                path: path.to_owned(),
+            });
+        }
+        let reading = |e| files::error(tr!("{} lesen", "reading {}", path.display()), e);
+        // Podman's file: readable while it is read.
+        let _grant = files::readable(path).map_err(reading)?;
+        let text = files::guard().read_to_string(path).map_err(reading)?;
         Self::parse(&text, path)
     }
 
@@ -208,60 +209,4 @@ struct RawMount {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Trimmed copy of a real machine JSON written by podman 5.8.3 (Hyper-V).
-    const SAMPLE: &str = r#"{
-        "Created": "2026-10-12T12:41:10.151706+02:00",
-        "HostUser": { "Rootful": false, "UID": 1000, "HostUserModified": false },
-        "Mounts": [{
-            "OriginalInput": "C:\\Users\\u\\AppData\\Local\\hearth\\exchange:/mnt/exchange",
-            "ReadOnly": false,
-            "Source": "C:\\Users\\u\\AppData\\Local\\hearth\\exchange",
-            "Tag": "vol0", "Target": "/mnt/exchange", "Type": "9p", "VSockNumber": 64070
-        }],
-        "Name": "hearth",
-        "Resources": { "CPUs": 4, "DiskSize": 40, "Memory": 4096, "USBs": [] },
-        "SSH": {
-            "IdentityPath": "C:\\Users\\u\\.local\\share\\containers\\podman\\machine\\machine",
-            "Port": 51747,
-            "RemoteUsername": "core"
-        }
-    }"#;
-
-    #[test]
-    fn parses_real_machine_json() {
-        let machine = MachineConfig::parse(SAMPLE, Path::new("hearth.json")).unwrap();
-        assert_eq!(machine.name, "hearth");
-        assert_eq!(machine.ssh_port, 51747);
-        assert_eq!(
-            machine.url(),
-            "ssh://core@127.0.0.1:51747/run/user/1000/podman/podman.sock"
-        );
-        assert_eq!(machine.mounts.len(), 1);
-        assert_eq!(machine.mounts[0].target, "/mnt/exchange");
-    }
-
-    #[test]
-    fn null_mounts() {
-        let no_mounts = SAMPLE.replacen(r#""Mounts": ["#, r#""Unused": ["#, 1);
-        let no_mounts = no_mounts.replacen(r#""Name""#, r#""Mounts": null, "Name""#, 1);
-        let machine = MachineConfig::parse(&no_mounts, Path::new("x.json")).unwrap();
-        assert!(machine.mounts.is_empty());
-    }
-
-    #[test]
-    fn rootful_socket() {
-        let rootful = SAMPLE.replace(r#""Rootful": false"#, r#""Rootful": true"#);
-        let machine = MachineConfig::parse(&rootful, Path::new("x.json")).unwrap();
-        assert_eq!(machine.socket_path(), "/run/podman/podman.sock");
-    }
-
-    #[test]
-    fn missing_file_is_reported() {
-        let dir = tempfile::tempdir().unwrap();
-        let err = MachineConfig::from_path(&dir.path().join("nope.json")).unwrap_err();
-        assert!(matches!(err, Error::MachineConfigMissing { .. }));
-    }
-}
+mod tests;

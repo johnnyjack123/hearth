@@ -12,13 +12,13 @@
 //! folders. A command the user approved can, and that is the limit every
 //! approval has (`docs/security/concept.md` §2).
 
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::{Assessment, Decision, Grant, Request};
+use crate::files::{self, Kind};
 
 /// The list of waiting questions.
 pub const PENDING_FILE: &str = "host-approvals.json";
@@ -122,10 +122,7 @@ pub fn new_id() -> String {
 pub fn write_pending(config_root: &Path, pending: &[Pending]) -> io::Result<()> {
     let path = config_root.join(PENDING_FILE);
     if pending.is_empty() {
-        return match fs::remove_file(&path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        };
+        return remove(&path);
     }
     let text = serde_json::to_string_pretty(pending).map_err(io::Error::other)?;
     write_atomically(&path, text.as_bytes())
@@ -133,7 +130,8 @@ pub fn write_pending(config_root: &Path, pending: &[Pending]) -> io::Result<()> 
 
 /// The waiting questions; none when the file is missing or unreadable.
 pub fn read_pending(config_root: &Path) -> Vec<Pending> {
-    fs::read_to_string(config_root.join(PENDING_FILE))
+    files::guard()
+        .read_to_string(config_root.join(PENDING_FILE))
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
@@ -157,7 +155,7 @@ pub fn submit(config_root: &Path, id: &str, decision: Decision) -> io::Result<()
     }
     let path = decision_path(config_root, id);
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
+        ensure_dir(dir)?;
     }
     let text = serde_json::to_string(&Answer { decision }).map_err(io::Error::other)?;
     write_atomically(&path, text.as_bytes())
@@ -169,8 +167,8 @@ pub fn take(config_root: &Path, id: &str) -> Option<Decision> {
         return None;
     }
     let path = decision_path(config_root, id);
-    let text = fs::read_to_string(&path).ok()?;
-    let _ = fs::remove_file(&path);
+    let text = files::guard().read_to_string(&path).ok()?;
+    let _ = files::guard().delete_file(&path);
     serde_json::from_str::<Answer>(&text)
         .ok()
         .map(|answer| answer.decision)
@@ -184,10 +182,7 @@ pub fn take(config_root: &Path, id: &str) -> Option<Decision> {
 pub fn write_grants(config_root: &Path, chats: &[ChatGrants]) -> io::Result<()> {
     let path = config_root.join(GRANTS_FILE);
     if chats.is_empty() {
-        return match fs::remove_file(&path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        };
+        return remove(&path);
     }
     let text = serde_json::to_string_pretty(chats).map_err(io::Error::other)?;
     write_atomically(&path, text.as_bytes())
@@ -196,7 +191,8 @@ pub fn write_grants(config_root: &Path, chats: &[ChatGrants]) -> io::Result<()> 
 /// The "for this chat" answers of all chats; none when the file is missing
 /// or unreadable.
 pub fn read_grants(config_root: &Path) -> Vec<ChatGrants> {
-    fs::read_to_string(config_root.join(GRANTS_FILE))
+    files::guard()
+        .read_to_string(config_root.join(GRANTS_FILE))
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
@@ -215,19 +211,22 @@ pub fn request_revoke(config_root: &Path, id: &str) -> io::Result<()> {
         ));
     }
     let dir = config_root.join(REVOKE_DIR);
-    fs::create_dir_all(&dir)?;
-    fs::write(dir.join(id), b"")
+    ensure_dir(&dir)?;
+    Ok(files::guard().write(dir.join(id), b"")?)
 }
 
 /// Takes the requests to take answers back; they are removed.
 pub fn take_revocations(config_root: &Path) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(config_root.join(REVOKE_DIR)) else {
+    let Ok(entries) = files::guard().list_dir(config_root.join(REVOKE_DIR)) else {
         return Vec::new();
     };
     let mut ids = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let _ = fs::remove_file(entry.path());
+    for entry in entries {
+        if entry.kind != Kind::File {
+            continue;
+        }
+        let name = entry.name.to_string_lossy().into_owned();
+        let _ = files::guard().delete_file(&entry.path);
         if valid_id(&name) {
             ids.push(name);
         }
@@ -238,89 +237,42 @@ pub fn take_revocations(config_root: &Path) -> Vec<String> {
 /// Removes answers nobody waits for any more (from a service that ended),
 /// and the grants of its chats, which ended with it.
 pub fn clear(config_root: &Path) {
+    let guard = files::guard();
     for dir in [DECISIONS_DIR, REVOKE_DIR] {
-        if let Ok(entries) = fs::read_dir(config_root.join(dir)) {
-            for entry in entries.flatten() {
-                let _ = fs::remove_file(entry.path());
+        if let Ok(entries) = guard.list_dir(config_root.join(dir)) {
+            for entry in entries {
+                if entry.kind == Kind::File {
+                    let _ = guard.delete_file(&entry.path);
+                }
             }
         }
     }
-    let _ = fs::remove_file(config_root.join(PENDING_FILE));
-    let _ = fs::remove_file(config_root.join(GRANTS_FILE));
+    let _ = guard.delete_file(config_root.join(PENDING_FILE));
+    let _ = guard.delete_file(config_root.join(GRANTS_FILE));
 }
 
-/// Writes through a temporary file, so a reader never sees half of it.
+/// Writes atomically (the guard writes a temporary file and renames it),
+/// so a reader never sees half of it.
 fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let temporary = path.with_extension("tmp");
-    fs::write(&temporary, bytes)?;
-    fs::rename(&temporary, path)
+    Ok(files::guard().write(path, bytes)?)
+}
+
+/// Deletes `path`; a missing file is fine.
+fn remove(path: &Path) -> io::Result<()> {
+    match files::guard().delete_file(path) {
+        Err(error) if !files::not_found(&error) => Err(error.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Creates a folder of the inbox unless it is there. The desktop app
+/// registers these folders themselves, so an existing one is left alone.
+fn ensure_dir(dir: &Path) -> io::Result<()> {
+    if files::is_dir(dir) {
+        return Ok(());
+    }
+    Ok(files::ensure_dir(dir)?)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn answers_go_through_files() {
-        let tmp = tempfile::tempdir().unwrap();
-        let id = new_id();
-        assert!(valid_id(&id), "{id}");
-        assert_eq!(take(tmp.path(), &id), None);
-        submit(tmp.path(), &id, Decision::Chat).unwrap();
-        assert_eq!(take(tmp.path(), &id), Some(Decision::Chat));
-        // Taken once.
-        assert_eq!(take(tmp.path(), &id), None);
-        assert!(submit(tmp.path(), "../x", Decision::Once).is_err());
-        assert!(!valid_id("ABCDE0"));
-    }
-
-    #[test]
-    fn the_list_of_waiting_questions_round_trips() {
-        let tmp = tempfile::tempdir().unwrap();
-        let pending = Pending {
-            id: "ABC234".to_owned(),
-            project: "demo".to_owned(),
-            chat: "chat-1".to_owned(),
-            title: Some("Build".to_owned()),
-            request: Request::Command {
-                command: "cargo test".to_owned(),
-                shell: "bash".to_owned(),
-                cwd: "/x".to_owned(),
-            },
-            summary: "Run command: cargo test".to_owned(),
-            why: "…".to_owned(),
-            chat_wide: true,
-            browser: false,
-            since: 1,
-            assessment: Assessment::from_wire(0.8, "jev"),
-            preview: Some("[core]".to_owned()),
-        };
-        write_pending(tmp.path(), std::slice::from_ref(&pending)).unwrap();
-        assert_eq!(read_pending(tmp.path()), vec![pending]);
-        write_pending(tmp.path(), &[]).unwrap();
-        assert!(read_pending(tmp.path()).is_empty());
-    }
-
-    #[test]
-    fn grants_are_listed_and_taken_back_through_files() {
-        let tmp = tempfile::tempdir().unwrap();
-        let chats = vec![ChatGrants {
-            project: "demo".to_owned(),
-            chat: "chat-1".to_owned(),
-            title: None,
-            grants: vec![Grant {
-                id: "ABC234".to_owned(),
-                kind: super::super::GrantKind::Command,
-                target: "cargo test".to_owned(),
-            }],
-        }];
-        write_grants(tmp.path(), &chats).unwrap();
-        assert_eq!(read_grants(tmp.path()), chats);
-        request_revoke(tmp.path(), "ABC234").unwrap();
-        assert!(request_revoke(tmp.path(), "../x").is_err());
-        assert_eq!(take_revocations(tmp.path()), vec!["ABC234".to_owned()]);
-        assert!(take_revocations(tmp.path()).is_empty());
-        clear(tmp.path());
-        assert!(read_grants(tmp.path()).is_empty());
-    }
-}
+mod tests;

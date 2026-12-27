@@ -1,16 +1,18 @@
-# Every file access of the desktop app (crates/hearth-app) and the server
+# Every file access of hearth's programs (crates/) and the server
 # (apps/server/src) goes through fsguard's Guard. clippy (windows-checks,
-# unix, with crates/hearth-app/clippy.toml) and the server's ESLint
-# (web.yml) ban the direct APIs; this job adds fsguard's bypass scanner,
-# which sees more forms, and makes sure no attribute switches the clippy
-# rules off without a reason.
+# unix, with clippy.toml of the workspace) and the server's ESLint (web.yml)
+# ban the direct APIs; this job adds fsguard's bypass scanner, which sees
+# more forms, and makes sure no attribute switches the clippy rules off
+# without a reason. Each crate is scanned on its own, so its
+# .fsguard-scan-ignore (test code) applies.
 name: fsguard
 
 on:
   push:
     paths:
       - apps/server/src/**
-      - crates/hearth-app/**
+      - crates/**
+      - clippy.toml
       - .github/workflows/fsguard.yml
   workflow_dispatch:
 
@@ -41,7 +43,8 @@ jobs:
             -H "Accept: application/vnd.github.raw" \
             "https://api.github.com/repos/johnnyjack123/fsguard/contents/tools/bypass_scan.py?ref=$FSGUARD_REF" \
             -o "$RUNNER_TEMP/bypass_scan.py"
-          python3 -I "$RUNNER_TEMP/bypass_scan.py" apps/server/src crates/hearth-app --format github
+          python3 -I "$RUNNER_TEMP/bypass_scan.py" apps/server/src \
+            crates/hearth-core crates/hearth-app crates/hearth-gateway --format github
 
       # Attributes in the source win over clippy's -D on the command line.
       - name: No clippy rule switched off without a reason
