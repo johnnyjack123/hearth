@@ -44,7 +44,8 @@ jobs:
             "https://api.github.com/repos/johnnyjack123/fsguard/contents/tools/bypass_scan.py?ref=$FSGUARD_REF" \
             -o "$RUNNER_TEMP/bypass_scan.py"
           python3 -I "$RUNNER_TEMP/bypass_scan.py" apps/server/src \
-            crates/hearth-core crates/hearth-app crates/hearth-gateway --format github
+            crates/hearth-core crates/hearth-app crates/hearth-gateway \
+            crates/hearth-vmd crates/hearth-setup --format github
 
       # Attributes in the source win over clippy's -D on the command line.
       - name: No clippy rule switched off without a reason
