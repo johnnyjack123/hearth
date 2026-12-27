@@ -1784,6 +1784,7 @@ version = "0.4.6"
 dependencies = [
  "anyhow",
  "clap",
+ "fsguard",
  "hearth-core",
  "libc",
  "native-tls",

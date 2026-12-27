@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::bail;
 use hearth_core::config::ConfigDir;
+use hearth_core::files::{self, Kind, Perms};
 use hearth_core::lang::tr;
 use hearth_core::project::ProjectName;
 use hearth_core::provider::Provider as _;
@@ -291,7 +292,7 @@ fn uninstall(config: &ConfigDir, machine: &str, yes: bool) -> anyhow::Result<boo
             "Hearth is removed. Your project folders and their branches stayed."
         )
     );
-    if rescue_dir.is_dir() {
+    if files::probe(&rescue_dir) == Some(Kind::Dir) {
         println!(
             "{}",
             tr!(
@@ -375,7 +376,7 @@ fn check_and_save(machine: &str, rescue_dir: &Path) -> anyhow::Result<Vec<PathBu
         if !work.any() {
             continue;
         }
-        std::fs::create_dir_all(rescue_dir)?;
+        allow_rescue_dir(rescue_dir)?;
         let stamp = crate::connect::utc_stamp()
             .replace(' ', "_")
             .replace([':', 'Z'], "");
@@ -384,6 +385,14 @@ fn check_and_save(machine: &str, rescue_dir: &Path) -> anyhow::Result<Vec<PathBu
         saved.push(target);
     }
     Ok(saved)
+}
+
+/// Lets this process put rescued work into `rescue_dir`, made if missing:
+/// new bundles only, nothing there is read, changed or deleted. Only once
+/// there is something to save, so no empty folder is left otherwise.
+fn allow_rescue_dir(rescue_dir: &Path) -> anyhow::Result<()> {
+    files::allow_created(rescue_dir, Perms::CREATE)?;
+    Ok(())
 }
 
 /// Removes the sandbox; returns whether it is gone.
@@ -433,17 +442,17 @@ fn remove_sandbox(machine: &str) -> bool {
 fn remove_folders(config: &ConfigDir, rescue_dir: &Path) -> bool {
     let mut clean = true;
     let saved = config.root().join("gesichert");
-    if let Ok(entries) = std::fs::read_dir(&saved) {
-        let _ = std::fs::create_dir_all(rescue_dir);
-        for entry in entries.flatten() {
-            let target = rescue_dir.join(entry.file_name());
-            if std::fs::rename(entry.path(), &target).is_err()
-                && std::fs::copy(entry.path(), &target).is_err()
+    if let Ok(entries) = files::guard().list_dir(&saved) {
+        let _ = allow_rescue_dir(rescue_dir);
+        for entry in entries {
+            let target = rescue_dir.join(&entry.name);
+            if files::guard().rename(&entry.path, &target).is_err()
+                && files::guard().copy(&entry.path, &target).is_err()
             {
                 warn(tr!(
                     "{} nicht verschoben; der Ordner bleibt",
                     "{} not moved; the folder stays",
-                    entry.path().display()
+                    entry.path.display()
                 ));
                 return false;
             }
@@ -463,15 +472,16 @@ fn remove_folders(config: &ConfigDir, rescue_dir: &Path) -> bool {
         let named = folder
             .file_name()
             .is_some_and(|name| name == ".hearth" || name == "hearth");
-        if !named || !folder.exists() {
+        if !named || files::probe(&folder).is_none() {
             continue;
         }
-        match std::fs::remove_dir_all(&folder) {
+        // Both are roots of the guard since the start of the program.
+        match crate::files::delete_root(&folder) {
             Ok(()) => ok(tr!("{} gelöscht", "{} deleted", folder.display())),
             Err(error) => {
                 warn(tr!(
-                    "{} nicht gelöscht: {error}",
-                    "{} not deleted: {error}",
+                    "{} nicht gelöscht: {error:#}",
+                    "{} not deleted: {error:#}",
                     folder.display()
                 ));
                 clean = false;
@@ -502,7 +512,8 @@ fn program_folders() -> Vec<PathBuf> {
     }
     let mut unique: Vec<PathBuf> = Vec::new();
     for folder in folders {
-        if folder.is_dir()
+        // Only whether it is there; what goes in it goes through the guard.
+        if files::probe(&folder) == Some(Kind::Dir)
             && !unique
                 .iter()
                 .any(|known| hearth_core::paths::same_path(known, &folder))
@@ -536,8 +547,13 @@ fn remove_entries(folders: &[PathBuf]) -> bool {
     }
     #[cfg(not(windows))]
     let _ = folders;
-    if let Some(entry) = crate::setup::menu_entry().filter(|entry| entry.exists()) {
-        match std::fs::remove_file(&entry) {
+    if let Some(entry) = crate::setup::menu_entry().filter(|entry| files::probe(entry).is_some()) {
+        // hearth's one file in the start menu (the applications folder on
+        // Linux): a grant to delete just it.
+        let removed = files::grant(&entry, Perms::DELETE)
+            .map_err(anyhow::Error::from)
+            .and_then(|_grant| Ok(files::guard().delete_file(&entry)?));
+        match removed {
             Ok(()) => ok(tr!(
                 "Startmenü-Eintrag {} entfernt",
                 "Start menu entry {} removed",
@@ -545,8 +561,8 @@ fn remove_entries(folders: &[PathBuf]) -> bool {
             )),
             Err(error) => {
                 warn(tr!(
-                    "{} nicht entfernt: {error}",
-                    "{} not removed: {error}",
+                    "{} nicht entfernt: {error:#}",
+                    "{} not removed: {error:#}",
                     entry.display()
                 ));
                 clean = false;
@@ -568,15 +584,21 @@ fn remove_programs(folders: &[PathBuf]) -> bool {
             clean &= macos::remove_bundle(folder);
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(folder) else {
+        // Listing (`read`), deleting hearth's programs (`delete`) and moving
+        // this one aside on Windows (`rename`); anything else in the folder
+        // stays untouched (`is_program`).
+        if files::allow(folder, Perms::READ | Perms::DELETE | Perms::RENAME).is_err() {
+            continue;
+        }
+        let Ok(entries) = files::guard().list_dir(folder) else {
             continue;
         };
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
+        for entry in entries {
+            let name = entry.name.to_string_lossy().into_owned();
             if !is_program(&name) {
                 continue;
             }
-            let path = entry.path();
+            let path = entry.path;
             #[cfg(windows)]
             if me
                 .as_deref()
@@ -585,7 +607,7 @@ fn remove_programs(folders: &[PathBuf]) -> bool {
                 clean &= sys::remove_self(&path);
                 continue;
             }
-            if let Err(error) = std::fs::remove_file(&path) {
+            if let Err(error) = files::guard().delete_file(&path) {
                 warn(tr!(
                     "{} nicht gelöscht: {error}",
                     "{} not deleted: {error}",
@@ -597,7 +619,7 @@ fn remove_programs(folders: &[PathBuf]) -> bool {
         // Only a folder of hearth's own (`Programs\hearth`), never one like
         // `~/.local/bin` that happens to be empty now.
         let own = folder.file_name().is_some_and(|name| name == "hearth");
-        if own && std::fs::remove_dir(folder).is_ok() {
+        if own && crate::files::remove_empty_root(folder).is_ok() {
             ok(tr!("{} gelöscht", "{} deleted", folder.display()));
         } else {
             ok(tr!(
@@ -635,13 +657,21 @@ pub fn register() -> anyhow::Result<()> {
     let Some(dir) = exe.parent() else {
         bail!(tr("Kein Programmordner", "No program folder"));
     };
+    // Reading the program folder: whether the app is there, and the size of
+    // hearth's programs in it.
+    files::allow(dir, Perms::READ)?;
     let app = dir.join("hearth-app.exe");
-    let icon = if app.is_file() { app } else { exe.clone() };
-    let size: u64 = std::fs::read_dir(dir)?
-        .flatten()
-        .filter(|entry| is_program(&entry.file_name().to_string_lossy()))
-        .filter_map(|entry| entry.metadata().ok())
-        .map(|metadata| metadata.len())
+    let icon = if files::is_file(&app) {
+        app
+    } else {
+        exe.clone()
+    };
+    let size: u64 = files::guard()
+        .list_dir(dir)?
+        .into_iter()
+        .filter(|entry| is_program(&entry.name.to_string_lossy()))
+        .filter_map(|entry| files::guard().metadata(&entry.path).ok())
+        .map(|metadata| metadata.size)
         .sum();
     let strings = [
         ("DisplayName", "Hearth".to_owned()),
@@ -683,6 +713,7 @@ mod sys {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
+    use hearth_core::files::{self, MoveOptions, Perms};
     use hearth_core::tr;
     use windows_sys::Win32::Security::Credentials::{
         CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredEnumerateW, CredFree,
@@ -846,15 +877,30 @@ foreach ($p in Get-Process -Name 'hearth*' -ErrorAction SilentlyContinue) {
         root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
     }
 
+    /// Where Windows keeps temporary files.
+    #[allow(clippy::disallowed_methods)] // fsguard: allow(only the path of the temporary folder; the move into it goes through the guard)
+    fn temp_folder() -> PathBuf {
+        std::env::temp_dir() // fsguard: allow(only the path of the temporary folder; the move into it goes through the guard)
+    }
+
     /// Moves this running program to the temporary folder (renaming works
     /// while it runs, deleting does not) and has PowerShell delete it once
     /// this process has ended, also after waiting for Enter.
     pub fn remove_self(path: &Path) -> bool {
-        let aside = std::env::temp_dir().join(format!("hearth-{}.exe.old", std::process::id()));
-        if let Err(error) = std::fs::rename(path, &aside) {
+        let temp = temp_folder();
+        let aside = temp.join(format!("hearth-{}.exe.old", std::process::id()));
+        // The temporary folder for as long as the move takes: a new name,
+        // or one an earlier process with the same id left there.
+        let moved = files::grant(&temp, Perms::CREATE | Perms::MODIFY)
+            .map_err(anyhow::Error::from)
+            .and_then(|_grant| {
+                let replace = MoveOptions { overwrite: true };
+                Ok(files::guard().rename_with(path, &aside, replace)?)
+            });
+        if let Err(error) = moved {
             super::warn(tr!(
-                "{} bleibt (läuft gerade): {error}",
-                "{} stays (it is running): {error}",
+                "{} bleibt (läuft gerade): {error:#}",
+                "{} stays (it is running): {error:#}",
                 path.display()
             ));
             return false;
@@ -884,6 +930,7 @@ foreach ($p in Get-Process -Name 'hearth*' -ErrorAction SilentlyContinue) {
 mod macos {
     use std::path::{Path, PathBuf};
 
+    use hearth_core::files::{self, Perms};
     use hearth_core::tr;
 
     /// `Hearth.app` if `exe` lies in it (`Hearth.app/Contents/MacOS/hearth`).
@@ -907,25 +954,33 @@ mod macos {
         for bin in bins {
             for program in super::PROGRAMS {
                 let link = bin.join(program);
-                if std::fs::read_link(&link).is_ok_and(|target| target.starts_with(bundle)) {
-                    let _ = std::fs::remove_file(&link);
+                // Only install.sh's links into the bundle, never anything
+                // else in the folder.
+                if points_into(&link, bundle) && files::allow(&bin, Perms::DELETE).is_ok() {
+                    let _ = files::guard().delete_file(&link);
                 }
             }
         }
-        match std::fs::remove_dir_all(bundle) {
+        match crate::files::delete_root(bundle) {
             Ok(()) => {
                 super::ok(tr!("{} gelöscht", "{} deleted", bundle.display()));
                 true
             }
             Err(error) => {
                 super::warn(tr!(
-                    "{} nicht gelöscht: {error}",
-                    "{} not deleted: {error}",
+                    "{} nicht gelöscht: {error:#}",
+                    "{} not deleted: {error:#}",
                     bundle.display()
                 ));
                 false
             }
         }
+    }
+
+    /// Whether `link` is a link into `bundle`.
+    #[allow(clippy::disallowed_methods)] // fsguard: allow(reads where a link of install.sh points, so only links into the bundle go; reads no content)
+    fn points_into(link: &Path, bundle: &Path) -> bool {
+        std::fs::read_link(link).is_ok_and(|target| target.starts_with(bundle)) // fsguard: allow(reads where a link of install.sh points; reads no content)
     }
 }
 

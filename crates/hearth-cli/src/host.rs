@@ -670,7 +670,9 @@ fn notify_desktop(info: &inbox::Pending) {
         match answered {
             Ok(output) if output.status.success() => {
                 if String::from_utf8_lossy(&output.stdout).trim() == "open"
-                    && let Some(app) = app.filter(|app| app.is_file())
+                    && let Some(app) = app.filter(|app| {
+                        hearth_core::files::probe(app) == Some(hearth_core::files::Kind::File)
+                    })
                 {
                     let _ = std::process::Command::new(app)
                         .args(["--page", "approvals"])

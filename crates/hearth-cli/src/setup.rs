@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use hearth_core::config::ConfigDir;
+use hearth_core::files::{self, Kind, Perms};
 use hearth_core::image::{BuildOptions, GATEWAY_PREBUILT, IMAGES, ImageDefinition, ImageStatus};
 use hearth_core::lang::tr;
 use hearth_core::podman::{MachineConfig, find_podman};
@@ -411,7 +412,9 @@ fn desktop_entry(assistant: &Assistant) -> anyhow::Result<()> {
     } else {
         "hearth-app"
     });
-    if !app.is_file() {
+    // Next to this program, outside the guard's folders: `probe` only asks
+    // whether it is there.
+    if files::probe(&app) != Some(Kind::File) {
         return Ok(());
     }
     let Some(file) = menu_entry() else {
@@ -432,17 +435,23 @@ fn desktop_entry(assistant: &Assistant) -> anyhow::Result<()> {
             .replace('\\', "\\\\")
             .replace('"', "\\\"")
     );
-    if std::fs::read_to_string(&file).is_ok_and(|text| text == entry) {
+    let Some(dir) = file.parent() else {
+        return Ok(());
+    };
+    // The applications folder of the desktop: reading to compare, then
+    // creating or changing hearth's entry; the folder is made if missing.
+    files::allow_created(dir, Perms::READ | Perms::CREATE | Perms::MODIFY)?;
+    if files::guard()
+        .read_to_string(&file)
+        .is_ok_and(|text| text == entry)
+    {
         ok(tr(
             "Hearth-App im Startmenü",
             "Hearth app in the start menu",
         ));
         return Ok(());
     }
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(&file, entry)?;
+    files::guard().write(&file, entry)?;
     ok(tr(
         "Hearth-App im Startmenü eingetragen",
         "Hearth app added to the start menu",
@@ -665,7 +674,8 @@ fn tool(
                 .iter()
                 .fold(PathBuf::from(dir), |path, part| path.join(part))
         })
-        .filter(|path| path.is_file());
+        // A program to start, not to read: `probe` only asks whether it is there.
+        .filter(|path| files::probe(path) == Some(Kind::File));
     match installed {
         Some(path) => {
             ok(tr!(
@@ -722,7 +732,8 @@ fn vm_service(assistant: &Assistant, machine: &str) -> anyhow::Result<bool> {
         ok(tr("VM-Dienst läuft", "VM service running"));
         return Ok(true);
     }
-    let exists = MachineConfig::default_path(machine)?.is_file();
+    // Podman's file, read later by hearth-core: here only whether it is there.
+    let exists = files::probe(&MachineConfig::default_path(machine)?) == Some(Kind::File);
     let agreed = if exists {
         assistant.agrees_system(&tr!(
             "VM-Dienst einrichten und die VM {machine} übernehmen (Administratorrechte)?",
