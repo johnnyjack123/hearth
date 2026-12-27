@@ -12,8 +12,6 @@ mod model;
 mod template;
 
 use std::env;
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
@@ -29,6 +27,7 @@ pub use model::{
 use model::{Validate, validate_app_name, validate_harness_name};
 pub use template::{AppKind, AppTemplate, MAX_PACKAGE_LEN, MAX_PACKAGES, MAX_SCRIPT};
 
+use crate::files::{self, Kind, WriteOptions};
 use crate::lang::tr;
 use crate::paths::{canonical, home_dir, is_within, same_path};
 use crate::project::ProjectName;
@@ -190,8 +189,8 @@ impl ConfigDir {
 
     /// Replaces the copy of the account's app templates.
     pub fn save_templates(&self, templates: &[AppTemplate]) -> Result<()> {
-        fs::create_dir_all(&self.root)
-            .map_err(|e| Error::io(tr!("{} anlegen", "Creating {}", self.root.display()), e))?;
+        files::ensure_dir(&self.root)
+            .map_err(|e| files::error(tr!("{} anlegen", "Creating {}", self.root.display()), e))?;
         let text = serde_json::to_string_pretty(templates).map_err(|e| {
             Error::Unsupported(tr!(
                 "Vorlagen nicht speicherbar: {e}",
@@ -205,12 +204,12 @@ impl ConfigDir {
     /// yet. Existing files are never touched. Returns the files written.
     pub fn init(&self) -> Result<Vec<PathBuf>> {
         for dir in [self.projects_dir(), self.harnesses_dir()] {
-            fs::create_dir_all(&dir)
-                .map_err(|e| Error::io(tr!("{} anlegen", "Creating {}", dir.display()), e))?;
+            files::ensure_dir(&dir)
+                .map_err(|e| files::error(tr!("{} anlegen", "Creating {}", dir.display()), e))?;
         }
         let mut written = Vec::new();
         let file = self.config_file();
-        if !file.exists() {
+        if !files::is_file(&file) {
             write_atomic(&file, CONFIG_TEMPLATE, false)?;
             written.push(file);
         }
@@ -228,16 +227,22 @@ impl ConfigDir {
     /// Names of all project files, sorted.
     pub fn project_names(&self) -> Result<Vec<ProjectName>> {
         let dir = self.projects_dir();
-        let entries = match fs::read_dir(&dir) {
+        let entries = match files::guard().list_dir(&dir) {
             Ok(entries) => entries,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return Err(Error::io(tr!("{} lesen", "Reading {}", dir.display()), e)),
+            Err(e) if files::not_found(&e) => return Ok(Vec::new()),
+            Err(e) => {
+                return Err(files::error(
+                    tr!("{} lesen", "Reading {}", dir.display()),
+                    e,
+                ));
+            }
         };
         let mut names = Vec::new();
         for entry in entries {
-            let path = entry
-                .map_err(|e| Error::io(tr!("{} lesen", "Reading {}", dir.display()), e))?
-                .path();
+            if entry.kind != Kind::File {
+                continue;
+            }
+            let path = entry.path;
             if path.extension().is_none_or(|ext| ext != "toml") {
                 continue;
             }
@@ -325,7 +330,8 @@ impl ConfigDir {
         name: Option<&ProjectName>,
     ) -> Result<Project> {
         let path = canonical(repo_root)?;
-        if !path.join(".git").exists() {
+        // The folder becomes a root only once it is a project.
+        if files::probe(&path.join(".git")).is_none() {
             return Err(Error::Unsupported(tr!(
                 "{} ist kein Git-Repository (kein .git gefunden)",
                 "{} is not a Git repository (no .git found)",
@@ -343,7 +349,7 @@ impl ConfigDir {
         }
         let global = self.global()?;
         let name = match name {
-            Some(name) if self.project_file(name).exists() => {
+            Some(name) if files::is_file(&self.project_file(name)) => {
                 return Err(Error::Unsupported(tr!(
                     "Ein Projekt {name} gibt es schon; bitte einen anderen Namen wählen",
                     "A project {name} exists already; please choose another name"
@@ -354,7 +360,7 @@ impl ConfigDir {
                 let base = ProjectName::derive(&path);
                 std::iter::once(base.clone())
                     .chain((2..100).map(|n| base.with_suffix(n)))
-                    .find(|name| !self.project_file(name).exists())
+                    .find(|name| !files::is_file(&self.project_file(name)))
                     .ok_or_else(|| {
                         Error::Unsupported(tr!(
                             "Kein freier Projektname für {base} gefunden",
@@ -372,8 +378,8 @@ impl ConfigDir {
         doc["network"]["preset"] = toml_edit::value(global.defaults.network.as_str());
         let file = self.project_file(&name);
         let config: ProjectConfig = parse(&file, &doc.to_string())?;
-        fs::create_dir_all(self.projects_dir()).map_err(|e| {
-            Error::io(
+        files::ensure_dir(&self.projects_dir()).map_err(|e| {
+            files::error(
                 tr!("{} anlegen", "Creating {}", self.projects_dir().display()),
                 e,
             )
@@ -385,11 +391,12 @@ impl ConfigDir {
     /// Deletes a project's file; the repository and anything in the VM stay.
     pub fn remove_project(&self, name: &ProjectName) -> Result<()> {
         let file = self.project_file(name);
-        if !file.exists() {
+        if !files::is_file(&file) {
             return Err(Error::ProjectUnknown(name.to_string()));
         }
-        fs::remove_file(&file)
-            .map_err(|e| Error::io(tr!("{} löschen", "Deleting {}", file.display()), e))
+        files::guard()
+            .delete_file(&file)
+            .map_err(|e| files::error(tr!("{} löschen", "Deleting {}", file.display()), e))
     }
 
     /// Changes a project file in place, keeping comments and formatting. The
@@ -657,13 +664,12 @@ impl ConfigDir {
             .collect();
         let dir = self.apps_dir();
         let mut own = Vec::new();
-        match fs::read_dir(&dir) {
+        match files::guard().list_dir(&dir) {
             Ok(entries) => {
                 for entry in entries {
-                    let path = entry
-                        .map_err(|e| Error::io(tr!("{} lesen", "Reading {}", dir.display()), e))?
-                        .path();
-                    if path.extension().is_some_and(|ext| ext == "toml")
+                    let path = entry.path;
+                    if entry.kind == Kind::File
+                        && path.extension().is_some_and(|ext| ext == "toml")
                         && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
                         && !names.iter().any(|name| name == stem)
                     {
@@ -671,8 +677,13 @@ impl ConfigDir {
                     }
                 }
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(Error::io(tr!("{} lesen", "Reading {}", dir.display()), e)),
+            Err(e) if files::not_found(&e) => {}
+            Err(e) => {
+                return Err(files::error(
+                    tr!("{} lesen", "Reading {}", dir.display()),
+                    e,
+                ));
+            }
         }
         own.sort();
         names.extend(own);
@@ -820,11 +831,8 @@ pub(crate) fn check_app(app: &AppConfig) -> std::result::Result<(), String> {
 }
 
 fn read_optional(path: &Path) -> Result<Option<String>> {
-    match fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(Error::io(tr!("{} lesen", "Reading {}", path.display()), e)),
-    }
+    files::read_optional(path)
+        .map_err(|e| files::error(tr!("{} lesen", "Reading {}", path.display()), e))
 }
 
 fn parse<T: DeserializeOwned + Validate>(path: &Path, text: &str) -> Result<T> {
@@ -837,24 +845,24 @@ fn parse<T: DeserializeOwned + Validate>(path: &Path, text: &str) -> Result<T> {
     Ok(value)
 }
 
-/// Writes via a temporary file and rename, so readers never see half a file.
-/// Without `replace`, an existing file is an error (no silent overwrite when
-/// two processes create the same project).
+/// Writes atomically (the guard writes a temporary file and renames it), so
+/// readers never see half a file. Without `replace`, an existing file is an
+/// error (no silent overwrite when two processes create the same project).
 fn write_atomic(path: &Path, text: &str, replace: bool) -> Result<()> {
-    if !replace && path.exists() {
-        return Err(Error::Unsupported(tr!(
-            "{} existiert bereits",
-            "{} exists already",
-            path.display()
-        )));
-    }
-    let mut partial = path.as_os_str().to_owned();
-    partial.push(".partial");
-    let partial = PathBuf::from(partial);
-    fs::write(&partial, text)
-        .map_err(|e| Error::io(tr!("{} schreiben", "Writing {}", partial.display()), e))?;
-    fs::rename(&partial, path)
-        .map_err(|e| Error::io(tr!("{} schreiben", "Writing {}", path.display()), e))
+    let options = WriteOptions {
+        overwrite: replace,
+        ..WriteOptions::default()
+    };
+    files::guard()
+        .write_with(path, text, options)
+        .map_err(|e| match e.code() {
+            files::Code::AlreadyExists => Error::Unsupported(tr!(
+                "{} existiert bereits",
+                "{} exists already",
+                path.display()
+            )),
+            _ => files::error(tr!("{} schreiben", "Writing {}", path.display()), e),
+        })
 }
 
 fn template_error(name: &str, error: toml_edit::TomlError) -> Error {

@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use fsguard::{Code, Guard as FileGuard, Kind, Op, Perms, RootOptions};
 use serde::{Deserialize, Serialize};
 
 pub use policy::{Access, Policy, Reason, Resolved, Verdict};
@@ -52,6 +53,24 @@ impl ToolError {
             std::io::ErrorKind::PermissionDenied => {
                 "is not accessible (permission denied)".to_owned()
             }
+            _ => format!("failed: {error}"),
+        };
+        ToolError(format!("{shown} {what}."))
+    }
+
+    /// A refusal or failure of the session's file guard about `shown`.
+    pub fn guard(shown: &str, error: &fsguard::Error) -> Self {
+        let what = match error.code() {
+            Code::NotFound => "does not exist".to_owned(),
+            Code::IsADirectory => "is a folder".to_owned(),
+            Code::NotADirectory => "is not a folder".to_owned(),
+            Code::OutsideRoots | Code::PermissionMissing => {
+                "is outside what this call may touch".to_owned()
+            }
+            Code::DeniedByPattern => {
+                "is version control (.git); use git commands instead".to_owned()
+            }
+            Code::LinkInPath => "is a link, which the tools do not follow".to_owned(),
             _ => format!("failed: {error}"),
         };
         ToolError(format!("{shown} {what}."))
@@ -338,9 +357,69 @@ impl Request {
     }
 }
 
+/// The tools' guard of a session in `root`: reading, creating and changing
+/// files in the project. No tool deletes or moves anything (commands do,
+/// with the user's approval), and `.git` stays out: the model has git for
+/// that, and a hook written there would run on the next commit.
+fn project_guard(root: &Path) -> std::result::Result<FileGuard, String> {
+    let guard = FileGuard::new();
+    let options = RootOptions::new(Perms::READ | Perms::CREATE | Perms::MODIFY).deny([".git"]);
+    guard
+        .add_root_with(root, options)
+        .map(|_| guard)
+        .map_err(|error| {
+            format!(
+                "The project folder {} cannot be used: {error}",
+                root.display()
+            )
+        })
+}
+
+/// Lets the tools' guard reach `resolved` for one call. The project folder
+/// is in it already; a path outside it, which the rules allowed or the user
+/// approved before `execute` runs, is added until the returned grant drops:
+/// the file or folder itself to read, an existing file to change, else its
+/// nearest existing folder to create it (with missing folders) in.
+fn reach(
+    guard: &FileGuard,
+    resolved: &Resolved,
+    access: Access,
+) -> Result<Option<fsguard::Grant>, ToolError> {
+    let path = &resolved.path;
+    let op = match access {
+        Access::Read => Op::Read,
+        Access::Write => Op::Write,
+    };
+    match guard.check(op, path, None) {
+        Ok(_) => return Ok(None),
+        Err(error) if error.code() != Code::OutsideRoots => {
+            return Err(ToolError::guard(&resolved.display(), &error));
+        }
+        Err(_) => {}
+    }
+    let shown = resolved.display();
+    let target = match access {
+        Access::Read => path.clone(),
+        Access::Write => path
+            .ancestors()
+            .find(|part| crate::files::probe(part).is_some())
+            .map(Path::to_path_buf)
+            .ok_or_else(|| ToolError::new(format!("{shown} has no existing folder above it.")))?,
+    };
+    let perms = match access {
+        Access::Read => Perms::READ,
+        Access::Write if &target == path => Perms::READ | Perms::MODIFY,
+        Access::Write => Perms::READ | Perms::CREATE,
+    };
+    guard
+        .grant(&target, perms)
+        .map(Some)
+        .map_err(|error| ToolError::guard(&shown, &error))
+}
+
 /// Whether `call` writes install scripts or git hook settings into the
 /// `package.json` at `path`.
-fn package_hooks(call: &ToolCall, path: &Path) -> bool {
+fn package_hooks(guard: Option<&FileGuard>, call: &ToolCall, path: &Path) -> bool {
     let is_package = path
         .file_name()
         .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("package.json"));
@@ -349,7 +428,8 @@ fn package_hooks(call: &ToolCall, path: &Path) -> bool {
     }
     match call {
         ToolCall::Write { content, .. } => {
-            let old = std::fs::read_to_string(path).ok();
+            // Unreadable counts as new: any install script then asks.
+            let old = guard.and_then(|guard| guard.read_to_string(path).ok());
             crate::review::package_json_runs_code(old.as_deref(), content)
         }
         ToolCall::Edit { edits, .. } => edits
@@ -492,15 +572,23 @@ pub struct Session {
     policy: Policy,
     shell: Shell,
     grants: Vec<Grant>,
+    /// The file guard of the tools, apart from the program's own: the
+    /// project folder, and for one call at a time a path outside it that
+    /// the rules allow or the user approved. hearth's own folders are never
+    /// in it, also when the program around it may reach them; so the rules
+    /// are not the only thing between the model and those files.
+    files: std::result::Result<FileGuard, String>,
 }
 
 impl Session {
     /// A session with these rules and this shell.
     pub fn new(policy: Policy, shell: Shell) -> Self {
+        let files = project_guard(policy.root());
         Session {
             policy,
             shell,
             grants: Vec::new(),
+            files,
         }
     }
 
@@ -588,7 +676,10 @@ impl Session {
             // `package.json` is the model's to write, but not its scripts
             // that npm runs by itself or its git hook settings (review of
             // 3.12., finding 11).
-            Verdict::Free if access == Access::Write && package_hooks(call, &resolved.path) => {
+            Verdict::Free
+                if access == Access::Write
+                    && package_hooks(self.files.as_ref().ok(), call, &resolved.path) =>
+            {
                 Plan::Ask(Request::Write {
                     path: resolved.path.display().to_string(),
                     reason: "protected".to_owned(),
@@ -610,7 +701,8 @@ impl Session {
                     Access::Read => Plan::Ask(Request::Read {
                         path: resolved.path.display().to_string(),
                         reason: reason.to_owned(),
-                        folder: !matches!(call, ToolCall::Read { .. }) && !resolved.path.is_file(),
+                        folder: !matches!(call, ToolCall::Read { .. })
+                            && crate::files::probe(&resolved.path) != Some(Kind::File),
                     }),
                     Access::Write => Plan::Ask(Request::Write {
                         path: resolved.path.display().to_string(),
@@ -658,29 +750,39 @@ impl Session {
     /// Runs `call`, which [`Session::plan`] allowed or the user approved.
     /// `cancel` ends a running command.
     pub fn execute(&self, call: &ToolCall, cancel: &AtomicBool) -> Output {
+        if let ToolCall::Shell { command, timeout } = call {
+            return self.run_command(command, *timeout, cancel);
+        }
+        let guard = match &self.files {
+            Ok(guard) => guard,
+            Err(error) => return Output::error(error.clone()),
+        };
         let result = match call {
-            ToolCall::Shell { command, timeout } => {
-                return self.run_command(command, *timeout, cancel);
-            }
+            ToolCall::Shell { .. } => unreachable!("handled above"),
             ToolCall::Read {
                 path,
                 offset,
                 limit,
-            } => self
-                .resolved(path)
-                .and_then(|r| tools::read(&r.path, &r.display(), *offset, *limit)),
-            ToolCall::Write { path, content } => self
-                .checked(path, Access::Write)
-                .and_then(|r| tools::write(&r.path, &r.display(), content)),
-            ToolCall::Edit { path, edits } => self
-                .checked(path, Access::Write)
-                .and_then(|r| tools::edit(&r.path, &r.display(), edits)),
-            ToolCall::List { path } => self
-                .folder(path.as_deref())
-                .and_then(|r| tools::list(&r.path, &r.display())),
-            ToolCall::Find { pattern, path } => self
-                .folder(path.as_deref())
-                .and_then(|r| tools::find(&self.policy, &r.path, pattern)),
+            } => self.resolved(path).and_then(|r| {
+                let _call = reach(guard, &r, Access::Read)?;
+                tools::read(guard, &r.path, &r.display(), *offset, *limit)
+            }),
+            ToolCall::Write { path, content } => self.checked(path, Access::Write).and_then(|r| {
+                let _call = reach(guard, &r, Access::Write)?;
+                tools::write(guard, &r.path, &r.display(), content)
+            }),
+            ToolCall::Edit { path, edits } => self.checked(path, Access::Write).and_then(|r| {
+                let _call = reach(guard, &r, Access::Write)?;
+                tools::edit(guard, &r.path, &r.display(), edits)
+            }),
+            ToolCall::List { path } => self.folder(path.as_deref()).and_then(|r| {
+                let _call = reach(guard, &r, Access::Read)?;
+                tools::list(guard, &r.path, &r.display())
+            }),
+            ToolCall::Find { pattern, path } => self.folder(path.as_deref()).and_then(|r| {
+                let _call = reach(guard, &r, Access::Read)?;
+                tools::find(guard, &self.policy, &r.path, pattern)
+            }),
             ToolCall::Grep {
                 pattern,
                 path,
@@ -688,12 +790,13 @@ impl Session {
                 ignore_case,
                 literal,
             } => self.folder(path.as_deref()).and_then(|r| {
+                let _call = reach(guard, &r, Access::Read)?;
                 let options = tools::GrepOptions {
                     glob: glob.clone(),
                     ignore_case: *ignore_case,
                     literal: *literal,
                 };
-                tools::grep(&self.policy, &r.path, pattern, &options)
+                tools::grep(guard, &self.policy, &r.path, pattern, &options)
             }),
         };
         match result {

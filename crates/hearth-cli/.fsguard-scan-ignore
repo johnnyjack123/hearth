@@ -1,0 +1,11 @@
+# Test code: fixtures in temporary folders set up around the guard, planted
+# links, and the scripted terminal of the VM test.
+src/app/tests.rs
+src/app_request/tests.rs
+src/files/tests.rs
+src/hearthd/menu_tests.rs
+src/jev_cache/tests.rs
+src/merge_request/tests.rs
+src/status/tests.rs
+src/workspaces/tests.rs
+tests/terminal_vm.rs

@@ -155,12 +155,15 @@ pub fn available() -> bool {
     open_pipe().is_ok()
 }
 
+/// Opens the service's named pipe, which is no file: the guard knows only
+/// files and folders.
+#[allow(clippy::disallowed_types, clippy::disallowed_methods)] // fsguard: allow(opens the VM service's named pipe, not a file)
 fn open_pipe() -> Result<std::fs::File> {
     // All instances can be busy for a moment while the service accepts
     // another client.
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        match std::fs::OpenOptions::new()
+        match std::fs::OpenOptions::new() // fsguard: allow(opens the VM service's named pipe, not a file)
             .read(true)
             .write(true)
             .open(PIPE_NAME)
@@ -354,12 +357,19 @@ pub fn check_service_root(_root: &std::path::Path, _also: Option<&str>, _deep: b
 /// symlinks) fail anywhere in the tree with `deep`, else only on the way to
 /// what the service reads (the service starts with that: after the install
 /// only administrators can add anything).
+///
+/// It looks at the folder before it is registered with the file guard and
+/// must see links instead of refusing them, so it reads owners and
+/// attributes directly; it reads no content and changes nothing.
 #[cfg(windows)]
+#[allow(clippy::disallowed_methods)] // fsguard: allow(checks owners and links of the service folder before it is registered; reads no content)
 pub fn check_service_root(root: &std::path::Path, also: Option<&str>, deep: bool) -> Result<()> {
     use std::os::windows::fs::MetadataExt as _;
 
     const REPARSE_POINT: u32 = 0x400;
-    let Ok(meta) = std::fs::symlink_metadata(root) else {
+    // fsguard: allow(checks owners and links of the service folder before it is registered; reads no content)
+    let look = |path: &std::path::Path| std::fs::symlink_metadata(path);
+    let Ok(meta) = look(root) else {
         return Ok(());
     };
     let owner = owner_sid(root)?;
@@ -376,7 +386,7 @@ pub fn check_service_root(root: &std::path::Path, also: Option<&str>, deep: bool
     if !deep {
         for path in [service_dir(), service_dir().join("vmd.toml")] {
             if path.starts_with(root)
-                && let Ok(meta) = std::fs::symlink_metadata(&path)
+                && let Ok(meta) = look(&path)
             {
                 pending.push((path, meta));
             }
@@ -405,11 +415,12 @@ pub fn check_service_root(root: &std::path::Path, also: Option<&str>, deep: bool
                 )));
             }
         }
-        if meta.is_dir() && deep {
-            let entries = std::fs::read_dir(&path)
+        let is_dir = meta.file_type().is_dir(); // fsguard: allow(FileType of the metadata above, not a path query)
+        if is_dir && deep {
+            let entries = std::fs::read_dir(&path) // fsguard: allow(checks owners and links of the service folder before it is registered; reads no content)
                 .map_err(|error| Error::Vmd(format!("{}: {error}", path.display())))?;
             for entry in entries.flatten() {
-                if let Ok(meta) = std::fs::symlink_metadata(entry.path()) {
+                if let Ok(meta) = look(&entry.path()) {
                     pending.push((entry.path(), meta));
                 }
             }
@@ -419,104 +430,4 @@ pub fn check_service_root(root: &std::path::Path, also: Option<&str>, deep: bool
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(windows)]
-    #[test]
-    fn service_roots_with_links_or_foreign_owners_fail() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("hearth");
-        // Missing: the installer creates it.
-        check_service_root(&root, None, true).unwrap();
-        std::fs::create_dir_all(root.join("vmd")).unwrap();
-        // Created by this user: only trusted when named.
-        let me = current_user_sid().unwrap();
-        assert!(check_service_root(&root, None, true).is_err());
-        check_service_root(&root, Some(&me), true).unwrap();
-        // A junction inside, as `mklink /J` makes it without admin rights.
-        let target = tmp.path().join("elsewhere");
-        std::fs::create_dir_all(&target).unwrap();
-        let made = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(root.join("vmd").join("home"))
-            .arg(&target)
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "{made:?}");
-        let error = check_service_root(&root, Some(&me), true)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("Verknüpfung"), "{error}");
-        // Not looked for when the service starts: only administrators can
-        // add anything after the install.
-        check_service_root(&root, Some(&me), false).unwrap();
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn current_user_has_a_sid() {
-        let sid = current_user_sid().unwrap();
-        assert!(sid.starts_with("S-1-5-"), "{sid}");
-    }
-
-    #[test]
-    fn checks_of_what_the_service_trusts() {
-        assert!(is_user_sid("S-1-5-21-1004336348-1177238915-682003330-1001"));
-        assert!(!is_user_sid("S-1-5-18"));
-        assert!(!is_user_sid("S-1-5-21-1-2-3-4)(A;;GA;;;WD"));
-        assert!(below_program_files(std::path::Path::new(
-            r"C:\Program Files\RedHat\Podman\podman.exe"
-        )));
-        assert!(!below_program_files(std::path::Path::new(
-            r"C:\Program Files\..\Users\x\podman.exe"
-        )));
-        assert!(!below_program_files(std::path::Path::new(
-            r"C:\Users\x\podman.exe"
-        )));
-    }
-
-    #[test]
-    fn protocol_lines() {
-        assert_eq!(
-            serde_json::to_string(&Request::Restart).unwrap(),
-            r#"{"op":"restart"}"#
-        );
-        assert_eq!(
-            serde_json::to_string(&Request::StopIdle).unwrap(),
-            r#"{"op":"stop-idle"}"#
-        );
-        let answer: Response =
-            serde_json::from_str(r#"{"ok":true,"state":"unresponsive"}"#).unwrap();
-        assert_eq!(answer.state, VmState::Unresponsive);
-        assert!(answer.message.is_empty());
-        assert!(serde_json::from_str::<Request>(r#"{"op":"rm"}"#).is_err());
-    }
-
-    #[test]
-    fn service_paths_are_fixed() {
-        let json = machine_json("hearth");
-        assert!(json.starts_with(service_dir()));
-        assert!(json.ends_with("hyperv\\hearth.json") || json.ends_with("hyperv/hearth.json"));
-    }
-
-    #[test]
-    fn ssh_greeting_is_required() {
-        use std::net::TcpListener;
-        // Accepts but never greets, like gvproxy in front of a hung VM.
-        let silent = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = silent.local_addr().unwrap().port();
-        let hold = std::thread::spawn(move || silent.accept().map(|(s, _)| s));
-        assert!(!ssh_answers(port, Duration::from_millis(300)));
-        drop(hold.join());
-
-        let greeting = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = greeting.local_addr().unwrap().port();
-        std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = greeting.accept() {
-                let _ = stream.write_all(b"SSH-2.0-OpenSSH_9.9\r\n");
-            }
-        });
-        assert!(ssh_answers(port, Duration::from_secs(2)));
-    }
-}
+mod tests;

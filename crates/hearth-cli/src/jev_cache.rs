@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hearth_core::config::ConfigDir;
+use hearth_core::files;
 use hearth_core::server::DiffFile;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -48,7 +49,8 @@ impl JevCache {
     /// broken.
     pub fn load(config: &ConfigDir) -> Self {
         let path = config.root().join(FILE);
-        let entries: BTreeMap<String, Entry> = std::fs::read(&path)
+        let entries: BTreeMap<String, Entry> = files::guard()
+            .read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
@@ -104,60 +106,10 @@ impl JevCache {
         let Ok(json) = serde_json::to_vec(&self.entries) else {
             return;
         };
-        let temporary = self.path.with_extension("json.tmp");
-        if std::fs::write(&temporary, json).is_ok() {
-            let _ = std::fs::rename(&temporary, &self.path);
-        }
+        // Written aside and renamed by the guard.
+        let _ = files::guard().write(&self.path, json);
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn part(added: &str) -> DiffFile {
-        DiffFile {
-            path: "src/main.rs".to_owned(),
-            status: "M".to_owned(),
-            added: added.to_owned(),
-        }
-    }
-
-    #[test]
-    fn remembers_ratings_by_what_jev_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let config = ConfigDir::new(dir.path().to_path_buf());
-        let mut cache = JevCache::load(&config);
-        cache.put(JevCache::key(&part("fn main() {}\n")), 0.1);
-        cache.save();
-
-        let cache = JevCache::load(&config);
-        assert_eq!(
-            cache.get(&JevCache::key(&part("fn main() {}\n"))),
-            Some(0.1)
-        );
-        // Another text, path or status is another part.
-        assert_eq!(
-            cache.get(&JevCache::key(&part("fn main() { x() }\n"))),
-            None
-        );
-        let mut moved = part("fn main() {}\n");
-        moved.path = "build.rs".to_owned();
-        assert_eq!(cache.get(&JevCache::key(&moved)), None);
-    }
-
-    #[test]
-    fn a_broken_or_stale_file_counts_as_empty() {
-        let dir = tempfile::tempdir().unwrap();
-        let config = ConfigDir::new(dir.path().to_path_buf());
-        std::fs::write(dir.path().join(FILE), b"{not json").unwrap();
-        assert!(JevCache::load(&config).entries.is_empty());
-        let old = format!(
-            r#"{{"k":{{"danger":0.2,"at":{}}},"bad":{{"danger":7.0,"at":{}}}}}"#,
-            1,
-            now()
-        );
-        std::fs::write(dir.path().join(FILE), old).unwrap();
-        assert!(JevCache::load(&config).entries.is_empty());
-    }
-}
+mod tests;

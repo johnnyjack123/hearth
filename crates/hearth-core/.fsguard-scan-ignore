@@ -1,0 +1,4 @@
+# Test code: fixtures set up folders and files around the guard on purpose.
+**/tests.rs
+src/files/testing.rs
+tests/

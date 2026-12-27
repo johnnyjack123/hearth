@@ -125,22 +125,26 @@ mod platform {
 
     /// The socket lives in a directory only the gateway user can enter; the
     /// instances cannot reach this container's filesystem at all, this is
-    /// for everything else running in the container.
+    /// for everything else running in the container. The gateway has no
+    /// dependencies besides TLS, so it uses no file guard; these three calls
+    /// are all it does with files.
+    #[allow(clippy::disallowed_methods, clippy::disallowed_types)] // fsguard: allow(control socket in the gateway's own container; the socket API takes the path and fsguard sets no modes)
     fn bind_control(path: &Path) -> Result<UnixListener, String> {
         if let Some(dir) = path.parent() {
-            fs::DirBuilder::new()
+            fs::DirBuilder::new() // fsguard: allow(control socket in the gateway's own container; the socket API takes the path and fsguard sets no modes)
                 .recursive(true)
                 .mode(0o700)
                 .create(dir)
                 .map_err(|e| format!("{}: {e}", dir.display()))?;
         }
-        match fs::remove_file(path) {
+        let stale = fs::remove_file(path); // fsguard: allow(control socket in the gateway's own container; the socket API takes the path and fsguard sets no modes)
+        match stale {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("{}: {e}", path.display())),
         }
         let listener = UnixListener::bind(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)) // fsguard: allow(control socket in the gateway's own container; the socket API takes the path and fsguard sets no modes)
             .map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(listener)
     }

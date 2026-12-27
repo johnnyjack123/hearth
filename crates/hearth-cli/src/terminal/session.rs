@@ -9,11 +9,13 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Read, Stdout, Write};
+use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use hearth_core::files::{self, OpenMode, Perms};
 use hearth_core::gateway::{Event, GatewayControl, Reply, Scope, Watch};
 use hearth_core::podman::PodmanProvider;
 use hearth_core::provider::ExecSpec;
@@ -74,10 +76,22 @@ impl Trace {
     fn from_env() -> Trace {
         Trace {
             file: std::env::var_os("HEARTH_TERMINAL_LOG")
-                .and_then(|path| File::create(path).ok())
+                .and_then(|path| Trace::open(Path::new(&path)))
                 .map(Mutex::new),
             start: Instant::now(),
         }
+    }
+
+    /// Creates (or empties) the file the user named. Its folder is open to
+    /// the guard only while the file opens; the handle stays usable.
+    fn open(path: &Path) -> Option<File> {
+        let path = std::path::absolute(path).ok()?;
+        // Fails if the folder is registered already (the configuration,
+        // say); then that registration decides.
+        let _grant = path
+            .parent()
+            .and_then(|dir| files::grant(dir, Perms::CREATE | Perms::MODIFY).ok());
+        files::guard().open(&path, OpenMode::Write).ok()
     }
 
     fn log(&self, what: &str, bytes: &[u8]) {

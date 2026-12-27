@@ -1,7 +1,6 @@
 //! Well-known locations on the host and path comparison helpers.
 
 use std::env;
-use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use crate::lang::tr;
@@ -38,18 +37,26 @@ pub fn home_dir() -> Result<PathBuf> {
         })
 }
 
-/// First `exe` found in a `PATH` directory.
+/// First `exe` found in a `PATH` directory. Only looks: the program is
+/// started, never read.
 pub fn find_on_path(exe: &str) -> Option<PathBuf> {
     env::split_paths(&env::var_os("PATH")?)
         .map(|dir| dir.join(exe))
-        .find(|p| p.is_file())
+        .find(|p| crate::files::probe(p) == Some(crate::files::Kind::File))
 }
 
 /// Absolute, symlink-free form of an existing path, without the `\\?\`
 /// prefix Windows adds, so it can be shown to users and stored in config.
+///
+/// It resolves paths before they are registered with the file guard (a
+/// folder for `hearth init`, a path the direct mode has to judge), so it
+/// cannot go through the guard; it reads no content, and whatever is then
+/// opened goes through the guard.
+#[allow(clippy::disallowed_methods)] // fsguard: allow(resolves a path to compare or register it; reads no content)
 pub fn canonical(path: &Path) -> Result<PathBuf> {
-    let resolved = fs::canonicalize(path)
-        .map_err(|e| Error::io(tr!("{} auflösen", "Resolving {}", path.display()), e))?;
+    let resolved =
+        std::fs::canonicalize(path) // fsguard: allow(resolves a path to compare or register it; reads no content)
+            .map_err(|e| Error::io(tr!("{} auflösen", "Resolving {}", path.display()), e))?;
     Ok(strip_verbatim(resolved))
 }
 
@@ -103,46 +110,4 @@ fn comparable_components(path: &Path) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn verbatim_prefix_is_removed() {
-        assert_eq!(
-            strip_verbatim(PathBuf::from(r"\\?\C:\Users\x")),
-            PathBuf::from(r"C:\Users\x")
-        );
-        assert_eq!(
-            strip_verbatim(PathBuf::from(r"\\?\UNC\server\share")),
-            PathBuf::from(r"\\server\share")
-        );
-        assert_eq!(
-            strip_verbatim(PathBuf::from("/home/x")),
-            PathBuf::from("/home/x")
-        );
-    }
-
-    #[test]
-    fn containment_and_equality() {
-        let dir = tempfile::tempdir().unwrap();
-        let inner = dir.path().join("a").join("b");
-        fs::create_dir_all(&inner).unwrap();
-        assert!(is_within(&inner, dir.path()));
-        assert!(is_within(dir.path(), dir.path()));
-        assert!(!is_within(dir.path(), &inner));
-        // A sibling sharing a name prefix is not inside.
-        let sibling = dir.path().join("ab");
-        fs::create_dir_all(&sibling).unwrap();
-        assert!(!is_within(&sibling, &dir.path().join("a")));
-        assert!(same_path(&inner, &dir.path().join("a").join(".").join("b")));
-        assert!(!same_path(&inner, dir.path()));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_paths_ignore_case() {
-        let dir = tempfile::tempdir().unwrap();
-        let upper = PathBuf::from(dir.path().to_string_lossy().to_uppercase());
-        assert!(same_path(dir.path(), &upper));
-    }
-}
+mod tests;

@@ -21,6 +21,7 @@ pub use host::{
     FileTexts, HostRepo, ImportOutcome, Incoming, IncomingFile, MergeOutcome, file_list, find_git,
 };
 
+use crate::files;
 use crate::lang::tr;
 use crate::project::ProjectName;
 use crate::provider::{ExecSpec, Provider};
@@ -375,16 +376,13 @@ pub fn pull_from_workspace(
     ))
 }
 
-fn temp_dir() -> Result<tempfile::TempDir> {
-    tempfile::Builder::new()
-        .prefix("hearth-sync-")
-        .tempdir()
-        .map_err(|e| {
-            Error::io(
-                tr("Temporären Ordner anlegen", "creating a temporary folder"),
-                e,
-            )
-        })
+fn temp_dir() -> Result<files::TempDir> {
+    files::TempDir::new("hearth-sync-").map_err(|e| {
+        files::error(
+            tr("Temporären Ordner anlegen", "creating a temporary folder"),
+            e,
+        )
+    })
 }
 
 fn run_script(

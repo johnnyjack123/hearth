@@ -2,9 +2,10 @@
 //! the configuration folder and the device token. Everything else (the VM,
 //! its volumes, the services) starts anew under the new names.
 
-use std::fs;
 use std::io;
 use std::path::Path;
+
+use crate::files::{self, Kind};
 
 /// The configuration folder in the home folder before 0.2.0.
 pub const OLD_CONFIG_DIR: &str = ".harness";
@@ -27,8 +28,10 @@ const KEPT: &[&str] = &[
 ];
 
 /// Copies what matters of `~/.harness` into a new configuration folder that
-/// does not exist yet. The old folder stays untouched, so the old version
-/// keeps working until it is removed.
+/// has no `config.toml` yet. The old folder stays untouched, so the old
+/// version keeps working until it is removed. The program registers the new
+/// folder with the file guard before; the old one is readable only for the
+/// copy.
 ///
 /// # Errors
 /// I/O errors while copying.
@@ -36,18 +39,24 @@ const KEPT: &[&str] = &[
 /// # Returns
 /// Whether anything was copied.
 pub fn adopt_old_config(old_root: &Path, new_root: &Path) -> io::Result<bool> {
-    if new_root.exists() || !old_root.join("config.toml").is_file() {
+    // The new folder may exist already (registered by the program), but
+    // then without a configuration of its own.
+    if files::is_file(&new_root.join("config.toml"))
+        || files::probe(&old_root.join("config.toml")) != Some(Kind::File)
+    {
         return Ok(false);
     }
-    fs::create_dir_all(new_root)?;
-    let config = fs::read_to_string(old_root.join("config.toml"))?;
-    fs::write(new_root.join("config.toml"), with_new_machine(&config))?;
+    let guard = files::guard();
+    let _old = files::readable(old_root)?;
+    files::ensure_dir(new_root)?;
+    let config = guard.read_to_string(old_root.join("config.toml"))?;
+    guard.write(new_root.join("config.toml"), with_new_machine(&config))?;
     for name in KEPT {
         let from = old_root.join(name);
-        if from.is_dir() {
-            copy_dir(&from, &new_root.join(name))?;
-        } else if from.is_file() {
-            fs::copy(&from, new_root.join(name))?;
+        match guard.metadata(&from).map(|meta| meta.kind) {
+            Ok(Kind::Dir) => copy_dir(&from, &new_root.join(name))?,
+            Ok(Kind::File) => guard.copy(&from, new_root.join(name))?,
+            _ => {}
         }
     }
     Ok(true)
@@ -75,49 +84,18 @@ fn with_new_machine(config: &str) -> String {
 }
 
 fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
-    fs::create_dir_all(to)?;
-    for entry in fs::read_dir(from)? {
-        let entry = entry?;
-        let kind = entry.file_type()?;
+    let guard = files::guard();
+    files::ensure_dir(to)?;
+    for entry in guard.list_dir(from)? {
         // Links are not followed: the copy must not reach outside the folder.
-        if kind.is_dir() {
-            copy_dir(&entry.path(), &to.join(entry.file_name()))?;
-        } else if kind.is_file() {
-            fs::copy(entry.path(), to.join(entry.file_name()))?;
+        match entry.kind {
+            Kind::Dir => copy_dir(&entry.path, &to.join(&entry.name))?,
+            Kind::File => guard.copy(&entry.path, to.join(&entry.name))?,
+            _ => {}
         }
     }
     Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn copies_projects_and_renames_the_vm() {
-        let base = std::env::temp_dir().join(format!("hearth-legacy-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        let old = base.join("old");
-        fs::create_dir_all(old.join("projects")).unwrap();
-        fs::write(
-            old.join("config.toml"),
-            "# comment\n[vm]\nmachine = \"harness\"\n",
-        )
-        .unwrap();
-        fs::write(old.join("projects/demo.toml"), "name = \"demo\"\n").unwrap();
-        fs::write(old.join("daemon.log"), "old log").unwrap();
-
-        let new = base.join("new");
-        assert!(adopt_old_config(&old, &new).unwrap());
-        assert_eq!(
-            fs::read_to_string(new.join("config.toml")).unwrap(),
-            "# comment\n[vm]\nmachine = \"hearth\"\n"
-        );
-        assert!(new.join("projects/demo.toml").is_file());
-        assert!(!new.join("daemon.log").exists());
-        // Only once: an existing folder is never overwritten.
-        assert!(!adopt_old_config(&old, &new).unwrap());
-        assert!(old.join("config.toml").is_file());
-        fs::remove_dir_all(&base).unwrap();
-    }
-}
+mod tests;

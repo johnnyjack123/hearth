@@ -10,6 +10,7 @@ mod app_request;
 mod connect;
 mod daemon;
 mod doctor;
+mod files;
 mod host;
 mod host_cmd;
 mod idle;
@@ -429,7 +430,12 @@ enum Switch {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let result = run(cli);
+    // Nothing touches a file before the guard knows hearth's own folders.
+    let result = files::register_startup()
+        .map_err(anyhow::Error::from)
+        .and_then(|()| run(cli));
+    // Removes the guard's temporary folder.
+    let _ = hearth_core::files::guard().close();
     match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
@@ -441,7 +447,8 @@ fn main() -> ExitCode {
 }
 
 /// Takes the configuration of llm-harness (before 0.2.0) over once, unless
-/// a test runs with its own `HEARTH_HOME`.
+/// a test runs with its own `HEARTH_HOME`. The new folder is registered
+/// (and made) already; hearth-core lets the old one be read for the copy.
 fn adopt_old_config() {
     if std::env::var_os("HEARTH_HOME").is_some() {
         return;

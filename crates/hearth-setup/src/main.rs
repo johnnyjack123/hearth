@@ -6,16 +6,20 @@
 //! its tray icon to end. A program still running after that (`hearth run`
 //! in a terminal) is moved aside, which Windows allows, and keeps running
 //! from there; the next start takes the new one.
+//!
+//! Every file it touches goes through its file guard ([`files`]), which
+//! knows only that program folder.
 
 #[macro_use]
 mod lang;
+mod files;
 
-use std::fs;
 use std::io::{BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use fsguard::{Guard, Kind, MoveOptions, OpenMode, WriteOptions};
 use lang::tr;
 
 /// The programs, embedded by `build.rs`; empty outside release builds.
@@ -46,18 +50,24 @@ fn target_dir() -> Option<PathBuf> {
 /// How long the background service and its tray icon get to end.
 const STOP_WAIT: Duration = Duration::from_secs(30);
 
+/// How many names `replace` tries for a program it moves aside.
+const ASIDE_NAMES: u32 = 100;
+
+/// Replaces an existing file (a program by its new version).
+const REPLACE: MoveOptions = MoveOptions { overwrite: true };
+
 /// Whether a program file is running: Windows lets nobody open a running
-/// program for writing.
-fn in_use(path: &Path) -> bool {
-    path.is_file() && fs::OpenOptions::new().write(true).open(path).is_err()
+/// program for writing. Read and write, so nothing is created or cut.
+fn in_use(guard: &Guard, path: &Path) -> bool {
+    files::is_file(guard, path) && guard.open(path, OpenMode::ReadWrite).is_err()
 }
 
 /// Waits until none of `paths` runs any more, at most `limit`. Returns
 /// whether they all ended.
-fn wait_until_free(paths: &[PathBuf], limit: Duration) -> bool {
+fn wait_until_free(guard: &Guard, paths: &[PathBuf], limit: Duration) -> bool {
     let deadline = Instant::now() + limit;
     loop {
-        if !paths.iter().any(|path| in_use(path)) {
+        if !paths.iter().any(|path| in_use(guard, path)) {
             return true;
         }
         if Instant::now() >= deadline {
@@ -68,13 +78,13 @@ fn wait_until_free(paths: &[PathBuf], limit: Duration) -> bool {
 }
 
 /// Deletes programs moved aside by an earlier update, as far as they ended.
-fn remove_old(dir: &Path) {
-    let Ok(entries) = fs::read_dir(dir) else {
+fn remove_old(guard: &Guard, dir: &Path) {
+    let Ok(entries) = guard.list_dir(dir) else {
         return;
     };
-    for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().contains(".exe.old") {
-            let _ = fs::remove_file(entry.path());
+    for entry in entries {
+        if entry.kind == Kind::File && entry.name.to_string_lossy().contains(".exe.old") {
+            files::delete_leftover(guard, &entry.path);
         }
     }
 }
@@ -83,32 +93,51 @@ fn remove_old(dir: &Path) {
 /// leaves half a program behind. A running program cannot be replaced but
 /// can be renamed: it moves aside and keeps running from there. Returns
 /// whether it had to.
-fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+fn replace(guard: &Guard, path: &Path, bytes: &[u8]) -> Result<bool, String> {
     let fresh = path.with_extension("exe.new");
-    fs::write(&fresh, bytes)?;
-    if fs::rename(&fresh, path).is_ok() {
+    // In place: `*.exe.new` is the staging file already, and a broken one
+    // keeps the name the next run overwrites and `hearth uninstall` knows.
+    let in_place = WriteOptions {
+        atomic: false,
+        ..WriteOptions::default()
+    };
+    guard
+        .write_with(&fresh, bytes, in_place)
+        .map_err(|e| e.to_string())?;
+    if guard.rename_with(&fresh, path, REPLACE).is_ok() {
         return Ok(false);
     }
-    let aside = (1..)
+    // Only a name the guard says is free; any doubt takes the next one.
+    let aside = (1..=ASIDE_NAMES)
         .map(|n| path.with_extension(format!("exe.old{n}")))
-        .find(|candidate| !candidate.exists())
-        .expect("a free name");
-    let moved = fs::rename(path, &aside).and_then(|()| fs::rename(&fresh, path));
+        .find(|candidate| matches!(guard.exists(candidate), Ok(false)));
+    let moved = match aside {
+        Some(aside) => guard
+            .rename(path, &aside)
+            .and_then(|()| guard.rename_with(&fresh, path, REPLACE))
+            .map_err(|e| e.to_string()),
+        None => Err(tr(
+            "kein freier Name, um das laufende Programm beiseitezulegen",
+            "no free name to move the running program aside",
+        )
+        .to_owned()),
+    };
     if moved.is_err() {
-        let _ = fs::remove_file(&fresh);
+        files::delete_leftover(guard, &fresh);
     }
     moved.map(|()| true)
 }
 
-/// Puts `programs` into `dir`; stops a running background service of an
-/// earlier version first and waits for it and its tray icon to end.
-fn install_into(dir: &Path, programs: &[(&str, &[u8])]) -> Result<(), String> {
+/// Puts `programs` into `dir`, the program folder of `guard`; stops a
+/// running background service of an earlier version first and waits for
+/// it and its tray icon to end.
+fn install_into(guard: &Guard, dir: &Path, programs: &[(&str, &[u8])]) -> Result<(), String> {
     let harness = dir.join("hearth.exe");
-    if harness.is_file() {
+    if files::is_file(guard, &harness) {
         // The service holds its programs open; setup starts it again.
         let _ = Command::new(&harness).args(["daemon", "stop"]).status();
         let service = [harness.clone(), dir.join("hearthd.exe")];
-        if service.iter().any(|program| in_use(program)) {
+        if service.iter().any(|program| in_use(guard, program)) {
             println!(
                 "{}",
                 tr(
@@ -116,7 +145,7 @@ fn install_into(dir: &Path, programs: &[(&str, &[u8])]) -> Result<(), String> {
                     "Waiting for the background service to end …"
                 )
             );
-            if !wait_until_free(&service, STOP_WAIT) {
+            if !wait_until_free(guard, &service, STOP_WAIT) {
                 println!(
                     "{}",
                     tr(
@@ -129,11 +158,10 @@ fn install_into(dir: &Path, programs: &[(&str, &[u8])]) -> Result<(), String> {
             }
         }
     }
-    fs::create_dir_all(dir)
-        .map_err(|e| tr!("{} anlegen: {e}", "Creating {}: {e}", dir.display()))?;
-    remove_old(dir);
+    // The guard made the folder when it registered it.
+    remove_old(guard, dir);
     for (name, bytes) in programs {
-        replace(&dir.join(name), bytes).map_err(|e| {
+        replace(guard, &dir.join(name), bytes).map_err(|e| {
             tr!(
                 "{name} lässt sich nicht ersetzen ({e}).",
                 "{name} cannot be replaced ({e})."
@@ -143,7 +171,7 @@ fn install_into(dir: &Path, programs: &[(&str, &[u8])]) -> Result<(), String> {
     Ok(())
 }
 
-fn install(dir: &Path) -> Result<(), String> {
+fn install(guard: &Guard, dir: &Path) -> Result<(), String> {
     if PROGRAMS.iter().any(|(_, bytes)| bytes.is_empty()) {
         return Err(tr(
             "Dieser Build enthält keine Programme; das Einrichtungsprogramm kommt aus dem \
@@ -153,18 +181,18 @@ fn install(dir: &Path) -> Result<(), String> {
         )
         .to_owned());
     }
-    install_into(dir, &PROGRAMS)
+    install_into(guard, dir, &PROGRAMS)
 }
 
 /// Programs of `names` that are not in `dir`. Windows Defender sometimes
 /// takes an unsigned program for malware (a guess of its machine learning,
 /// `…!ml`) and deletes it, often a minute after it was written; setup then
 /// cannot start, and the background service neither.
-fn missing<'a>(dir: &Path, names: &[&'a str]) -> Vec<&'a str> {
+fn missing<'a>(guard: &Guard, dir: &Path, names: &[&'a str]) -> Vec<&'a str> {
     names
         .iter()
         .copied()
-        .filter(|name| !dir.join(name).is_file())
+        .filter(|name| !files::is_file(guard, &dir.join(name)))
         .collect()
 }
 
@@ -220,25 +248,44 @@ fn main() {
         wait_for_enter();
         std::process::exit(1);
     };
-    if let Err(error) = install(&dir) {
+    let guard = match files::guard(&dir) {
+        Ok(guard) => guard,
+        Err(error) => {
+            println!(
+                "✗ {}",
+                tr!("{} anlegen: {error}", "Creating {}: {error}", dir.display())
+            );
+            wait_for_enter();
+            std::process::exit(1);
+        }
+    };
+    let code = run(&guard, &dir);
+    // Removes fsguard's private temp folder, should anything have made one.
+    let _ = guard.close();
+    std::process::exit(code);
+}
+
+/// Installs into `dir` and runs `hearth setup`; returns the exit code.
+fn run(guard: &Guard, dir: &Path) -> i32 {
+    if let Err(error) = install(guard, dir) {
         println!("✗ {error}");
         wait_for_enter();
-        std::process::exit(1);
+        return 1;
     }
     println!(
         "{}",
         tr!("✓ Programme in {}\n", "✓ Programs in {}\n", dir.display())
     );
-    let gone = missing(&dir, &program_names());
+    let gone = missing(guard, dir, &program_names());
     if !gone.is_empty() {
         println!("{}", quarantine_hint(&gone));
         wait_for_enter();
-        std::process::exit(1);
+        return 1;
     }
     let status = Command::new(dir.join("hearth.exe")).arg("setup").status();
     let ok = status.is_ok_and(|s| s.success());
     // Defender may strike only once setup started the programs.
-    let gone = missing(&dir, &program_names());
+    let gone = missing(guard, dir, &program_names());
     if !gone.is_empty() {
         println!("\n{}", quarantine_hint(&gone));
     } else if !ok {
@@ -253,70 +300,8 @@ fn main() {
         );
     }
     wait_for_enter();
-    std::process::exit(i32::from(!ok || !gone.is_empty()));
+    i32::from(!ok || !gone.is_empty())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names_programs_that_vanished() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("hearthd.exe"), b"x").unwrap();
-        let names = ["hearth.exe", "hearthd.exe", "hearth-vmd.exe"];
-        assert_eq!(
-            missing(dir.path(), &names),
-            ["hearth.exe", "hearth-vmd.exe"]
-        );
-        let hint = quarantine_hint(&["hearth.exe"]);
-        assert!(hint.contains("hearth.exe fehlt"), "{hint}");
-        assert!(hint.contains("Schutzverlauf"), "{hint}");
-        assert!(!hint.contains("  Schadsoftware"), "{hint}");
-    }
-
-    // Runs a copy of Windows' ping; the setup program exists for Windows only.
-    #[cfg(windows)]
-    #[test]
-    fn running_programs_move_aside_instead_of_failing() {
-        let dir = tempfile::tempdir().unwrap();
-        // A copy of ping stands in for a harness that still runs.
-        let running = dir.path().join("hearthd.exe");
-        let system = std::env::var_os("SystemRoot")
-            .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
-        fs::copy(system.join("System32").join("PING.EXE"), &running).unwrap();
-        let mut child = Command::new(&running)
-            .args(["-n", "30", "127.0.0.1"])
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        std::thread::sleep(Duration::from_millis(300));
-        assert!(in_use(&running));
-        assert!(!wait_until_free(
-            std::slice::from_ref(&running),
-            Duration::from_millis(300)
-        ));
-
-        let installed = install_into(
-            dir.path(),
-            &[("hearthd.exe", b"neu"), ("hearth-vmd.exe", b"vmd")],
-        );
-        assert_eq!(installed, Ok(()));
-        assert_eq!(fs::read(&running).unwrap(), b"neu");
-        assert_eq!(fs::read(dir.path().join("hearth-vmd.exe")).unwrap(), b"vmd");
-        let aside = dir.path().join("hearthd.exe.old1");
-        assert!(aside.exists());
-        assert!(!dir.path().join("hearthd.exe.new").exists());
-
-        // The next update deletes what moved aside once it ended.
-        child.kill().unwrap();
-        child.wait().unwrap();
-        assert!(wait_until_free(
-            std::slice::from_ref(&aside),
-            Duration::from_secs(5)
-        ));
-        install_into(dir.path(), &[("hearthd.exe", b"neuer")]).unwrap();
-        assert!(!aside.exists());
-        assert_eq!(fs::read(&running).unwrap(), b"neuer");
-    }
-}
+mod tests;

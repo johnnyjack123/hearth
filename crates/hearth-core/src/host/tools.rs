@@ -3,8 +3,9 @@
 //! by the policy; the texts go to the model, so they are English.
 
 use std::fmt::Write as _;
-use std::fs;
 use std::path::Path;
+
+use fsguard::{Guard, Kind, Op, WriteOptions};
 
 use super::ToolError;
 use super::policy::Policy;
@@ -45,16 +46,21 @@ fn shorten_line(line: &str) -> String {
 ///
 /// Missing file, folder, unreadable file.
 pub fn read(
+    guard: &Guard,
     path: &Path,
     shown: &str,
     offset: Option<usize>,
     limit: Option<usize>,
 ) -> Result<String, ToolError> {
-    let meta = fs::metadata(path).map_err(|error| ToolError::io(shown, &error))?;
-    if meta.is_dir() {
+    let meta = guard
+        .metadata(path)
+        .map_err(|error| ToolError::guard(shown, &error))?;
+    if meta.kind == Kind::Dir {
         return Err(ToolError::new(format!("{shown} is a folder; use list.")));
     }
-    let bytes = fs::read(path).map_err(|error| ToolError::io(shown, &error))?;
+    let bytes = guard
+        .read(path)
+        .map_err(|error| ToolError::guard(shown, &error))?;
     if is_binary(&bytes) {
         return Ok(format!(
             "{shown} is a binary file ({} bytes); it is not shown.",
@@ -95,25 +101,34 @@ pub fn read(
     Ok(out)
 }
 
-/// Creates or replaces a file, with missing folders.
+/// Creates or replaces a file, with missing folders. Atomic: readers see
+/// the old or the new content, and a hard link is replaced, not written
+/// through.
 ///
 /// # Errors
 ///
-/// Too large, or the disk refuses.
-pub fn write(path: &Path, shown: &str, content: &str) -> Result<String, ToolError> {
+/// Too large, or the guard or the disk refuses.
+pub fn write(guard: &Guard, path: &Path, shown: &str, content: &str) -> Result<String, ToolError> {
     if content.len() > WRITE_BYTES {
         return Err(ToolError::new(format!(
             "The content is larger than {WRITE_BYTES} bytes."
         )));
     }
-    if path.is_dir() {
-        return Err(ToolError::new(format!("{shown} is a folder.")));
-    }
-    let existed = path.exists();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| ToolError::io(shown, &error))?;
-    }
-    fs::write(path, content).map_err(|error| ToolError::io(shown, &error))?;
+    let existed = match guard.metadata(path) {
+        Ok(meta) if meta.kind == Kind::Dir => {
+            return Err(ToolError::new(format!("{shown} is a folder.")));
+        }
+        Ok(_) => true,
+        Err(error) if error.code() == fsguard::Code::NotFound => false,
+        Err(error) => return Err(ToolError::guard(shown, &error)),
+    };
+    let options = WriteOptions {
+        create_parents: true,
+        ..WriteOptions::default()
+    };
+    guard
+        .write_with(path, content, options)
+        .map_err(|error| ToolError::guard(shown, &error))?;
     let lines = content.lines().count();
     Ok(format!(
         "{} {shown} ({lines} lines, {} bytes).",
@@ -140,18 +155,27 @@ pub struct Replacement {
 /// # Errors
 ///
 /// A passage missing or ambiguous, overlaps, a binary or too large file.
-pub fn edit(path: &Path, shown: &str, edits: &[Replacement]) -> Result<String, ToolError> {
+pub fn edit(
+    guard: &Guard,
+    path: &Path,
+    shown: &str,
+    edits: &[Replacement],
+) -> Result<String, ToolError> {
     if edits.is_empty() {
         return Err(ToolError::new("No edits given."));
     }
-    let meta = fs::metadata(path).map_err(|error| ToolError::io(shown, &error))?;
-    if meta.len() > SCAN_BYTES {
+    let meta = guard
+        .metadata(path)
+        .map_err(|error| ToolError::guard(shown, &error))?;
+    if meta.size > SCAN_BYTES {
         return Err(ToolError::new(format!(
             "{shown} is too large to edit ({} bytes).",
-            meta.len()
+            meta.size
         )));
     }
-    let bytes = fs::read(path).map_err(|error| ToolError::io(shown, &error))?;
+    let bytes = guard
+        .read(path)
+        .map_err(|error| ToolError::guard(shown, &error))?;
     if is_binary(&bytes) {
         return Err(ToolError::new(format!("{shown} is a binary file.")));
     }
@@ -220,7 +244,9 @@ pub fn edit(path: &Path, shown: &str, edits: &[Replacement]) -> Result<String, T
             "The result would be larger than {WRITE_BYTES} bytes."
         )));
     }
-    fs::write(path, &result).map_err(|error| ToolError::io(shown, &error))?;
+    guard
+        .write(path, &result)
+        .map_err(|error| ToolError::guard(shown, &error))?;
     Ok(format!("Edited {shown}:\n{summary}"))
 }
 
@@ -229,21 +255,21 @@ pub fn edit(path: &Path, shown: &str, edits: &[Replacement]) -> Result<String, T
 /// # Errors
 ///
 /// Missing or unreadable folder.
-pub fn list(path: &Path, shown: &str) -> Result<String, ToolError> {
-    let entries = fs::read_dir(path).map_err(|error| ToolError::io(shown, &error))?;
+pub fn list(guard: &Guard, path: &Path, shown: &str) -> Result<String, ToolError> {
+    // Version control is left out: the guard never shows `.git`.
+    let entries = guard
+        .list_dir(path)
+        .map_err(|error| ToolError::guard(shown, &error))?;
     let mut rows: Vec<(bool, String, String)> = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        if kind.is_dir() {
-            rows.push((true, name.to_lowercase(), format!("{name}/")));
-        } else if kind.is_symlink() {
-            rows.push((false, name.to_lowercase(), format!("{name} (link)")));
-        } else {
-            let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
-            rows.push((false, name.to_lowercase(), format!("{name}  {size} B")));
+    for entry in entries {
+        let name = entry.name.to_string_lossy().into_owned();
+        match entry.kind {
+            Kind::Dir => rows.push((true, name.to_lowercase(), format!("{name}/"))),
+            Kind::Link => rows.push((false, name.to_lowercase(), format!("{name} (link)"))),
+            _ => {
+                let size = guard.metadata(&entry.path).map_or(0, |meta| meta.size);
+                rows.push((false, name.to_lowercase(), format!("{name}  {size} B")));
+            }
         }
     }
     if rows.is_empty() {
@@ -265,8 +291,14 @@ pub fn list(path: &Path, shown: &str) -> Result<String, ToolError> {
 /// Walks files below `dir` as git would see them: `.gitignore` and
 /// `.git/info/exclude` apply (also without a repository), `.git` itself is
 /// skipped, links are not followed.
-fn walk(dir: &Path) -> impl Iterator<Item = ignore::DirEntry> {
-    ignore::WalkBuilder::new(dir)
+///
+/// The `ignore` crate lists the folders itself, so the guard is asked
+/// first whether `dir` may be listed; files are then read through it.
+fn walk(guard: &Guard, dir: &Path) -> Result<impl Iterator<Item = ignore::DirEntry>, ToolError> {
+    guard
+        .check(Op::ListDir, dir, None)
+        .map_err(|error| ToolError::guard(&dir.display().to_string(), &error))?;
+    Ok(ignore::WalkBuilder::new(dir)
         .hidden(false)
         .git_global(false)
         .require_git(false)
@@ -274,7 +306,7 @@ fn walk(dir: &Path) -> impl Iterator<Item = ignore::DirEntry> {
         .filter_entry(|entry| entry.file_name() != ".git")
         .build()
         .flatten()
-        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))) // fsguard: allow(FileType of a walked entry, not a path query)
 }
 
 /// Where a search starts: its path relative to the project folder if
@@ -309,7 +341,12 @@ fn shown_path(base: Option<&str>, dir: &Path, path: &Path) -> (String, bool) {
 /// # Errors
 ///
 /// An invalid pattern.
-pub fn find(policy: &Policy, dir: &Path, pattern: &str) -> Result<String, ToolError> {
+pub fn find(
+    guard: &Guard,
+    policy: &Policy,
+    dir: &Path,
+    pattern: &str,
+) -> Result<String, ToolError> {
     let pattern = pattern.trim();
     let full = if pattern.contains('/') {
         pattern.to_owned()
@@ -325,7 +362,7 @@ pub fn find(policy: &Policy, dir: &Path, pattern: &str) -> Result<String, ToolEr
     let base = base_of(policy, dir);
     let mut found = Vec::new();
     let mut more = 0usize;
-    for entry in walk(dir) {
+    for entry in walk(guard, dir)? {
         let Ok(relative) = entry.path().strip_prefix(dir) else {
             continue;
         };
@@ -369,6 +406,7 @@ pub struct GrepOptions {
 ///
 /// An invalid pattern or glob.
 pub fn grep(
+    guard: &Guard,
     policy: &Policy,
     target: &Path,
     pattern: &str,
@@ -401,10 +439,15 @@ pub fn grep(
         }
         None => None,
     };
-    let (dir, files): (&Path, Vec<std::path::PathBuf>) = if target.is_file() {
+    let single = guard
+        .metadata(target)
+        .map_err(|error| ToolError::guard(&target.display().to_string(), &error))?
+        .kind
+        == Kind::File;
+    let (dir, files): (&Path, Vec<std::path::PathBuf>) = if single {
         (target.parent().unwrap_or(target), vec![target.to_owned()])
     } else {
-        let files = walk(target)
+        let files = walk(guard, target)?
             .filter(|entry| {
                 let relative = entry.path().strip_prefix(target).unwrap_or(entry.path());
                 let relative = relative.to_string_lossy().replace('\\', "/");
@@ -433,10 +476,13 @@ pub fn grep(
             skipped_secrets += 1;
             continue;
         }
-        if fs::metadata(&file).map_or(true, |meta| meta.len() > SCAN_BYTES) {
+        if guard
+            .metadata(&file)
+            .map_or(true, |meta| meta.size > SCAN_BYTES)
+        {
             continue;
         }
-        let Ok(bytes) = fs::read(&file) else {
+        let Ok(bytes) = guard.read(&file) else {
             continue;
         };
         if is_binary(&bytes) {

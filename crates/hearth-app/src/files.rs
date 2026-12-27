@@ -8,9 +8,10 @@
 //!   request of a second start to come to the front;
 //! - the system's font folders, read only.
 //!
-//! The app also changes the configuration through `hearth-core` (project
-//! switches, answers to questions); that library opens its files itself
-//! and is not behind this guard.
+//! The app also has `hearth-core` read the configuration and change a few
+//! things in it (project switches, answers to questions, taking back what a
+//! chat was allowed). That library goes through its own guard, one per
+//! process; [`register_core`] gives it no more than that.
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -44,6 +45,22 @@ const DENY: &[&str] = &[
     "*.pfx",
     "tokens.json",
 ];
+
+/// Registers with hearth-core's guard what the app has hearth-core do:
+/// read the configuration without secrets, change existing project files
+/// (the switches on the Projects page), and leave answers and revocations
+/// for the background service. Everything else in the configuration stays
+/// the CLI's and the service's.
+pub fn register_core(config: &ConfigDir) -> hearth_core::Result<()> {
+    use hearth_core::files::{self, Perms};
+    use hearth_core::host::inbox::{DECISIONS_DIR, REVOKE_DIR};
+    files::allow_denying(config.root(), Perms::READ_ONLY, DENY)?;
+    files::allow_denying(&config.projects_dir(), Perms::READ | Perms::MODIFY, DENY)?;
+    for dir in [DECISIONS_DIR, REVOKE_DIR] {
+        files::allow_created(&config.root().join(dir), Perms::READ | Perms::CREATE)?;
+    }
+    Ok(())
+}
 
 /// The guard of the app for `config`. Creates the configuration folder
 /// and `desktop/` in it if they are missing.

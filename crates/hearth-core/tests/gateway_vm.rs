@@ -4,6 +4,7 @@
 //!
 //! Ignored by default; needs a running machine, both images and internet
 //! access: `cargo test -p hearth-core --test gateway_vm -- --ignored --nocapture`
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)] // fsguard: allow(tests set up folders around the guard)
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -112,6 +113,12 @@ fn http_status(output: &ExecOutput) -> String {
 #[ignore = "needs the running Podman machine, both images and internet access"]
 fn instances_reach_the_internet_only_through_the_gateway() {
     let machine = std::env::var("HEARTH_MACHINE").unwrap_or_else(|_| DEFAULT_MACHINE.into());
+    // What the programs register before they use hearth-core.
+    hearth_core::files::allow_created(
+        &hearth_core::paths::local_data_dir().unwrap(),
+        hearth_core::files::ALL,
+    )
+    .unwrap();
     let provider = PodmanProvider::for_machine(&machine).unwrap();
     for image in [BASE_IMAGE, GATEWAY_IMAGE] {
         assert_eq!(
@@ -395,6 +402,12 @@ const FIXTURES: &str = concat!(
 #[ignore = "needs the running Podman machine, both images and internet access"]
 fn llm_hearth_reaches_https_servers() {
     let machine = std::env::var("HEARTH_MACHINE").unwrap_or_else(|_| DEFAULT_MACHINE.into());
+    // What the programs register before they use hearth-core.
+    hearth_core::files::allow_created(
+        &hearth_core::paths::local_data_dir().unwrap(),
+        hearth_core::files::ALL,
+    )
+    .unwrap();
     let provider = PodmanProvider::for_machine(&machine).unwrap();
     for image in [BASE_IMAGE, GATEWAY_IMAGE] {
         assert_eq!(

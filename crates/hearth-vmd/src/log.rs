@@ -1,11 +1,10 @@
 //! `vmd.log` in the service directory; services have no console. In
 //! console mode the lines go to stdout as well.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use hearth_core::files::{self, MoveOptions};
 use hearth_core::vmd;
 
 /// Above this size the log starts over (keeping one old file).
@@ -18,19 +17,20 @@ pub fn echo() {
     ECHO.store(true, Ordering::Relaxed);
 }
 
-/// Appends a line with a UTC timestamp.
+/// Appends a line with a UTC timestamp. Lost until the service folder is
+/// registered with the file guard (`roots::register`).
 pub fn line(text: &str) {
     let line = format!("{} {text}\n", timestamp());
     if ECHO.load(Ordering::Relaxed) {
         print!("{line}");
     }
+    let guard = files::guard();
     let path = vmd::service_dir().join("vmd.log");
-    if fs::metadata(&path).is_ok_and(|m| m.len() > MAX_BYTES) {
-        let _ = fs::rename(&path, path.with_extension("log.old"));
+    if guard.metadata(&path).is_ok_and(|m| m.size > MAX_BYTES) {
+        let replace = MoveOptions { overwrite: true };
+        let _ = guard.rename_with(&path, path.with_extension("log.old"), replace);
     }
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = file.write_all(line.as_bytes());
-    }
+    let _ = guard.append(&path, line.as_bytes());
 }
 
 /// `YYYY-MM-DD HH:MM:SS` in UTC, without a date library.

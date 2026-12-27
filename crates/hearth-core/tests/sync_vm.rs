@@ -2,6 +2,7 @@
 //!
 //! Ignored by default; needs a running machine and a current base image:
 //! `cargo test -p hearth-core --test sync_vm -- --ignored --nocapture`
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)] // fsguard: allow(tests set up folders around the guard)
 
 use std::fs;
 use std::path::Path;
@@ -60,6 +61,12 @@ fn timed<T>(label: &str, f: impl FnOnce() -> T) -> T {
 #[ignore = "needs the running Podman machine and the built base image"]
 fn sync_round_trip_through_the_vm() {
     let machine = std::env::var("HEARTH_MACHINE").unwrap_or_else(|_| DEFAULT_MACHINE.into());
+    // What the programs register before they use hearth-core.
+    hearth_core::files::allow_created(
+        &hearth_core::paths::local_data_dir().unwrap(),
+        hearth_core::files::ALL,
+    )
+    .unwrap();
     let provider = PodmanProvider::for_machine(&machine).unwrap();
     assert_eq!(
         BASE_IMAGE.status(&provider).unwrap(),
@@ -76,6 +83,7 @@ fn sync_round_trip_through_the_vm() {
 
     // Host repository with one commit.
     let tmp = tempfile::tempdir().unwrap();
+    hearth_core::files::allow(tmp.path(), hearth_core::files::ALL).unwrap();
     let host_dir = tmp.path().join("repo");
     fs::create_dir_all(&host_dir).unwrap();
     git(&host_dir, &["init", "--quiet", "--initial-branch=main"]);

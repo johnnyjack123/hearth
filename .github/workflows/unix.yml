@@ -10,6 +10,7 @@ on:
       - crates/**
       - Cargo.toml
       - Cargo.lock
+      - clippy.toml
       - .github/workflows/unix.yml
   workflow_dispatch:
 

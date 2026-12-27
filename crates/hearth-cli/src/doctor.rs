@@ -65,7 +65,9 @@ fn check_server(global: &GlobalConfig, report: &mut Report) {
 /// when the configuration is broken.
 fn check_config(config: &ConfigDir, report: &mut Report) -> GlobalConfig {
     let root = config.root();
-    if !root.exists() {
+    // hearth makes the folder at every start (main.rs); without
+    // `config.toml` in it, nothing is set up yet.
+    if !hearth_core::files::is_file(&config.config_file()) {
         report.warn(tr!(
             "Konfiguration {} fehlt noch, es gelten die Standards (hearth project add legt sie an)",
             "Configuration {} does not exist yet, the defaults apply (hearth project add creates it)",

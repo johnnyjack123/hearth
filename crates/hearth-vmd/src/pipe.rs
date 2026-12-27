@@ -150,6 +150,16 @@ pub fn default_name() -> &'static str {
 mod tests {
     use super::*;
 
+    /// The client end of a named pipe, as the CLI opens it.
+    #[allow(clippy::disallowed_methods, clippy::disallowed_types)] // fsguard: allow(opens the client end of a named pipe, not a file)
+    fn connect(name: &str) -> io::Result<File> {
+        // fsguard: allow(opens the client end of a named pipe, not a file)
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(name)
+    }
+
     #[test]
     fn answers_requests_over_the_pipe() {
         let name = format!(r"\\.\pipe\hearth-vmd-test-{}", std::process::id());
@@ -165,11 +175,7 @@ mod tests {
         let ask = |line: &str| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             let mut pipe = loop {
-                match std::fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(&name)
-                {
+                match connect(&name) {
                     Ok(pipe) => break pipe,
                     Err(_) if std::time::Instant::now() < deadline => {
                         std::thread::sleep(std::time::Duration::from_millis(50));

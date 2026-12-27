@@ -6,6 +6,7 @@
 //!
 //! Network access (pnpm download, proxy behaviour) is not covered here because
 //! instances have no route out until the gateway exists.
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)] // fsguard: allow(tests set up folders around the guard)
 
 use std::collections::BTreeMap;
 
@@ -36,6 +37,12 @@ impl Drop for Cleanup<'_> {
 #[ignore = "needs the running Podman machine and the built base image"]
 fn base_image_in_hardened_instance() {
     let machine = std::env::var("HEARTH_MACHINE").unwrap_or_else(|_| DEFAULT_MACHINE.into());
+    // What the programs register before they use hearth-core.
+    hearth_core::files::allow_created(
+        &hearth_core::paths::local_data_dir().unwrap(),
+        hearth_core::files::ALL,
+    )
+    .unwrap();
     let provider = PodmanProvider::for_machine(&machine).unwrap();
     assert_eq!(
         BASE_IMAGE.status(&provider).unwrap(),

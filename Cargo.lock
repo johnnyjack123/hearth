@@ -1784,6 +1784,7 @@ version = "0.4.6"
 dependencies = [
  "anyhow",
  "clap",
+ "fsguard",
  "hearth-core",
  "libc",
  "native-tls",
@@ -1799,6 +1800,7 @@ dependencies = [
 name = "hearth-core"
 version = "0.4.6"
 dependencies = [
+ "fsguard",
  "getrandom 0.4.3",
  "globset",
  "hearth-gateway",
@@ -1831,6 +1833,7 @@ dependencies = [
 name = "hearth-setup"
 version = "0.4.6"
 dependencies = [
+ "fsguard",
  "tempfile",
  "windows-sys 0.61.2",
 ]
@@ -1839,9 +1842,11 @@ dependencies = [
 name = "hearth-vmd"
 version = "0.4.6"
 dependencies = [
+ "fsguard",
  "hearth-core",
  "serde",
  "serde_json",
+ "tempfile",
  "toml",
  "windows-sys 0.61.2",
 ]

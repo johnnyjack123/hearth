@@ -3,12 +3,12 @@
 //! tray only reads it; what the tray asks for goes through named events
 //! (`daemon::Instance`).
 
-use std::fs;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hearth_core::config::ConfigDir;
+use hearth_core::files;
 use hearth_core::tunnel::VmStatus;
 use serde::Serialize;
 
@@ -124,9 +124,9 @@ impl StatusFile {
         if *written == text {
             return;
         }
-        // Written aside and renamed, so the tray never reads half a file.
-        let temporary = self.path.with_extension("json.tmp");
-        if fs::write(&temporary, &text).is_ok() && fs::rename(&temporary, &self.path).is_ok() {
+        // The guard writes aside and renames, so the tray never reads half
+        // a file.
+        if files::guard().write(&self.path, &text).is_ok() {
             *written = text;
         }
     }
@@ -155,41 +155,9 @@ impl StatusFile {
 
 impl Drop for StatusFile {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        let _ = files::guard().delete_file(&self.path);
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_file_follows_every_change() {
-        let temp = tempfile::tempdir().unwrap();
-        let config = ConfigDir::new(temp.path().to_path_buf());
-        let file = StatusFile::new(&config, "http://pi:8085");
-        let read = || {
-            serde_json::from_str::<serde_json::Value>(
-                &fs::read_to_string(temp.path().join(FILE)).unwrap(),
-            )
-            .unwrap()
-        };
-        assert_eq!(read()["connection"], "connecting");
-        file.update(|s| {
-            s.connection = Connection::Connected;
-            s.vm = VmStatus::Running;
-        });
-        file.question("chat-1", 3, Some("example.com"));
-        let now = read();
-        assert_eq!(now["connection"], "connected");
-        assert_eq!(now["vm"], "running");
-        assert_eq!(now["questions"][0]["host"], "example.com");
-        file.question("chat-1", 3, None);
-        assert_eq!(read()["questions"].as_array().unwrap().len(), 0);
-        file.question("chat-2", 1, Some("a.example"));
-        file.session_ended("chat-2");
-        assert_eq!(read()["questions"].as_array().unwrap().len(), 0);
-        drop(file);
-        assert!(!temp.path().join(FILE).exists());
-    }
-}
+mod tests;

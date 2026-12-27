@@ -380,6 +380,8 @@ mod tests {
 
     #[test]
     fn replies_keep_the_vm_busy_until_they_end() {
+        // The in-use markers lie in hearth's data folder.
+        crate::files::allow_data_dir();
         let idle = Idle::new("hearth-test-idle");
         idle.begin("a");
         idle.begin("b");
@@ -397,7 +399,7 @@ mod tests {
         assert_eq!(idle.usage().0, 0);
         assert!(lock(&idle.usage).marker.is_none());
         if let Ok(dir) = busy::dir("hearth-test-idle") {
-            let _ = std::fs::remove_dir(dir);
+            let _ = hearth_core::files::guard().delete_dir(dir);
         }
     }
 

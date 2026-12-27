@@ -6,6 +6,7 @@
 //! `cargo test -p hearth-cli --test terminal_vm -- --ignored --nocapture`
 
 #![cfg(windows)]
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)] // fsguard: allow(tests set up folders around the guard)
 
 use std::fs;
 use std::io::{Read, Write};
@@ -137,7 +138,18 @@ struct TestProject {
     _cleanup: Cleanup,
 }
 
+/// The provider of hearth-core keeps podman's home in hearth's data folder,
+/// which only `main` registers in the program itself.
+fn allow_data_dir() {
+    hearth_core::files::allow_created(
+        &hearth_core::paths::local_data_dir().unwrap(),
+        hearth_core::files::ALL,
+    )
+    .unwrap();
+}
+
 fn test_project(prefix: &str) -> TestProject {
+    allow_data_dir();
     let machine = std::env::var("HEARTH_MACHINE").unwrap_or_else(|_| DEFAULT_MACHINE.into());
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
@@ -175,6 +187,7 @@ fn test_project(prefix: &str) -> TestProject {
 
 /// A folder that is neither a git repository nor a project yet.
 fn empty_folder(prefix: &str) -> TestProject {
+    allow_data_dir();
     let machine = std::env::var("HEARTH_MACHINE").unwrap_or_else(|_| DEFAULT_MACHINE.into());
     let tmp = tempfile::tempdir().unwrap();
     let folder = format!("{prefix}-{}", std::process::id());

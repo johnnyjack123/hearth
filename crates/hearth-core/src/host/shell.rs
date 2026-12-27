@@ -48,7 +48,7 @@ impl Shell {
             .into_iter()
             .flatten()
             .map(|dir| dir.join("Git").join("bin").join("bash.exe"))
-            .find(|path| path.is_file());
+            .find(|path| crate::files::probe(path) == Some(crate::files::Kind::File));
             if let Some(program) = git_bash {
                 return Shell {
                     program,
@@ -73,7 +73,7 @@ impl Shell {
             let bash = ["/bin/bash", "/usr/bin/bash", "/usr/local/bin/bash"]
                 .into_iter()
                 .map(PathBuf::from)
-                .find(|path| path.is_file());
+                .find(|path| crate::files::probe(path) == Some(crate::files::Kind::File));
             match bash {
                 Some(program) => Shell {
                     program,

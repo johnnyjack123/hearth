@@ -3,13 +3,13 @@
 //! asks, or `hearth app approve <id>` in a terminal. Until then nothing of
 //! the file leaves the computer.
 
-use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context as _;
 use hearth_core::app_file::FileInfo;
 use hearth_core::config::ConfigDir;
+use hearth_core::files;
 use serde::{Deserialize, Serialize};
 
 use crate::merge_request::{new_id, valid};
@@ -51,7 +51,7 @@ pub fn create(
     info: FileInfo,
 ) -> anyhow::Result<FileRequest> {
     let dir = dir(config);
-    fs::create_dir_all(&dir).with_context(|| format!("{} anlegen", dir.display()))?;
+    hearth_core::files::ensure_dir(&dir).with_context(|| format!("{} anlegen", dir.display()))?;
     let others: Vec<FileRequest> = list(config)
         .into_iter()
         .filter(|request| {
@@ -80,7 +80,8 @@ pub fn create(
             .map_or(0, |d| d.as_secs()),
     };
     let file = dir.join(format!("{}.json", request.id));
-    fs::write(&file, serde_json::to_vec_pretty(&request)?)
+    files::guard()
+        .write(&file, serde_json::to_vec_pretty(&request)?)
         .with_context(|| format!("{} schreiben", file.display()))?;
     Ok(request)
 }
@@ -91,7 +92,9 @@ pub fn load(config: &ConfigDir, id: &str) -> Option<FileRequest> {
     if !valid(&id) {
         return None;
     }
-    let bytes = fs::read(dir(config).join(format!("{id}.json"))).ok()?;
+    let bytes = files::guard()
+        .read(dir(config).join(format!("{id}.json")))
+        .ok()?;
     serde_json::from_slice::<FileRequest>(&bytes)
         .ok()
         .filter(|request| request.id == id)
@@ -99,12 +102,12 @@ pub fn load(config: &ConfigDir, id: &str) -> Option<FileRequest> {
 
 /// All waiting requests, oldest first; unreadable files are skipped.
 pub fn list(config: &ConfigDir) -> Vec<FileRequest> {
-    let Ok(entries) = fs::read_dir(dir(config)) else {
+    let Ok(paths) = crate::files::files_in(&dir(config)) else {
         return Vec::new();
     };
-    let mut requests: Vec<FileRequest> = entries
-        .flatten()
-        .filter_map(|entry| fs::read(entry.path()).ok())
+    let mut requests: Vec<FileRequest> = paths
+        .into_iter()
+        .filter_map(|path| files::guard().read(path).ok())
         .filter_map(|bytes| serde_json::from_slice::<FileRequest>(&bytes).ok())
         .filter(|request| valid(&request.id))
         .collect();
@@ -115,34 +118,9 @@ pub fn list(config: &ConfigDir) -> Vec<FileRequest> {
 /// Removes the request, if it exists.
 pub fn remove(config: &ConfigDir, id: &str) {
     if valid(id) {
-        let _ = fs::remove_file(dir(config).join(format!("{id}.json")));
+        let _ = files::guard().delete_file(dir(config).join(format!("{id}.json")));
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use hearth_core::app_file::FileKind;
-
-    use super::*;
-
-    #[test]
-    fn requests_wait_replace_each_other_by_name_and_are_limited() {
-        let temp = tempfile::tempdir().unwrap();
-        let config = ConfigDir::new(temp.path().to_path_buf());
-        let info = FileInfo {
-            kind: FileKind::Zip,
-            size: 3,
-        };
-        let first = create(&config, "tool", "Tool", "C:/t.zip", info).unwrap();
-        assert_eq!(load(&config, &first.id.to_lowercase()).unwrap(), first);
-        let second = create(&config, "tool", "Tool 2", "C:/t2.zip", info).unwrap();
-        assert_eq!(list(&config), vec![second.clone()]);
-        for n in 1..MAX_PENDING {
-            create(&config, &format!("tool{n}"), "T", "C:/x.zip", info).unwrap();
-        }
-        assert!(create(&config, "one-more", "T", "C:/x.zip", info).is_err());
-        remove(&config, &second.id);
-        assert!(load(&config, &second.id).is_none());
-        assert!(load(&config, "../../x").is_none());
-    }
-}
+mod tests;

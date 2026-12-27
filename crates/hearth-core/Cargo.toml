@@ -19,10 +19,10 @@ thiserror.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
 ureq.workspace = true
-tempfile.workspace = true
 ignore.workspace = true
 globset.workspace = true
 regex.workspace = true
+fsguard.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
@@ -43,3 +43,8 @@ native-tls = { workspace = true, features = ["vendored"] }
 # expected texts are German (lang.rs).
 test-german = []
 
+[dev-dependencies]
+# assert_confined: fsguard's probes against a mirror of the roots.
+fsguard = { workspace = true, features = ["testing"] }
+# Test fixtures only; hearth's own temporary folders come from the guard.
+tempfile.workspace = true

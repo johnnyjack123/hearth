@@ -19,6 +19,10 @@ keyring = { version = "3.6", features = ["windows-native", "apple-native", "linu
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tempfile = "3.27.0"
+# Every file access of hearth goes through its guard (hearth-core/src/files.rs).
+# Pinned by the commit of the release; the comment is for Renovate and
+# fsguard-update.yml.
+fsguard = { git = "https://github.com/johnnyjack123/fsguard", rev = "e87a538a2387a3b1158b54f274f3964a7fe098e9" } # v1.0.0
 thiserror = "2.0.21"
 toml = "1.1.8"
 toml_edit = "0.25.17"

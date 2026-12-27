@@ -5,10 +5,10 @@
 //! messages. Bundles written in the container are untrusted, hence the size
 //! limit and strict validation.
 
-use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
+use crate::files::{self, OpenMode};
 use crate::lang::tr;
 use crate::{Error, Result, tr};
 
@@ -27,8 +27,9 @@ pub struct BundleHeader {
 impl BundleHeader {
     /// Reads and validates the header of the bundle at `path`.
     pub fn read(path: &Path) -> Result<Self> {
-        let file = File::open(path)
-            .map_err(|e| Error::io(tr!("{} öffnen", "opening {}", path.display()), e))?;
+        let file = files::guard()
+            .open(path, OpenMode::Read)
+            .map_err(|e| files::error(tr!("{} öffnen", "opening {}", path.display()), e))?;
         Self::parse(BufReader::new(file.take(MAX_HEADER_BYTES))).map_err(|reason| {
             Error::Sync(tr!(
                 "Bundle {} ist ungültig: {reason}",

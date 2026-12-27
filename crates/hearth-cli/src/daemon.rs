@@ -226,10 +226,11 @@ mod sys {
 
 #[cfg(not(windows))]
 mod sys {
-    use std::fs::{self, File, OpenOptions};
+    use std::fs::{File, TryLockError};
     use std::path::{Path, PathBuf};
 
     use hearth_core::config::ConfigDir;
+    use hearth_core::files::{self, OpenMode, Perms};
 
     /// Held (locked) by the running service.
     pub fn lock_path(config: &ConfigDir) -> PathBuf {
@@ -249,36 +250,54 @@ mod sys {
 
     /// Locks the service's file; `None` if another process holds it.
     pub fn lock(config: &ConfigDir) -> std::io::Result<Option<File>> {
-        fs::create_dir_all(config.root())?;
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(lock_path(config))?;
+        // Appending makes the file if missing and never empties it; the
+        // configuration folder exists since `main` registered it.
+        let file = files::guard().open(lock_path(config), OpenMode::Append)?;
         match file.try_lock() {
             Ok(()) => Ok(Some(file)),
-            Err(fs::TryLockError::WouldBlock) => Ok(None),
-            Err(fs::TryLockError::Error(error)) => Err(error),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error),
         }
     }
 
     /// Whether some process holds the lock. The lock goes with the process,
     /// also after a crash.
     pub fn locked(config: &ConfigDir) -> bool {
-        let Ok(file) = OpenOptions::new().write(true).open(lock_path(config)) else {
+        let Ok(file) = files::guard().open(lock_path(config), OpenMode::ReadWrite) else {
             return false;
         };
-        matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock))
+        matches!(file.try_lock(), Err(TryLockError::WouldBlock))
     }
 
     /// Takes a request file; true if it was there.
     pub fn take(path: &Path) -> bool {
-        fs::remove_file(path).is_ok()
+        files::guard().delete_file(path).is_ok()
+    }
+
+    /// Whether a request file is there.
+    pub fn requested(path: &Path) -> bool {
+        files::is_file(path)
     }
 
     /// Leaves a request file for the service.
     pub fn request(path: &Path) -> bool {
-        fs::write(path, b"").is_ok()
+        files::guard().write(path, b"").is_ok()
+    }
+
+    /// Lets this process use the folder of the autostart entry (outside
+    /// hearth's folders) with `perms`: reading for `hearth daemon`,
+    /// creating and changing for `install` (the folder is made if
+    /// missing), deleting for `uninstall`. The other entries there belong
+    /// to other programs; only [`autostart_path`] is ever touched.
+    pub fn allow_autostart_dir(path: &Path, perms: Perms) -> bool {
+        let Some(dir) = path.parent() else {
+            return false;
+        };
+        if perms.contains(Perms::CREATE) {
+            files::allow_created(dir, perms).is_ok()
+        } else {
+            files::probe(dir) == Some(files::Kind::Dir) && files::allow(dir, perms).is_ok()
+        }
     }
 
     /// Where the autostart entry lives: an XDG autostart file on Linux, a
@@ -416,7 +435,7 @@ impl Instance {
         #[cfg(not(windows))]
         {
             // Stays until the service ends, like the manual-reset event.
-            self.stop.exists()
+            sys::requested(&self.stop)
         }
     }
 }
@@ -441,7 +460,9 @@ fn launcher() -> anyhow::Result<PathBuf> {
     } else {
         "hearthd"
     });
-    if !launcher.exists() {
+    // Next to this program, outside the guard's folders: `probe` only asks
+    // whether it is there.
+    if hearth_core::files::probe(&launcher).is_none() {
         bail!(tr!(
             "{} fehlt neben hearth. Mit `cargo build` entsteht es mit.",
             "{} is missing next to hearth. `cargo build` builds it as well.",
@@ -535,10 +556,19 @@ pub fn install(config: &ConfigDir) -> anyhow::Result<bool> {
         let path = sys::autostart_path().ok_or_else(|| {
             anyhow::anyhow!(tr("Kein Home-Ordner gefunden", "No home folder found"))
         })?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+        let perms = hearth_core::files::Perms::CREATE | hearth_core::files::Perms::MODIFY;
+        if !sys::allow_autostart_dir(&path, perms) {
+            bail!(tr!(
+                "Der Ordner von {} lässt sich nicht anlegen",
+                "The folder of {} cannot be created",
+                path.display()
+            ));
         }
-        std::fs::write(&path, sys::autostart_entry(&launcher))?;
+        hearth_core::files::guard()
+            .write(&path, sys::autostart_entry(&launcher))
+            .map_err(|e| {
+                hearth_core::files::error(tr!("{} schreiben", "Writing {}", path.display()), e)
+            })?;
     }
     start(config)
 }
@@ -548,8 +578,10 @@ pub fn uninstall(config: &ConfigDir) -> bool {
     #[cfg(windows)]
     sys::remove_autostart(RUN_VALUE);
     #[cfg(not(windows))]
-    if let Some(path) = sys::autostart_path() {
-        let _ = std::fs::remove_file(path);
+    if let Some(path) = sys::autostart_path()
+        && sys::allow_autostart_dir(&path, hearth_core::files::Perms::DELETE)
+    {
+        let _ = hearth_core::files::guard().delete_file(path);
     }
     stop(config)
 }
@@ -563,14 +595,17 @@ pub fn autostart() -> Option<String> {
     #[cfg(not(windows))]
     {
         sys::autostart_path()
-            .filter(|path| path.exists())
+            .filter(|path| {
+                sys::allow_autostart_dir(path, hearth_core::files::Perms::READ)
+                    && hearth_core::files::is_file(path)
+            })
             .map(|path| path.display().to_string())
     }
 }
 
 /// The last lines of the service's log.
 pub fn log_tail(path: &Path, lines: usize) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Ok(text) = hearth_core::files::guard().read_to_string(path) else {
         return Vec::new();
     };
     let all: Vec<&str> = text.lines().collect();
@@ -698,6 +733,9 @@ pub fn run(
             });
             let code =
                 crate::connect::serve_forever(config, machine, crate::connect::Mode::Background);
+            // `exit` skips the end of `main`, which removes the guard's
+            // temporary folder.
+            let _ = hearth_core::files::guard().close();
             std::process::exit(code);
         }
     }

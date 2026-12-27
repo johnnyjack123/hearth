@@ -239,7 +239,8 @@ mod tests {
 
     #[test]
     fn names_the_apps_and_where_more_come_from() {
-        let config = crate::config::ConfigDir::new(PathBuf::from("does-not-exist"));
+        let dir = crate::files::testing::test_dir();
+        let config = crate::config::ConfigDir::new(dir.path().join("does-not-exist"));
         let catalog = config.apps().unwrap();
         let apps = config.resolve_apps(&["rust".into()]).unwrap();
         let text = briefing(
