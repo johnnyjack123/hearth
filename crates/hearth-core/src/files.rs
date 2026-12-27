@@ -128,6 +128,12 @@ fn drop_vanished(registered: &mut BTreeMap<PathBuf, Registration>) -> bool {
     dropped
 }
 
+/// [`drop_vanished`] for callers that do not hold the record.
+fn drop_vanished_roots() -> bool {
+    let mut registered = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
+    drop_vanished(&mut registered)
+}
+
 /// Takes every root at `dir` away from the guard again, also one registered
 /// without these functions, and forgets what was registered there: a
 /// folder deleted as a whole (`hearth uninstall`) is no longer reachable,
@@ -206,9 +212,17 @@ pub struct TempDir {
 impl TempDir {
     /// Creates a new folder whose name starts with `prefix`.
     pub fn new(prefix: &str) -> std::result::Result<TempDir, fsguard::Error> {
-        Ok(TempDir {
-            path: guard().temp_dir(prefix)?,
-        })
+        let path = match guard().temp_dir(prefix) {
+            Ok(path) => Ok(path),
+            // The first one sets up the guard's private temp folder, which
+            // may get the identity of a deleted, still registered folder
+            // (see `register`).
+            Err(e) if e.code() == Code::InvalidPolicy && drop_vanished_roots() => {
+                guard().temp_dir(prefix)
+            }
+            Err(e) => Err(e),
+        }?;
+        Ok(TempDir { path })
     }
 
     /// Where the folder is.
