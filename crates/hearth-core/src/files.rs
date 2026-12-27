@@ -104,6 +104,22 @@ fn register(dir: &Path, perms: Perms, deny: &[&str], create: bool) -> Result<()>
     Ok(())
 }
 
+/// Takes every root at `dir` away from the guard again, also one registered
+/// without these functions, and forgets what was registered there: a
+/// folder deleted as a whole (`hearth uninstall`) is no longer reachable,
+/// and registering it again starts from nothing.
+pub fn forget(dir: &Path) -> std::result::Result<(), fsguard::Error> {
+    let mut registered = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
+    registered.retain(|path, _| !crate::paths::same_path(path, dir));
+    let guard = guard();
+    for (name, path, _) in guard.roots() {
+        if crate::paths::same_path(&path, dir) {
+            guard.remove_root(&name)?;
+        }
+    }
+    Ok(())
+}
+
 /// Lets this process use one file or folder the user named, until the
 /// returned grant is dropped.
 pub fn grant(path: &Path, perms: Perms) -> Result<Grant> {

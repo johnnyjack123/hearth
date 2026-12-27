@@ -104,13 +104,7 @@ fn is_root(dir: &Path) -> bool {
 
 /// Takes the roots registered at `dir` away from the guard.
 fn release(dir: &Path) -> Result<(), fsguard::Error> {
-    let guard = files::guard();
-    for (name, path, _) in guard.roots() {
-        if hearth_core::paths::same_path(&path, dir) {
-            guard.remove_root(&name)?;
-        }
-    }
-    Ok(())
+    files::forget(dir)
 }
 
 #[allow(clippy::disallowed_methods)] // fsguard: allow(removes a folder of hearth's own once the guard emptied it and its root is gone; the guard never deletes a root itself, and remove_dir only takes an empty folder)

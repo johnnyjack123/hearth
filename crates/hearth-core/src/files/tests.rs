@@ -136,6 +136,26 @@ fn registering_again_keeps_what_was_kept_out() {
 }
 
 #[test]
+fn a_forgotten_folder_is_out_of_reach_and_registers_afresh() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("a.txt"), "x").unwrap();
+    allow(tmp.path(), ALL).unwrap();
+    forget(tmp.path()).unwrap();
+    assert_eq!(
+        code(guard().read(tmp.path().join("a.txt"))),
+        Code::OutsideRoots
+    );
+    // The record went too: registering again with less does not count as
+    // done already.
+    allow(tmp.path(), Perms::READ).unwrap();
+    assert_eq!(guard().read(tmp.path().join("a.txt")).unwrap(), b"x");
+    assert_eq!(
+        code(guard().write(tmp.path().join("b.txt"), "y")),
+        Code::PermissionMissing
+    );
+}
+
+#[test]
 fn a_temporary_folder_goes_with_everything_in_it() {
     let dir = TempDir::new("hearth-test-").unwrap();
     let path = dir.path().to_owned();
