@@ -741,7 +741,7 @@ mod token_file {
     /// Opens the new file outside the guard, because only `OpenOptions` can
     /// create it readable by the user alone; the guard decides first whether
     /// it may be created there, and it renames it into place.
-    #[allow(clippy::disallowed_types)] // fsguard: allow(the token file must be created with mode 0600, which the guard cannot set)
+    #[allow(clippy::disallowed_types, clippy::disallowed_methods)] // fsguard: allow(the token file must be created with mode 0600, which the guard cannot set)
     fn write(tokens: &BTreeMap<String, String>) -> Result<()> {
         let path = path()?;
         if let Some(dir) = path.parent() {

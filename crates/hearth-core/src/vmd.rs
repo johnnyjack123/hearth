@@ -157,7 +157,7 @@ pub fn available() -> bool {
 
 /// Opens the service's named pipe, which is no file: the guard knows only
 /// files and folders.
-#[allow(clippy::disallowed_types)] // fsguard: allow(opens the VM service's named pipe, not a file)
+#[allow(clippy::disallowed_types, clippy::disallowed_methods)] // fsguard: allow(opens the VM service's named pipe, not a file)
 fn open_pipe() -> Result<std::fs::File> {
     // All instances can be busy for a moment while the service accepts
     // another client.
