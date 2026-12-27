@@ -91,7 +91,7 @@ fn register(dir: &Path, perms: Perms, deny: &[&str], create: bool) -> Result<()>
         .deny(patterns.iter().cloned())
         .create(create);
     let name = match guard().add_root_with(dir, options.clone()) {
-        Ok(name) => name,
+        Ok(name) => Ok(name),
         // The guard knows a root by the identity of its folder. One that
         // was deleted leaves its root behind, and Linux in particular hands
         // its identity to the next new folder; the guard then takes the new
