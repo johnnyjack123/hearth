@@ -14,6 +14,8 @@ mod machine;
 #[cfg(windows)]
 mod pipe;
 #[cfg(windows)]
+mod roots;
+#[cfg(windows)]
 mod service;
 
 #[cfg(windows)]
@@ -25,6 +27,8 @@ fn main() {
     } else {
         service::run(serve)
     };
+    // Removes fsguard's private temp folder, should anything have made one.
+    let _ = hearth_core::files::guard().close();
     if let Err(error) = result {
         eprintln!("hearth-vmd: {error}");
         std::process::exit(1);
@@ -52,15 +56,16 @@ fn serve() -> Result<(), String> {
     use hearth_core::vmd::{Request, Response, service_dir};
 
     // Only administrators may have shaped what SYSTEM reads from here
-    // (security review M8).
+    // (security review M8). Before registering the folder with the file
+    // guard, which would follow a link at or above it.
     if let Some(root) = service_dir().parent() {
         hearth_core::vmd::check_service_root(root, None, false)
             .map_err(|error| error.to_string())?;
     }
-    let config = config::Config::load(&service_dir().join("vmd.toml"))?;
+    roots::register(&service_dir())?;
+    let config = config::Config::load(&service_dir().join(roots::CONFIG))?;
     let user_sid = config.user_sid.clone();
     let vm = machine::Vm::new(config);
-    vm.prepare_dirs();
     log::line(&tr!(
         "Dienst bereit, Pipe {}",
         "Service ready, pipe {}",

@@ -1,0 +1,2 @@
+# Test code: fixtures in temp dirs and planted junctions around the guard.
+src/roots/tests.rs

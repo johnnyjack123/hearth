@@ -1832,6 +1832,7 @@ dependencies = [
 name = "hearth-setup"
 version = "0.4.6"
 dependencies = [
+ "fsguard",
  "tempfile",
  "windows-sys 0.61.2",
 ]
@@ -1840,9 +1841,11 @@ dependencies = [
 name = "hearth-vmd"
 version = "0.4.6"
 dependencies = [
+ "fsguard",
  "hearth-core",
  "serde",
  "serde_json",
+ "tempfile",
  "toml",
  "windows-sys 0.61.2",
 ]

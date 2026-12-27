@@ -11,7 +11,7 @@ mod windows_icon;
 
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const PROGRAMS: [&str; 4] = [
     "hearth.exe",
@@ -41,15 +41,23 @@ fn main() {
         windows_icon::link(&out, &images);
     }
     let bundle = env::var_os("HEARTH_BUNDLE_DIR").map(PathBuf::from);
+    embed(&out, bundle.as_deref());
+}
+
+/// Copies the programs from `bundle` into `out`, or writes empty stand-ins.
+#[allow(clippy::disallowed_methods)] // fsguard: allow(build script, copies the release's programs into Cargo's OUT_DIR)
+fn embed(out: &Path, bundle: Option<&Path>) {
     for name in PROGRAMS {
         let target = out.join(name);
-        match &bundle {
+        match bundle {
             Some(dir) => {
                 let source = dir.join(name);
                 println!("cargo::rerun-if-changed={}", source.display());
+                // fsguard: allow(build script, copies the release's programs into Cargo's OUT_DIR)
                 fs::copy(&source, &target)
                     .unwrap_or_else(|e| panic!("{} einbetten: {e}", source.display()));
             }
+            // fsguard: allow(build script, writes only into Cargo's OUT_DIR)
             None => fs::write(&target, b"").expect("Platzhalter schreiben"),
         }
     }

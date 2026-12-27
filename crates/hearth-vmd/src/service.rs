@@ -68,6 +68,7 @@ unsafe extern "system" fn control(
             // (AutomaticStopAction), and a service restart must not stop
             // the user's work.
             log::line(tr("Dienst wird beendet", "Service is ending"));
+            let _ = hearth_core::files::guard().close();
             report(SERVICE_STOPPED, NO_ERROR);
             std::process::exit(0);
         }
