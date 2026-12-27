@@ -1,4 +1,5 @@
-# From fsguard's docs/consumer/fsguard-update.yml (v1.0.0); the app and the server pin fsguard.
+# From fsguard's docs/consumer/fsguard-update.yml (v1.0.0); the app, the server and the document
+# converter (apps/markitdown/requirements.txt) pin fsguard.
 # Warns on every newer fsguard release and fails when a newer release is a security fix, so a
 # security release cannot be missed even when nobody merges the Renovate PR. It also fails when the
 # releases cannot be fetched, so a broken check does not look like "up to date".
@@ -12,6 +13,7 @@ on:
     paths:
       - crates/hearth-app/Cargo.toml
       - apps/server/package.json
+      - apps/markitdown/requirements.txt
       - .github/workflows/fsguard-update.yml
   workflow_dispatch:
 
