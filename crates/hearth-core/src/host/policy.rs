@@ -545,7 +545,9 @@ fn hook_dirs(root: &Path) -> Vec<String> {
 #[allow(clippy::disallowed_methods)] // fsguard: allow(the rules look at links of the model's path before judging it; reads no content)
 fn dangling_link(path: &Path) -> Option<PathBuf> {
     // fsguard: allow(the rules look at links of the model's path before judging it; reads no content)
-    let (link, target) = (std::fs::symlink_metadata, std::fs::metadata);
+    let link = |part: &Path| std::fs::symlink_metadata(part);
+    // fsguard: allow(the rules look at links of the model's path before judging it; reads no content)
+    let target = |part: &Path| std::fs::metadata(part);
     let mut current = PathBuf::new();
     for component in path.components() {
         current.push(component.as_os_str());

@@ -133,8 +133,8 @@ fn upstream_for_the_vm() {
     );
 }
 
-const CA_PEM: &str = include_str!("../../hearth-gateway/tests/fixtures/ca.pem");
-const SERVER_PEM: &str = include_str!("../../hearth-gateway/tests/fixtures/server.pem");
+const CA_PEM: &str = include_str!("../../../hearth-gateway/tests/fixtures/ca.pem");
+const SERVER_PEM: &str = include_str!("../../../hearth-gateway/tests/fixtures/server.pem");
 
 #[test]
 fn own_ca() {

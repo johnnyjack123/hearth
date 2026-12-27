@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::files::{self, TreeOptions, WriteOptions};
 use crate::paths::local_data_dir;
 use crate::provider::{ImageBuild, ImageInfo, Labels, Provider};
-use crate::{Error, Result, tr};
+use crate::{Result, tr};
 
 /// Image label holding [`ImageDefinition::context_hash`], used to detect an
 /// image built from an older Containerfile.

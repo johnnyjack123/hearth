@@ -259,7 +259,7 @@ fn the_packed_gateway_runs_like_the_compiled_one() {
             .contains("COPY --chmod=755 hearth-gateway /usr/local/bin/hearth-gateway")
     );
     // The release workflow takes the program from this stage and path.
-    let workflow = include_str!("../../../.github/workflows/windows.yml");
+    let workflow = include_str!("../../../../.github/workflows/windows.yml");
     assert!(workflow.contains("--target build"), "windows.yml");
     assert!(
         workflow.contains("/src/target/release/hearth-gateway"),

@@ -23,14 +23,14 @@ fn volume(name: &str, labels: &[(&str, &str)]) -> VolumeInfo {
 
 #[test]
 fn image_path_matches_the_containerfile() {
-    let containerfile = include_str!("../../../images/base/Containerfile");
+    let containerfile = include_str!("../../../../images/base/Containerfile");
     let path = containerfile
         .lines()
         .find_map(|line| line.trim().strip_prefix("PATH="))
         .unwrap()
         .trim_end_matches(" \\");
     assert_eq!(path, IMAGE_PATH);
-    let profile = include_str!("../../../images/base/profile.sh");
+    let profile = include_str!("../../../../images/base/profile.sh");
     assert!(profile.contains("HEARTH_APPS_PATH"));
 }
 
