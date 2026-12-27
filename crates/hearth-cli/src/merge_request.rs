@@ -5,13 +5,13 @@
 //! the agent cannot slip in more after the check.
 
 use std::collections::hash_map::RandomState;
-use std::fs;
 use std::hash::{BuildHasher as _, Hasher as _};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context as _;
 use hearth_core::config::ConfigDir;
+use hearth_core::files;
 use hearth_core::project::ProjectName;
 use hearth_core::tr;
 use serde::{Deserialize, Serialize};
@@ -77,7 +77,7 @@ pub fn create(
     commit: &str,
 ) -> anyhow::Result<String> {
     let dir = dir(config);
-    fs::create_dir_all(&dir).with_context(|| format!("{} anlegen", dir.display()))?;
+    hearth_core::files::ensure_dir(&dir).with_context(|| format!("{} anlegen", dir.display()))?;
     forget_project(config, project);
     let request = MergeRequest {
         id: new_id(),
@@ -89,7 +89,8 @@ pub fn create(
             .map_or(0, |d| d.as_secs()),
     };
     let file = dir.join(format!("{}.json", request.id));
-    fs::write(&file, serde_json::to_vec_pretty(&request)?)
+    files::guard()
+        .write(&file, serde_json::to_vec_pretty(&request)?)
         .with_context(|| format!("{} schreiben", file.display()))?;
     Ok(request.id)
 }
@@ -101,23 +102,23 @@ pub fn load(config: &ConfigDir, id: &str) -> anyhow::Result<Option<MergeRequest>
         return Ok(None);
     }
     let file = dir(config).join(format!("{id}.json"));
-    match fs::read(&file) {
+    match files::guard().read(&file) {
         Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes).with_context(|| {
             tr!("{} ist beschädigt", "{} is damaged", file.display())
         })?)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) if files::not_found(&error) => Ok(None),
         Err(error) => Err(error).with_context(|| tr!("{} lesen", "Reading {}", file.display())),
     }
 }
 
 /// All stored requests; unreadable files are skipped.
 pub fn list(config: &ConfigDir) -> Vec<MergeRequest> {
-    let Ok(entries) = fs::read_dir(dir(config)) else {
+    let Ok(paths) = crate::files::files_in(&dir(config)) else {
         return Vec::new();
     };
-    entries
-        .flatten()
-        .filter_map(|entry| fs::read(entry.path()).ok())
+    paths
+        .into_iter()
+        .filter_map(|path| files::guard().read(path).ok())
         .filter_map(|bytes| serde_json::from_slice::<MergeRequest>(&bytes).ok())
         .filter(|request| valid(&request.id))
         .collect()
@@ -136,37 +137,9 @@ pub fn forget_project(config: &ConfigDir, project: &ProjectName) {
 /// Removes the request, if it exists.
 pub fn remove(config: &ConfigDir, id: &str) {
     if valid(id) {
-        let _ = fs::remove_file(dir(config).join(format!("{id}.json")));
+        let _ = files::guard().delete_file(dir(config).join(format!("{id}.json")));
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn requests_are_stored_replaced_and_removed() {
-        let temp = tempfile::tempdir().unwrap();
-        let config = ConfigDir::new(temp.path().to_path_buf());
-        let demo = ProjectName::new("demo").unwrap();
-        let first = create(&config, &demo, "agent/demo", "aaa").unwrap();
-        assert!(valid(&first));
-        let loaded = load(&config, &first.to_lowercase()).unwrap().unwrap();
-        assert_eq!(loaded.commit, "aaa");
-        // The newer request of the same project replaces the older one.
-        let second = create(&config, &demo, "agent/demo", "bbb").unwrap();
-        assert!(load(&config, &first).unwrap().is_none() || first == second);
-        assert_eq!(list(&config).len(), 1);
-        remove(&config, &second);
-        assert!(load(&config, &second).unwrap().is_none());
-    }
-
-    #[test]
-    fn ids_never_become_paths() {
-        let temp = tempfile::tempdir().unwrap();
-        let config = ConfigDir::new(temp.path().to_path_buf());
-        for id in ["../../x", "ABC", "ABCDE0", "ABCDEFG", ""] {
-            assert!(load(&config, id).unwrap().is_none(), "{id}");
-        }
-    }
-}
+mod tests;

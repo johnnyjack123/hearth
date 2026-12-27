@@ -87,16 +87,20 @@ pub fn init(
         name
     });
     let cwd = match path {
-        Some(path) if !path.is_dir() => bail!(tr!(
-            "Den Ordner {} gibt es nicht. Für einen eigenen Namen im aktuellen Ordner: \
+        // The folder is not registered yet: `probe` only asks whether it is one.
+        Some(path) if hearth_core::files::probe(path) != Some(hearth_core::files::Kind::Dir) => {
+            bail!(tr!(
+                "Den Ordner {} gibt es nicht. Für einen eigenen Namen im aktuellen Ordner: \
              `hearth init . <name>`",
-            "The folder {} does not exist. For a name of your own in the current folder: \
+                "The folder {} does not exist. For a name of your own in the current folder: \
              `hearth init . <name>`",
-            path.display()
-        )),
+                path.display()
+            ))
+        }
         Some(path) => {
             std::path::absolute(path).context(tr("Ordner bestimmen", "Determining the folder"))?
         }
+        // fsguard: allow(only the path of the working folder; nothing is read there)
         None => env::current_dir().context(tr(
             "Aktuellen Ordner bestimmen",
             "Determining the current folder",
@@ -511,7 +515,7 @@ pub fn remove(
             .replace(' ', "_")
             .replace([':', 'Z'], "");
         let target = rescued_dir.join(format!("{}-{stamp}.bundle", project.name));
-        let saved = std::fs::create_dir_all(&rescued_dir)
+        let saved = hearth_core::files::ensure_dir(&rescued_dir)
             .map_err(anyhow::Error::from)
             .and_then(|()| crate::vm::provider(machine))
             .and_then(|provider| Ok(rescue::save(&provider, &project.name, &target)?));
@@ -693,6 +697,7 @@ fn offer_repository(dir: &Path) -> String {
 /// repository first if needed, then the project.
 pub fn resolve_or_offer(config: &ConfigDir) -> anyhow::Result<Project> {
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    // fsguard: allow(only the path of the working folder; nothing is read there)
     let cwd = env::current_dir().context(tr(
         "Aktuellen Ordner bestimmen",
         "Determining the current folder",
@@ -742,6 +747,7 @@ pub fn resolve_or_offer(config: &ConfigDir) -> anyhow::Result<Project> {
 }
 
 pub(crate) fn current_repo() -> anyhow::Result<PathBuf> {
+    // fsguard: allow(only the path of the working folder; nothing is read there)
     let cwd = env::current_dir().context(tr(
         "Aktuellen Ordner bestimmen",
         "Determining the current folder",

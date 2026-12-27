@@ -5,10 +5,10 @@
 //! commit of the agent.
 
 use std::collections::HashSet;
-use std::fs;
 
 use anyhow::Context;
 use hearth_core::Provider;
+use hearth_core::files;
 use hearth_core::provider::ExecSpec;
 use hearth_core::server::ServerClient;
 use hearth_core::tunnel::PromptFile;
@@ -111,14 +111,17 @@ pub(crate) fn place(
             made.stderr.trim()
         );
     }
-    let work = tempfile::tempdir().context("temporärer Ordner")?;
+    // In the guard's own temporary folder, gone when `work` is dropped.
+    let work = hearth_core::files::TempDir::new("hearth-uploads-").context("temporärer Ordner")?;
     let mut used = HashSet::new();
     let mut lines = Vec::new();
     for (index, file) in files.iter().enumerate() {
         let name = unique(safe_name(&file.name), &mut used);
         let local = work.path().join(index.to_string());
         let bytes = client.device_file(token, &file.id, false)?;
-        fs::write(&local, &bytes).context("Datei zwischenspeichern")?;
+        files::guard()
+            .write(&local, &bytes)
+            .context("Datei zwischenspeichern")?;
         provider.copy_into(container, &local, &format!("{UPLOADS_DIR}/{name}"))?;
         let what = format!("{}, {}", file.media_type, size(file.size));
         // The server keeps the text and its embeddings; `read_document`
@@ -131,7 +134,9 @@ pub(crate) fn place(
             "document" => {
                 let text = client.device_file(token, &file.id, true)?;
                 let markdown = work.path().join(format!("{index}.md"));
-                fs::write(&markdown, &text).context("Text zwischenspeichern")?;
+                files::guard()
+                    .write(&markdown, &text)
+                    .context("Text zwischenspeichern")?;
                 provider.copy_into(container, &markdown, &format!("{UPLOADS_DIR}/{name}.md"))?;
                 format!(
                     "- ~/uploads/{name} ({what}); its text as Markdown: ~/uploads/{name}.md{search}"

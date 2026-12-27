@@ -25,7 +25,9 @@ serde_json.workspace = true
 sha2.workspace = true
 tungstenite.workspace = true
 native-tls.workspace = true
-tempfile.workspace = true
+# Every file access goes through the guard (src/files.rs); hearthd has
+# its own, without hearth-core.
+fsguard.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
@@ -37,3 +39,5 @@ libc.workspace = true
 [dev-dependencies]
 # Tests expect German texts, also from hearth-core (lang.rs).
 hearth-core = { workspace = true, features = ["test-german"] }
+# Folders for test fixtures; the program itself uses the guard's.
+tempfile.workspace = true

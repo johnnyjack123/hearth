@@ -18,7 +18,6 @@
 //! first (`podman machine init`, with the user's profile like a manual
 //! init in an admin PowerShell) and switch Hyper-V on.
 
-use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -28,6 +27,7 @@ use anyhow::{Context as _, bail};
 use clap::Subcommand;
 use hearth_core::apps::{self, Inventory};
 use hearth_core::config::ConfigDir;
+use hearth_core::files::{self, Kind, MoveOptions, OpenMode, Perms};
 use hearth_core::image::BUILD_ONLY_IMAGES;
 use hearth_core::lang::{self, tr};
 use hearth_core::podman::find_podman;
@@ -405,7 +405,7 @@ fn clean(config: &ConfigDir, machine: &str, yes: bool) -> anyhow::Result<bool> {
             .replace(' ', "_")
             .replace([':', 'Z'], "");
         let target = rescued_dir.join(format!("{project}-{stamp}.bundle"));
-        let saved = fs::create_dir_all(&rescued_dir)
+        let saved = files::ensure_dir(&rescued_dir)
             .map_err(anyhow::Error::from)
             .and_then(|()| Ok(rescue::save(&provider, project, &target)?));
         match saved {
@@ -538,7 +538,8 @@ fn ask(request: Request, doing: &str) -> anyhow::Result<bool> {
 fn service_exe_next_to_harness() -> anyhow::Result<PathBuf> {
     let exe = std::env::current_exe().context(tr("Pfad von hearth.exe", "Path of hearth.exe"))?;
     let service = exe.with_file_name("hearth-vmd.exe");
-    if !service.is_file() {
+    // Only whether it is there; it is read for a copy or comparison later.
+    if files::probe(&service) != Some(Kind::File) {
         bail!(tr!(
             "{} fehlt; sie wird mit hearth.exe gebaut (cargo build)",
             "{} is missing; it is built with hearth.exe (cargo build)",
@@ -551,13 +552,23 @@ fn service_exe_next_to_harness() -> anyhow::Result<PathBuf> {
 /// Whether the installed service is another build than the one next to
 /// `hearth.exe` (after an update); `None` if either is missing.
 pub fn service_outdated() -> Option<bool> {
-    let installed = fs::read(program_dir().join("hearth-vmd.exe")).ok()?;
-    let here = fs::read(service_exe_next_to_harness().ok()?).ok()?;
+    let installed = program_dir().join("hearth-vmd.exe");
+    let here = service_exe_next_to_harness().ok()?;
+    // Both programs, readable just for the comparison.
+    let _installed = files::readable(&installed).ok()?;
+    let _here = files::readable(&here).ok()?;
+    let installed = files::guard().read(&installed).ok()?;
+    let here = files::guard().read(&here).ok()?;
     Some(installed != here)
 }
 
-fn log_file(action: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("hearth-vmd-{action}-{}.log", std::process::id()))
+/// The log file the elevated half writes and this one shows, in a folder
+/// of the guard's private temporary folder that goes with the returned
+/// value.
+fn log_file(action: &str) -> anyhow::Result<(files::TempDir, PathBuf)> {
+    let dir = files::TempDir::new("hearth-vmd-")?;
+    let log = dir.path().join(format!("{action}.log"));
+    Ok((dir, log))
 }
 
 /// Resources of a machine `hearth setup` creates.
@@ -577,7 +588,7 @@ pub fn install(machine: &str, create: Option<MachineSize>) -> anyhow::Result<boo
     let podman = find_podman()?;
     service_exe_next_to_harness()?;
     let profile = hearth_core::paths::home_dir()?;
-    let log = log_file("install");
+    let (_log_dir, log) = log_file("install")?;
     println!(
         "{}",
         tr(
@@ -642,7 +653,7 @@ pub fn install(machine: &str, create: Option<MachineSize>) -> anyhow::Result<boo
 
 /// Switches Hyper-V on (UAC); Windows needs a restart afterwards.
 pub fn enable_hyperv() -> anyhow::Result<bool> {
-    let log = log_file("hyperv");
+    let (_log_dir, log) = log_file("hyperv")?;
     println!(
         "{}",
         tr(
@@ -661,7 +672,7 @@ pub fn enable_hyperv() -> anyhow::Result<bool> {
 
 fn uninstall(machine: &str) -> anyhow::Result<bool> {
     let profile = hearth_core::paths::home_dir()?;
-    let log = log_file("uninstall");
+    let (_log_dir, log) = log_file("uninstall")?;
     println!(
         "{}",
         tr(
@@ -697,11 +708,12 @@ pub fn needs_purge(machine: &str) -> bool {
         return false;
     };
     let user_json = user_machine_json(&profile, machine);
+    // Only whether they are there; the elevated half removes them.
     service_state().is_some()
-        || service_root().exists()
-        || program_dir().exists()
-        || user_json.exists()
-        || user_json.with_extension(format!("json.{MOVED}")).exists()
+        || files::probe(&service_root()).is_some()
+        || files::probe(&program_dir()).is_some()
+        || files::probe(&user_json).is_some()
+        || files::probe(&user_json.with_extension(format!("json.{MOVED}"))).is_some()
 }
 
 /// Removes the sandbox for `hearth uninstall`: the service, the Hyper-V
@@ -710,7 +722,7 @@ pub fn needs_purge(machine: &str) -> bool {
 #[cfg(windows)]
 pub fn purge(machine: &str) -> anyhow::Result<bool> {
     let profile = hearth_core::paths::home_dir()?;
-    let log = log_file("purge");
+    let (_log_dir, log) = log_file("purge")?;
     println!(
         "{}",
         tr(
@@ -737,7 +749,7 @@ pub fn purge(machine: &str) -> anyhow::Result<bool> {
 /// line, and returns the new offset. A line still being written waits.
 #[cfg(windows)]
 fn print_new(log: &Path, offset: usize) -> usize {
-    let Ok(text) = fs::read(log) else {
+    let Ok(text) = files::guard().read(log) else {
         return offset;
     };
     let Some(end) = text.iter().rposition(|&b| b == b'\n').map(|i| i + 1) else {
@@ -818,7 +830,7 @@ fn run_elevated(args: &[String], log: &Path) -> anyhow::Result<u32> {
         GetExitCodeProcess(process.as_raw_handle(), &mut code);
     }
     print_new(log, shown);
-    let _ = fs::remove_file(log);
+    let _ = files::guard().delete_file(log);
     Ok(code)
 }
 
@@ -835,7 +847,7 @@ fn run_elevated(_args: &[String], _log: &Path) -> anyhow::Result<u32> {
 
 /// Step-by-step report, written to the log file the unelevated half shows.
 struct Log {
-    file: fs::File,
+    file: std::fs::File,
 }
 
 impl Log {
@@ -847,8 +859,7 @@ impl Log {
 
 fn elevated(log: &Path, body: impl FnOnce(&mut Log) -> anyhow::Result<()>) -> anyhow::Result<bool> {
     let mut log = Log {
-        file: fs::File::create(log)
-            .with_context(|| tr!("{} anlegen", "Creating {}", log.display()))?,
+        file: open_log(log).with_context(|| tr!("{} anlegen", "Creating {}", log.display()))?,
     };
     if !is_elevated() {
         log.line(tr(
@@ -864,6 +875,32 @@ fn elevated(log: &Path, body: impl FnOnce(&mut Log) -> anyhow::Result<()>) -> an
             Ok(false)
         }
     }
+}
+
+/// Copies and moves replace what is at the target, as they always did:
+/// the service's program on an update, machine files from an earlier
+/// takeover.
+const REPLACE: MoveOptions = MoveOptions { overwrite: true };
+
+/// Creates the log file the unelevated half named, in the folder it made
+/// for it (its own temporary folder): new or emptied, nothing else there.
+fn open_log(log: &Path) -> anyhow::Result<std::fs::File> {
+    let dir = log
+        .parent()
+        .context(tr("Ordner des Protokolls", "Folder of the log"))?;
+    let _grant = files::grant(dir, Perms::CREATE | Perms::MODIFY)?;
+    Ok(files::guard().open(log, OpenMode::Write)?)
+}
+
+/// Lets this (elevated) process use the folder of the user's machine
+/// files (`…\machine\hyperv` in `profile`) with `perms`, if it exists.
+fn allow_machine_dir(profile: &Path, machine: &str, perms: Perms) -> anyhow::Result<()> {
+    if let Some(dir) = user_machine_json(profile, machine).parent()
+        && files::probe(dir) == Some(Kind::Dir)
+    {
+        files::allow(dir, perms)?;
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -1004,7 +1041,11 @@ fn install_elevated(
     let source = service_exe_next_to_harness()?;
     let user_json = user_machine_json(profile, machine);
     let service_json = vmd::machine_json(machine);
-    if !service_json.is_file() && !user_json.is_file() {
+    // Only whether they are there; what is used of them goes through the
+    // guard below.
+    if files::probe(&service_json) != Some(Kind::File)
+        && files::probe(&user_json) != Some(Kind::File)
+    {
         let Some(size) = create else {
             bail!(tr!(
                 "Machine {machine} nicht gefunden: {}",
@@ -1013,7 +1054,7 @@ fn install_elevated(
             ));
         };
         create_machine(log, podman, machine, size)?;
-        if !user_json.is_file() {
+        if files::probe(&user_json) != Some(Kind::File) {
             bail!(tr!(
                 "podman hat die Machine angelegt, aber {} fehlt",
                 "podman created the machine, but {} is missing",
@@ -1023,7 +1064,7 @@ fn install_elevated(
     }
 
     // 1. The VM stops with the user's podman, which still owns it.
-    if user_json.is_file() {
+    if files::probe(&user_json) == Some(Kind::File) {
         let output = Command::new(podman)
             .args(["machine", "stop", machine])
             .env("CONTAINERS_MACHINE_PROVIDER", "hyperv")
@@ -1045,7 +1086,12 @@ fn install_elevated(
     // nothing is created, changed or written while it holds links or
     // belongs to someone else.
     vmd::check_service_root(&root, Some(sid), true)?;
-    fs::create_dir_all(vmd::service_dir())?;
+    // Registered only after that check, which looks before anything is
+    // made: folders and files of the service are created there, and
+    // vmd.toml, containers.conf and the machine's JSON replaced on an
+    // update. Nothing is deleted or moved.
+    files::allow_created(&root, Perms::CREATE | Perms::MODIFY)?;
+    files::ensure_dir(&vmd::service_dir())?;
     let icacls = system32("icacls.exe");
     // The folder itself first, so nobody adds anything while the rest runs.
     step(
@@ -1110,10 +1156,10 @@ fn install_elevated(
         ]),
     )?;
     for dir in ["home", "appdata", "localappdata", "programdata", "tmp"] {
-        fs::create_dir_all(vmd::service_dir().join(dir))?;
+        files::ensure_dir(&vmd::service_dir().join(dir))?;
     }
-    fs::write(vmd::service_dir().join("vmd.toml"), config)?;
-    fs::write(
+    files::guard().write(vmd::service_dir().join("vmd.toml"), config)?;
+    files::guard().write(
         vmd::service_dir().join("containers.conf"),
         "# podman des VM-Dienstes; nur Administratoren dürfen sie ändern.\n[machine]\nprovider = \"hyperv\"\n",
     )?;
@@ -1124,16 +1170,20 @@ fn install_elevated(
 
     // 3. The service binary below Program Files.
     stop_service(log);
-    fs::create_dir_all(program_dir())?;
+    // The service's program goes in, new or replacing the one there.
+    files::allow_created(&program_dir(), Perms::CREATE | Perms::MODIFY)?;
     let target = program_dir().join("hearth-vmd.exe");
-    fs::copy(&source, &target).with_context(|| {
-        tr!(
-            "{} nach {} kopieren",
-            "Copying {} to {}",
-            source.display(),
-            target.display()
-        )
-    })?;
+    let _source = files::readable(&source)?;
+    files::guard()
+        .copy_with(&source, &target, REPLACE)
+        .with_context(|| {
+            tr!(
+                "{} nach {} kopieren",
+                "Copying {} to {}",
+                source.display(),
+                target.display()
+            )
+        })?;
     log.line(&format!("✓ {}", target.display()));
 
     // 4. Take the machine over, without host folder shares. Always from the
@@ -1141,29 +1191,37 @@ fn install_elevated(
     // found in the service folder may have come from another account, and
     // the service acts on its paths as SYSTEM (review of 1.12., finding 35).
     let moved = user_json.with_extension(format!("json.{MOVED}"));
-    let source = if user_json.is_file() {
+    // The user's machine files: read for the copy, and the JSON moves aside
+    // (`rename` there; `create`, or `modify` for a copy left from before,
+    // for its new name).
+    allow_machine_dir(
+        profile,
+        machine,
+        Perms::READ | Perms::RENAME | Perms::CREATE | Perms::MODIFY,
+    )?;
+    let source = if files::is_file(&user_json) {
         Some(user_json.clone())
-    } else if moved.is_file() {
+    } else if files::is_file(&moved) {
         Some(moved.clone())
     } else {
         None
     };
     if let Some(source) = source {
-        let text = fs::read_to_string(&source)?;
+        let text = files::guard().read_to_string(&source)?;
         let mut json: serde_json::Value = serde_json::from_str(&text)
             .with_context(|| tr!("{} lesen", "Reading {}", source.display()))?;
         json["Mounts"] = serde_json::Value::Array(Vec::new());
         let dir = service_json
             .parent()
             .context(tr("Machine-Ordner", "Machine folder"))?;
-        fs::create_dir_all(dir)?;
-        fs::write(&service_json, serde_json::to_string_pretty(&json)?)?;
+        files::ensure_dir(dir)?;
+        files::guard().write(&service_json, serde_json::to_string_pretty(&json)?)?;
         let ignition = user_json.with_extension("ign");
-        if ignition.is_file() {
-            fs::copy(&ignition, service_json.with_extension("ign"))?;
+        if files::is_file(&ignition) {
+            files::guard().copy_with(&ignition, service_json.with_extension("ign"), REPLACE)?;
         }
         if source == user_json {
-            fs::rename(&user_json, &moved)?;
+            files::guard().rename_with(&user_json, &moved, REPLACE)?;
         }
         log.line(&tr!(
             "✓ Machine {machine} übernommen, ohne Freigaben ({})",
@@ -1404,12 +1462,14 @@ fn powershell(script: &str, machine: &str) -> anyhow::Result<std::process::Outpu
 /// change.
 fn purge_elevated(log: &mut Log, machine: &str, profile: &Path) -> anyhow::Result<()> {
     release_machine(log, machine, profile)?;
+    // The user's machine files: listed for other machines, and deleted.
+    allow_machine_dir(profile, machine, Perms::READ | Perms::DELETE)?;
     let user_json = user_machine_json(profile, machine);
     // Read before podman deletes the JSON: where the disk is.
     let disk = hearth_core::podman::MachineConfig::from_path(&user_json)
         .ok()
         .and_then(|config| config.disk);
-    if user_json.is_file() {
+    if files::is_file(&user_json) {
         let removed = find_podman().ok().and_then(|podman| {
             Command::new(podman)
                 .args(["machine", "rm", "--force", machine])
@@ -1450,34 +1510,45 @@ fn purge_elevated(log: &mut Log, machine: &str, profile: &Path) -> anyhow::Resul
         ));
     }
     let _ = powershell(STOP_GVPROXY_PS, machine);
-    let mut files: Vec<PathBuf> = disk.into_iter().collect();
-    files.extend([
+    // The disk named in the JSON: a grant to delete just it.
+    if let Some(disk) = disk
+        && files::probe(&disk) == Some(Kind::File)
+    {
+        let _grant = files::grant(&disk, Perms::DELETE)?;
+        files::guard()
+            .delete_file(&disk)
+            .with_context(|| tr!("{} löschen", "Deleting {}", disk.display()))?;
+        log.line(&tr!("✓ {} gelöscht", "✓ {} deleted", disk.display()));
+    }
+    let machine_files = [
         user_json.clone(),
         user_json.with_extension("ign"),
         user_json.with_extension("lock"),
-    ]);
-    for file in files.iter().filter(|file| file.is_file()) {
-        fs::remove_file(file).with_context(|| tr!("{} löschen", "Deleting {}", file.display()))?;
+    ];
+    for file in machine_files.iter().filter(|file| files::is_file(file)) {
+        files::guard()
+            .delete_file(file)
+            .with_context(|| tr!("{} löschen", "Deleting {}", file.display()))?;
         log.line(&tr!("✓ {} gelöscht", "✓ {} deleted", file.display()));
     }
     // podman's download of the machine's system, unless another machine
     // still lives in the same folder.
     if let Some(machines) = user_json.parent()
-        && !fs::read_dir(machines).is_ok_and(|entries| {
+        && !files::guard().list_dir(machines).is_ok_and(|entries| {
             entries
-                .flatten()
-                .any(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+                .iter()
+                .any(|entry| entry.path.extension().is_some_and(|ext| ext == "json"))
         })
     {
         let cache = profile.join(r".local\share\containers\podman\machine\hyperv\cache");
-        if cache.is_dir() && fs::remove_dir_all(&cache).is_ok() {
+        if files::probe(&cache) == Some(Kind::Dir) && crate::files::delete_root(&cache).is_ok() {
             log.line(&tr!("✓ {} gelöscht", "✓ {} deleted", cache.display()));
         }
     }
     for dir in [service_root(), program_dir()] {
-        if dir.exists() {
-            // remove_dir_all deletes links themselves, never their targets.
-            fs::remove_dir_all(&dir)
+        if files::probe(&dir).is_some() {
+            // The guard deletes links themselves, never their targets.
+            crate::files::delete_root(&dir)
                 .with_context(|| tr!("{} löschen", "Deleting {}", dir.display()))?;
             log.line(&tr!("✓ {} gelöscht", "✓ {} deleted", dir.display()));
         }
@@ -1498,19 +1569,33 @@ fn release_machine(log: &mut Log, machine: &str, profile: &Path) -> anyhow::Resu
     }
     let user_json = user_machine_json(profile, machine);
     let moved = user_json.with_extension(format!("json.{MOVED}"));
-    if moved.is_file() {
-        fs::rename(&moved, &user_json)?;
+    // The user's JSON gets its name back (`rename`; `create`, or `modify`
+    // if a JSON of that name is there again).
+    allow_machine_dir(
+        profile,
+        machine,
+        Perms::READ | Perms::RENAME | Perms::CREATE | Perms::MODIFY,
+    )?;
+    if files::is_file(&moved) {
+        files::guard().rename_with(&moved, &user_json, REPLACE)?;
         log.line(&tr!(
             "✓ Machine {machine} gehört wieder dir",
             "✓ Machine {machine} is yours again"
         ));
     }
     let service_json = vmd::machine_json(machine);
-    let _ = fs::remove_file(service_json.with_extension("ign"));
-    if service_json.is_file() {
-        fs::remove_file(&service_json)?;
+    // The service's copies of the machine files and its program go; the
+    // folders stay (`purge` removes them).
+    for dir in [service_root(), program_dir()] {
+        if files::probe(&dir) == Some(Kind::Dir) {
+            files::allow(&dir, Perms::READ | Perms::DELETE)?;
+        }
     }
-    let _ = fs::remove_file(program_dir().join("hearth-vmd.exe"));
+    let _ = files::guard().delete_file(service_json.with_extension("ign"));
+    if files::is_file(&service_json) {
+        files::guard().delete_file(&service_json)?;
+    }
+    let _ = files::guard().delete_file(program_dir().join("hearth-vmd.exe"));
     Ok(())
 }
 
