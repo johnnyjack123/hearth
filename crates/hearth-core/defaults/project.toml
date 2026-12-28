@@ -25,7 +25,9 @@ preset = "development"
 # wird sofort blockiert.
 ask = true
 # Zusätzlich erlaubte bzw. gesperrte Domains, z. B. "api.example.com" oder
-# "*.example.com". deny gewinnt immer.
+# "*.example.com". Ohne Port erlaubt ein Eintrag die Ports 80 und 443 und
+# sperrt alle; "example.com:8443" gilt nur für diesen Port, "example.com:*"
+# für alle (bis 0.4 galt eine Freigabe für jeden Port). deny gewinnt immer.
 allow = []
 deny = []
 

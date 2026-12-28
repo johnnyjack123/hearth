@@ -734,7 +734,7 @@ fn sandbox_settings(app: &mut HearthApp, ui: &mut egui::Ui, row: &ProjectRow) {
     ui.horizontal(|ui| {
         ui.add(
             egui::TextEdit::singleline(domain)
-                .hint_text("api.example.com, *.example.com")
+                .hint_text("api.example.com, *.example.com, example.com:8443")
                 .desired_width(240.0),
         );
         let ready = !domain.trim().is_empty() && !busy;

@@ -219,6 +219,93 @@ fn decisions() {
 }
 
 #[test]
+fn approvals_hold_for_the_ports_asked_about() {
+    let gateway = gateway();
+    apply(&gateway, "policy allowlist ask example.org bad.example:22");
+    let (_id, tx, rx) = watch(&gateway);
+    let check = |target: &str, port| gateway.check(&host(target), port);
+    let decide = |line: String| gateway.handle(line.parse().unwrap(), &tx, &mut None);
+
+    // An allow entry without a port: the web, not other ports.
+    assert!(matches!(
+        check("example.org", 80),
+        Verdict::Allow(Reason::Allowlist)
+    ));
+    let Verdict::Ask(ssh) = check("example.org", 22) else {
+        panic!("port 22 must ask");
+    };
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        format!("event pending {} example.org 22", ssh.id)
+    );
+    // A deny entry with a port blocks only that port.
+    assert!(matches!(
+        check("bad.example", 22),
+        Verdict::Deny(Reason::DenyList)
+    ));
+    assert!(matches!(check("bad.example", 443), Verdict::Ask(_)));
+
+    // Both ports of the web share a question, every other port has its own.
+    let Verdict::Ask(web) = check("a.example", 443) else {
+        panic!("expected a question");
+    };
+    let Verdict::Ask(plain) = check("a.example", 80) else {
+        panic!("expected a question");
+    };
+    assert_eq!(web.id, plain.id);
+    let Verdict::Ask(other) = check("a.example", 8443) else {
+        panic!("expected a question");
+    };
+    assert_ne!(web.id, other.id);
+
+    // Approving 8443 lets only 8443 through; the web question stays open.
+    decide(format!("decide {} allow session", other.id));
+    assert_eq!(gateway.await_decision(&other), (true, Reason::Approved));
+    assert!(matches!(
+        check("a.example", 8443),
+        Verdict::Allow(Reason::Grant)
+    ));
+    assert!(matches!(check("a.example", 9000), Verdict::Ask(_)));
+    assert!(gateway.lock().pending.iter().any(|p| p.id == web.id));
+    // The web answer holds for 80 and 443.
+    decide(format!("decide {} allow session", web.id));
+    assert_eq!(gateway.await_decision(&plain), (true, Reason::Approved));
+    assert!(matches!(
+        check("a.example", 80),
+        Verdict::Allow(Reason::Grant)
+    ));
+
+    // Refusing a port refuses that port; refusing the web every port.
+    decide(format!("decide {} deny", ssh.id));
+    assert!(matches!(
+        check("example.org", 22),
+        Verdict::Deny(Reason::DeniedByUser)
+    ));
+    assert!(matches!(
+        check("example.org", 443),
+        Verdict::Allow(Reason::Allowlist)
+    ));
+    let Verdict::Ask(b) = check("b.example", 443) else {
+        panic!("expected a question");
+    };
+    decide(format!("decide {} deny", b.id));
+    assert!(matches!(
+        check("b.example", 8443),
+        Verdict::Deny(Reason::DeniedByUser)
+    ));
+
+    let status = gateway.lock().status(Instant::now());
+    let grants: Vec<String> = status
+        .grants
+        .iter()
+        .map(|g| g.pattern.to_string())
+        .collect();
+    assert!(grants.contains(&"a.example:8443".to_owned()), "{grants:?}");
+    assert!(grants.contains(&"a.example".to_owned()), "{grants:?}");
+    assert_eq!(status.denied, patterns(&["example.org:22", "b.example"]));
+}
+
+#[test]
 fn questions_time_out() {
     let gateway = Gateway::new(Options {
         ask_timeout: Duration::from_millis(50),

@@ -258,7 +258,10 @@ impl Control {
 fn allowed_hosts_are_tunneled_others_refused() {
     let (gateway, proxy) = start(allow_loopback);
     let echo = echo_server();
+    // An entry without a port allows the web only, not the echo port.
     Control::open(&gateway).send("policy allowlist noask allowed.test -");
+    assert_eq!(connect(proxy, &format!("allowed.test:{echo}")).status, 403);
+    Control::open(&gateway).send("policy allowlist noask allowed.test:* -");
 
     assert_echo(connect(proxy, &format!("allowed.test:{echo}")));
 
@@ -266,13 +269,18 @@ fn allowed_hosts_are_tunneled_others_refused() {
     assert_eq!(refused.status, 403);
     assert_eq!(refused.headers["x-hearth-gateway"], "not-allowed");
     let body = refused.body();
-    assert!(body.contains("hearth net allow other.test"), "{body}");
+    assert!(
+        body.contains(&format!("hearth net allow other.test:{echo}\n")),
+        "{body}"
+    );
 
     // A grant for an installer, taken back once it is done.
     let mut control = Control::open(&gateway);
     control.send("allow other.test 900");
+    assert_eq!(connect(proxy, &format!("other.test:{echo}")).status, 403);
+    control.send(&format!("allow other.test:{echo} 900"));
     assert_echo(connect(proxy, &format!("other.test:{echo}")));
-    control.send("revoke other.test");
+    control.send(&format!("revoke other.test:{echo}"));
     assert_eq!(connect(proxy, &format!("other.test:{echo}")).status, 403);
 }
 
@@ -304,7 +312,7 @@ fn private_addresses_stay_blocked() {
 fn plain_http_is_forwarded_with_a_clean_head() {
     let (gateway, proxy) = start(allow_loopback);
     let (port, heads) = http_server();
-    Control::open(&gateway).send("policy allowlist noask web.test -");
+    Control::open(&gateway).send(&format!("policy allowlist noask web.test:{port} -"));
 
     let response = request(
         proxy,
@@ -364,6 +372,22 @@ fn unknown_hosts_wait_for_the_user() {
     assert_eq!(refused.status, 403);
     assert_eq!(refused.headers["x-hearth-gateway"], "denied-by-user");
     assert_eq!(connect(proxy, &target).status, 403);
+
+    // An approval holds for the port asked about, not for others.
+    let other = echo_server();
+    let waiting = thread::spawn(move || connect(proxy, &format!("ask.test:{other}")));
+    // Past the events of the refusal above.
+    let pending = loop {
+        let event = control.event();
+        if event.starts_with("event pending ") {
+            break event;
+        }
+    };
+    assert_eq!(pending, format!("event pending 3 ask.test {other}"));
+    control.send("decide 3 allow session");
+    assert_echo(waiting.join().unwrap());
+    assert_eq!(connect(proxy, &target).status, 403);
+    assert_echo(connect(proxy, &format!("ask.test:{other}")));
 }
 
 #[test]
@@ -857,7 +881,7 @@ mod tls {
 fn tunnels_go_only_where_the_rules_allowed() {
     let echo = echo_server();
     let (gateway, proxy) = start(allow_loopback);
-    Control::open(&gateway).send("policy allowlist noask allowed.test -");
+    Control::open(&gateway).send("policy allowlist noask allowed.test:* -");
     let target = format!("allowed.test:{echo}");
     // The TLS name must be the host of the CONNECT.
     assert!(hello_passes(

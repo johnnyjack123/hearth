@@ -43,8 +43,8 @@ pub enum NetCommand {
     ))]
     Allow {
         #[arg(help = tr(
-            "z. B. example.com oder *.example.com",
-            "e.g. example.com or *.example.com"
+            "z. B. example.com, *.example.com oder example.com:8443; ohne Port gelten 80 und 443, mit :* alle Ports",
+            "e.g. example.com, *.example.com or example.com:8443; without a port 80 and 443, with :* all ports"
         ))]
         domain: String,
         #[arg(long, conflicts_with = "always", help = tr(
@@ -64,8 +64,8 @@ pub enum NetCommand {
     ))]
     Deny {
         #[arg(help = tr(
-            "z. B. example.com oder *.example.com",
-            "e.g. example.com or *.example.com"
+            "z. B. example.com, *.example.com oder example.com:22; ohne Port alle Ports",
+            "e.g. example.com, *.example.com or example.com:22; without a port all ports"
         ))]
         domain: String,
         #[arg(long, help = tr(
@@ -347,11 +347,7 @@ fn allow(
     always: bool,
 ) -> anyhow::Result<bool> {
     let pattern = parse_domain(domain)?;
-    if project
-        .deny
-        .iter()
-        .any(|d| *d == pattern || d.matches(domain))
-    {
+    if project.deny.iter().any(|d| d.blocks_pattern(&pattern)) {
         bail!(tr!(
             "{pattern} steht in der deny-Liste von {} und bleibt gesperrt. Erst dort entfernen: {}",
             "{pattern} is in the deny list of {} and stays blocked. Remove it there first: {}",
@@ -592,7 +588,7 @@ pub fn decide(
         "s" => (Some(Scope::Session), None),
         "i" | "a" => (
             Some(Scope::Session),
-            Some(remember(config, project, &question.host)),
+            Some(remember(config, project, &question.host, question.port)),
         ),
         "n" => (None, None),
         _ => return None,
@@ -756,9 +752,14 @@ fn ask(question: &Question) {
     let _ = io::stdout().flush();
 }
 
-/// Answer "immer": the host goes into the project's allow list.
-fn remember(config: &ConfigDir, project: &Project, host: &Host) -> String {
-    let Some(pattern) = host.name().and_then(|n| n.parse::<DomainPattern>().ok()) else {
+/// Answer "immer": the host goes into the project's allow list, with the
+/// port asked about unless it is one of the web (an entry without a port
+/// means 80 and 443).
+fn remember(config: &ConfigDir, project: &Project, host: &Host, port: u16) -> String {
+    let Some(pattern) = host
+        .name()
+        .and_then(|n| DomainPattern::for_request(n, port))
+    else {
         return tr!(
             "{host} ist keine Domain, die sich dauerhaft eintragen lässt; erlaubt bis zum Stopp.",
             "{host} is not a domain that can be added permanently; allowed until stopped."
@@ -838,3 +839,6 @@ fn unix_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
 }
+
+#[cfg(test)]
+mod tests;

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::address;
 use crate::control::{Event, GrantInfo, LogEntry, MAX_LINE, Request, Scope, Status};
 use crate::llm::LlmUpstream;
-use crate::pattern::{DomainPattern, Host};
+use crate::pattern::{DomainPattern, Host, same_question};
 use crate::policy::{Mode, Policy, Reason};
 use crate::upstream::Connector;
 
@@ -151,23 +151,28 @@ impl Gateway {
         self.inner.connections.fetch_sub(1, Ordering::SeqCst);
     }
 
-    /// The rules' decision about `host` without asking anyone: `None` where
-    /// [`Gateway::check`] would ask, so the caller may still find the host
-    /// allowed another way first.
-    pub(crate) fn check_quietly(&self, host: &Host) -> Option<Result<Reason, Reason>> {
-        self.lock().evaluate(host, Instant::now())
+    /// The rules' decision about `host` on `port` without asking anyone:
+    /// `None` where [`Gateway::check`] would ask, so the caller may still
+    /// find the host allowed another way first.
+    pub(crate) fn check_quietly(&self, host: &Host, port: u16) -> Option<Result<Reason, Reason>> {
+        self.lock().evaluate(host, port, Instant::now())
     }
 
-    /// Decides about a connection to `host`. Unknown hosts become a question
-    /// if the project asks and someone watches; concurrent requests to the
-    /// same host share one question.
+    /// Decides about a connection to `host` on `port`. Unknown hosts become
+    /// a question if the project asks and someone watches; concurrent
+    /// requests to the same host share one question if their ports do
+    /// ([`same_question`]): the answer holds for exactly those ports.
     pub(crate) fn check(&self, host: &Host, port: u16) -> Verdict {
         let mut state = self.lock();
-        match state.evaluate(host, Instant::now()) {
+        match state.evaluate(host, port, Instant::now()) {
             Some(Ok(reason)) => Verdict::Allow(reason),
             Some(Err(reason)) => Verdict::Deny(reason),
             None => {
-                if let Some(pending) = state.pending.iter().find(|p| p.host == *host) {
+                let shared = state
+                    .pending
+                    .iter()
+                    .find(|p| p.host == *host && same_question(p.port, port));
+                if let Some(pending) = shared {
                     return Verdict::Ask(pending.clone());
                 }
                 let pending = Arc::new(Pending {
@@ -394,13 +399,13 @@ impl Gateway {
 
 impl State {
     /// `Some(Ok)` allows, `Some(Err)` blocks, `None` means ask the user.
-    fn evaluate(&self, host: &Host, now: Instant) -> Option<Result<Reason, Reason>> {
+    fn evaluate(&self, host: &Host, port: u16, now: Instant) -> Option<Result<Reason, Reason>> {
         let name = host.name();
         if let Some(name) = name {
-            if self.policy.deny.iter().any(|p| p.matches(name)) {
+            if self.policy.deny.iter().any(|p| p.blocks(name, port)) {
                 return Some(Err(Reason::DenyList));
             }
-            if self.denied.iter().any(|p| p.matches(name)) {
+            if self.denied.iter().any(|p| p.blocks(name, port)) {
                 return Some(Err(Reason::DeniedByUser));
             }
         }
@@ -410,13 +415,13 @@ impl State {
         let Some(name) = name else {
             return Some(Err(Reason::IpLiteral));
         };
-        if self.policy.allow.iter().any(|p| p.matches(name)) {
+        if self.policy.allow.iter().any(|p| p.allows(name, port)) {
             return Some(Ok(Reason::Allowlist));
         }
         let granted = self
             .grants
             .iter()
-            .any(|g| g.until.is_none_or(|until| until > now) && g.pattern.matches(name));
+            .any(|g| g.until.is_none_or(|until| until > now) && g.pattern.allows(name, port));
         if granted {
             return Some(Ok(Reason::Grant));
         }
@@ -434,18 +439,14 @@ impl State {
         now: Instant,
     ) -> Result<Vec<String>, String> {
         // Deny wins at evaluation anyway; this only tells the user early.
-        let blocked = if pattern.is_wildcard() {
-            self.policy.deny.contains(&pattern)
-        } else {
-            let host = pattern.to_string();
-            self.policy.deny.iter().any(|p| p.matches(&host))
-        };
-        if blocked {
+        if self.policy.deny.iter().any(|p| p.blocks_pattern(&pattern)) {
             return Err(format!(
                 "{pattern} steht in der deny-Liste des Projekts und bleibt gesperrt"
             ));
         }
-        self.denied.retain(|p| *p != pattern);
+        // An approval lifts the refusals it overlaps, else it would not
+        // take effect.
+        self.denied.retain(|p| !p.blocks_pattern(&pattern));
         self.grants.retain(|g| g.pattern != pattern);
         let until = match scope {
             Scope::For(seconds) => Some(now + Duration::from_secs(seconds)),
@@ -456,7 +457,7 @@ impl State {
     }
 
     fn deny(&mut self, pattern: DomainPattern) {
-        self.grants.retain(|g| g.pattern != pattern);
+        self.grants.retain(|g| !pattern.blocks_pattern(&g.pattern));
         if !self.denied.contains(&pattern) {
             self.denied.push(pattern);
         }
@@ -474,12 +475,13 @@ impl State {
             .find(|p| p.id == id)
             .cloned()
             .ok_or_else(|| format!("Anfrage {id} ist nicht (mehr) offen"))?;
-        // Approvals and refusals beyond this one request are stored per host;
-        // hosts that are no valid domain (single labels) only get `once`.
+        // Approvals and refusals beyond this one request are stored per host
+        // and the ports of the question; hosts that are no valid domain
+        // (single labels) only get `once`.
         let pattern = pending
             .host
             .name()
-            .and_then(|name| name.parse::<DomainPattern>().ok());
+            .and_then(|name| DomainPattern::for_request(name, pending.port));
         match allow {
             Some(scope) => {
                 if let (Some(pattern), Scope::For(_) | Scope::Session) = (pattern, scope) {
@@ -519,7 +521,7 @@ impl State {
 
     fn reevaluate_pending(&mut self, now: Instant) {
         for pending in self.pending.clone() {
-            match self.evaluate(&pending.host, now) {
+            match self.evaluate(&pending.host, pending.port, now) {
                 Some(Ok(reason)) => self.resolve(&pending, true, reason),
                 Some(Err(reason)) => self.resolve(&pending, false, reason),
                 None => {}
