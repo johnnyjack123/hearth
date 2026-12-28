@@ -128,7 +128,7 @@ fn the_rescue_runs_no_program_from_the_agents_git_config() {
             .collect()
     }
     fn sh(repo: &Path, script: &str, args: &[&str]) -> Output {
-        let output = Command::new("sh")
+        Command::new("sh")
             .arg("-c")
             .arg(script)
             .arg("hearth-rescue")
@@ -136,8 +136,7 @@ fn the_rescue_runs_no_program_from_the_agents_git_config() {
             .current_dir(repo)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .output()
-            .unwrap();
-        output
+            .unwrap()
     }
     let in_repo = |repo: &Path, script: &str| {
         let full = guarded(script);
