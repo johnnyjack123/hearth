@@ -5,7 +5,8 @@
 //! decided on the host, never inside the container (CLAUDE.md). On Linux
 //! and macOS it runs on a pseudo terminal of hearth's too, which only
 //! filters its output; questions go to `hearth net watch` there. Both keep
-//! escape sequences out that reach beyond the screen (`filter.rs`). With
+//! escape sequences out that reach beyond the screen (`filter.rs`), and so
+//! does a pipe when only stdout or stderr is a terminal. With
 //! `HEARTH_DIRECT_TERMINAL=1` podman gets the terminal directly.
 
 #[cfg(windows)]
@@ -85,5 +86,21 @@ pub fn attach(
     }
     #[cfg(not(windows))]
     let _ = approvals;
+    // Without a TTY (stdin redirected) the output can still go to a
+    // terminal; it passes the same filter then (security review of 28.12.,
+    // finding 13). Streams that go elsewhere stay byte for byte.
+    if !spec.tty && std::env::var_os(DIRECT_ENV).is_none() {
+        use std::io::{IsTerminal as _, Write};
+        let stdout: Option<Box<dyn Write + Send>> = std::io::stdout()
+            .is_terminal()
+            .then(|| Box::new(std::io::stdout()) as _);
+        let stderr: Option<Box<dyn Write + Send>> = std::io::stderr()
+            .is_terminal()
+            .then(|| Box::new(std::io::stderr()) as _);
+        if stdout.is_some() || stderr.is_some() {
+            let command = provider.exec_command(spec)?;
+            return Ok(filter::run_filtered(command, stdout, stderr)?);
+        }
+    }
     Ok(provider.exec(spec)?)
 }
