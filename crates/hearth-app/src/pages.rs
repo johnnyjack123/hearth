@@ -292,10 +292,17 @@ pub fn approvals(app: &mut HearthApp, ui: &mut egui::Ui) {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new(&file.path).monospace());
             });
-            ui.label(muted(
-                ui,
-                format!("{} · {} KB", file.kind, file.size / 1024),
-            ));
+            // Requests since 0.5 leave the file alone until approval.
+            let what = if file.kind.is_empty() {
+                tr(
+                    "Was die Datei ist, prüft hearth beim Freigeben.",
+                    "hearth checks what the file is when you approve it.",
+                )
+                .to_owned()
+            } else {
+                format!("{} · {} KB", file.kind, file.size / 1024)
+            };
+            ui.label(muted(ui, what));
             ui.horizontal(|ui| {
                 let ready = settled && !app.jobs.busy();
                 if ui

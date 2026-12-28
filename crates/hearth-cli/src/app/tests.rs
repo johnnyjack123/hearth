@@ -105,3 +105,68 @@ fn templates_from_the_server_join_the_catalog_and_leave_cleanly() {
         .project_apps(&config.project(&project.name).unwrap())
         .unwrap();
 }
+
+#[test]
+fn the_browser_hears_the_same_whether_a_file_exists_or_not() {
+    let dir = tempfile::tempdir().unwrap();
+    hearth_core::files::allow(dir.path(), hearth_core::files::ALL).unwrap();
+    let config = ConfigDir::new(dir.path().join("home"));
+    config.init().unwrap();
+    // A zip whose first entry is a program, and a name with nothing behind it.
+    let mut zip = b"PK\x03\x04".to_vec();
+    zip.resize(26, 0);
+    zip.extend_from_slice(&6u16.to_le_bytes());
+    zip.extend_from_slice(&[0, 0]);
+    zip.extend_from_slice(b"bin/rg");
+    let real = dir.path().join("tool.zip");
+    std::fs::write(&real, zip).unwrap();
+    let missing = dir.path().join("gone.zip");
+
+    let limit = app_request::RequestLimit::default();
+    let logged = std::cell::RefCell::new(Vec::<String>::new());
+    let ask = |path: &Path, name: &str| {
+        let path = path.display().to_string();
+        let (ok, message, id) =
+            request_from_browser(&config, &limit, &path, name, "Tool", &|line| {
+                logged.borrow_mut().push(line.to_owned());
+            });
+        let message = message
+            .replace(&sanitize(&path), "<path>")
+            .replace(id.as_deref().unwrap_or("<none>"), "<id>");
+        (ok, message, id)
+    };
+    let (ok, there, real_id) = ask(&real, "tool");
+    let (ok_missing, gone, missing_id) = ask(&missing, "gone");
+    assert_eq!((ok, &there), (ok_missing, &gone));
+    assert_eq!(real_id.is_some(), missing_id.is_some());
+    assert!(logged.borrow().is_empty(), "{:?}", logged.borrow());
+    let pending = report(&config, &[], None).pending;
+    assert!(
+        pending
+            .iter()
+            .all(|file| file.kind == app_request::UNCHECKED),
+        "{pending:?}"
+    );
+
+    // Only Windows takes requests (paths like C:\Tools\rg); there the file
+    // is looked at on approval.
+    #[cfg(windows)]
+    {
+        assert!(ok, "{there}");
+        let error = approve(&config, missing_id.as_deref().unwrap(), true).unwrap_err();
+        assert!(
+            error.to_string().contains("Anfrage ist entfernt"),
+            "{error}"
+        );
+        assert!(app_request::load(&config, missing_id.as_deref().unwrap()).is_none());
+        assert!(approve(&config, real_id.as_deref().unwrap(), true).unwrap());
+        assert_eq!(config.app("tool").unwrap().title, "Tool");
+    }
+
+    // Ten requests an hour, also ones that fail their checks.
+    for n in 0..8 {
+        ask(&real, &format!("tool{n}"));
+    }
+    let (ok, message, _) = ask(&real, "one-more");
+    assert!(!ok && message.contains("je Stunde"), "{message}");
+}

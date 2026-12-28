@@ -59,10 +59,11 @@ pub struct FileRequest {
     pub title: String,
     /// The file on this computer.
     pub path: String,
-    /// What it is, in German.
-    pub kind: String,
-    /// Size in bytes.
-    pub size: u64,
+    /// What it is, in German; only in requests before 0.5, newer ones
+    /// leave the file alone until `hearth app approve`.
+    pub kind: Option<String>,
+    /// Size in bytes, as `kind`.
+    pub size: Option<u64>,
 }
 
 /// What the tray read last.
@@ -118,8 +119,8 @@ impl View {
                     name: text("name")?,
                     title: text("title")?,
                     path: text("path")?,
-                    kind: text("kind")?,
-                    size: r.get("size")?.as_u64()?,
+                    kind: text("kind"),
+                    size: r.get("size").and_then(Value::as_u64),
                 })
             })
             .collect();
@@ -530,23 +531,31 @@ impl Language {
     /// The question before a program file goes into the VM: the file
     /// itself, not only what the browser called it.
     pub fn approval_question(self, file: &FileRequest) -> String {
-        let size = file.size as f64 / 1024.0 / 1024.0;
+        let what = match (&file.kind, file.size) {
+            (Some(kind), Some(size)) => {
+                format!("{kind}, {:.1} MB", size as f64 / 1024.0 / 1024.0)
+            }
+            // The file is read first when approved; a missing or unfit one
+            // fails then, with a message.
+            _ if self.german => "Was die Datei ist, prüft hearth beim Freigeben.".to_owned(),
+            _ => "hearth checks what the file is when you approve it.".to_owned(),
+        };
         if self.german {
             format!(
                 "Ein Browser mit deinem Konto möchte diese Datei als Programm in die VM \
-                 geben:\n\n{}\n{}, {size:.1} MB\nApp: {} („{}“)\n\nAgents in Projekten, die \
+                 geben:\n\n{}\n{what}\nApp: {} („{}“)\n\nAgents in Projekten, die \
                  das Programm einschalten, können die Datei lesen und ausführen. Nur \
                  freigeben, wenn du das selbst angefragt hast.\n\nJa: freigeben · Nein: \
                  ablehnen · Abbrechen: später entscheiden",
-                file.path, file.kind, file.name, file.title
+                file.path, file.name, file.title
             )
         } else {
             format!(
                 "A browser signed in to your account wants to put this file into the VM as a \
-                 program:\n\n{}\n{}, {size:.1} MB\nApp: {} (“{}”)\n\nAgents in projects that \
+                 program:\n\n{}\n{what}\nApp: {} (“{}”)\n\nAgents in projects that \
                  switch the program on can read and run the file. Only approve it if you \
                  asked for it yourself.\n\nYes: approve · No: refuse · Cancel: decide later",
-                file.path, file.kind, file.name, file.title
+                file.path, file.name, file.title
             )
         }
     }

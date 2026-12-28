@@ -265,6 +265,7 @@ fn keep_connected(
         pi_models: Mutex::new(Vec::new()),
         workspaces: crate::workspaces::Workspaces::load(config),
         takeovers: takeover::Turns::default(),
+        file_requests: crate::app_request::RequestLimit::default(),
     });
     let projects = offered(config);
     print_offer(mode, &projects);
@@ -466,6 +467,8 @@ struct Shared {
     workspaces: crate::workspaces::Workspaces,
     /// Takeovers from web chats, one per project.
     takeovers: takeover::Turns,
+    /// Program files the browser asked for in the last hour.
+    file_requests: crate::app_request::RequestLimit,
 }
 
 /// What the browser knows about this computer's apps.
@@ -898,10 +901,14 @@ fn dispatch(
             name,
             title,
         } => {
-            let (ok, message, approval) =
-                app::request_from_browser(&shared.config, &path, &name, &title, &|line| {
-                    say(shared.mode, line);
-                });
+            let (ok, message, approval) = app::request_from_browser(
+                &shared.config,
+                &shared.file_requests,
+                &path,
+                &name,
+                &title,
+                &|line| say(shared.mode, line),
+            );
             say(shared.mode, &sanitize(&format!("Browser: {message}")));
             // The waiting request is part of the report.
             if let Some(report) = changed_apps(shared, &offered(&shared.config)) {
