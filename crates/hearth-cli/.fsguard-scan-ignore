@@ -4,6 +4,7 @@ src/app/tests.rs
 src/app_request/tests.rs
 src/files/tests.rs
 src/hearthd/menu_tests.rs
+src/host/tests.rs
 src/jev_cache/tests.rs
 src/merge_request/tests.rs
 src/status/tests.rs

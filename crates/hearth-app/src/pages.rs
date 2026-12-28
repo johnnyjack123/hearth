@@ -12,6 +12,11 @@ use crate::jobs::open_terminal;
 use crate::model::{self, ProjectRow};
 use crate::theme;
 
+/// Seconds the answer buttons of the approvals page wait after its list
+/// changed: a click aimed at a card that just went away must not answer
+/// the one that moved under the pointer (review of 1.12., finding 46).
+pub const SETTLE_SECS: f64 = 1.0;
+
 /// What the pages keep between frames.
 #[derive(Default)]
 pub struct State {
@@ -25,6 +30,9 @@ pub struct State {
     record: Option<String>,
     /// A domain typed per project, for its allow or deny list.
     domains: std::collections::HashMap<String, String>,
+    /// The ids the approvals page showed, and when (egui time) that list
+    /// last changed; see [`SETTLE_SECS`].
+    shown: (Vec<String>, f64),
 }
 
 impl State {
@@ -117,6 +125,7 @@ pub fn approvals(app: &mut HearthApp, ui: &mut egui::Ui) {
         .filter(|item| !app.answered.contains(&item.id))
         .cloned()
         .collect();
+    let settled = settled(app, ui, &pending);
     if pending.is_empty() && app.snapshot.merges.is_empty() && app.snapshot.files.is_empty() {
         empty(
             ui,
@@ -191,10 +200,10 @@ pub fn approvals(app: &mut HearthApp, ui: &mut egui::Ui) {
             ui.horizontal(|ui| {
                 let mut answer = None;
                 if ui
-                    .add(theme::primary_button(
-                        ui.ctx(),
-                        tr("Einmal erlauben", "Allow once"),
-                    ))
+                    .add_enabled(
+                        settled,
+                        theme::primary_button(ui.ctx(), tr("Einmal erlauben", "Allow once")),
+                    )
                     .clicked()
                 {
                     answer = Some(Decision::Once);
@@ -210,12 +219,12 @@ pub fn approvals(app: &mut HearthApp, ui: &mut egui::Ui) {
                     } else {
                         tr("Im Chat erlauben", "Allow in the chat")
                     };
-                    if ui.button(label).clicked() {
+                    if ui.add_enabled(settled, egui::Button::new(label)).clicked() {
                         answer = Some(Decision::Chat);
                     }
                 }
                 if ui
-                    .add(theme::danger_button(ui.ctx(), tr("Ablehnen", "Deny")))
+                    .add_enabled(settled, theme::danger_button(ui.ctx(), tr("Ablehnen", "Deny")))
                     .clicked()
                 {
                     answer = Some(Decision::Deny);
@@ -251,7 +260,13 @@ pub fn approvals(app: &mut HearthApp, ui: &mut egui::Ui) {
                     "The check found something. Approving works only in a terminal, after a look at the findings.",
                 ),
             ));
-            if ui.button(tr("Im Terminal prüfen …", "Check in a terminal …")).clicked() {
+            if ui
+                .add_enabled(
+                    settled,
+                    egui::Button::new(tr("Im Terminal prüfen …", "Check in a terminal …")),
+                )
+                .clicked()
+            {
                 let dir = app.snapshot.projects.iter().find(|p| p.name == merge.project).map(|p| p.path.clone());
                 let dir = dir.unwrap_or_else(|| app.config.root().to_owned());
                 if let Err(error) = open_terminal(&app.guard, &dir, &["merge", "--approve", &merge.id]) {
@@ -282,10 +297,10 @@ pub fn approvals(app: &mut HearthApp, ui: &mut egui::Ui) {
                 format!("{} · {} KB", file.kind, file.size / 1024),
             ));
             ui.horizontal(|ui| {
-                let busy = app.jobs.busy();
+                let ready = settled && !app.jobs.busy();
                 if ui
                     .add_enabled(
-                        !busy,
+                        ready,
                         theme::primary_button(ui.ctx(), tr("Freigeben", "Approve")),
                     )
                     .clicked()
@@ -302,7 +317,7 @@ pub fn approvals(app: &mut HearthApp, ui: &mut egui::Ui) {
                 }
                 if ui
                     .add_enabled(
-                        !busy,
+                        ready,
                         theme::danger_button(ui.ctx(), tr("Ablehnen", "Deny")),
                     )
                     .clicked()
@@ -317,6 +332,39 @@ pub fn approvals(app: &mut HearthApp, ui: &mut egui::Ui) {
         });
         ui.add_space(8.0);
     }
+}
+
+/// Whether the answer buttons may take clicks: [`SETTLE_SECS`] after the
+/// list of cards last changed. Until then the page repaints when they
+/// become ready.
+fn settled(app: &mut HearthApp, ui: &egui::Ui, pending: &[inbox::Pending]) -> bool {
+    let now = ui.input(|input| input.time);
+    let shown: Vec<String> = pending
+        .iter()
+        .map(|item| format!("q:{}", item.id))
+        .chain(
+            app.snapshot
+                .merges
+                .iter()
+                .map(|merge| format!("m:{}", merge.id)),
+        )
+        .chain(
+            app.snapshot
+                .files
+                .iter()
+                .map(|file| format!("f:{}", file.id)),
+        )
+        .collect();
+    if app.pages.shown.0 != shown {
+        app.pages.shown = (shown, now);
+    }
+    let waited = now - app.pages.shown.1;
+    if waited >= SETTLE_SECS {
+        return true;
+    }
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_secs_f64(SETTLE_SECS - waited));
+    false
 }
 
 // ── Projects ───────────────────────────────────────────────────────────

@@ -971,3 +971,86 @@ fn a_write_question_shows_what_gets_written() {
     assert!(wide.ends_with("… gekürzt"), "{wide}");
     assert_eq!(wide.lines().next().unwrap().chars().count(), PREVIEW_CHARS);
 }
+
+#[test]
+fn reads_stay_bounded_in_huge_files() {
+    let f = Fixture::new();
+    let guard = crate::files::guard();
+    // A line far longer than a line is kept, then short lines with CRLF.
+    let mut text = "x".repeat(100_000);
+    text.push('\n');
+    for n in 1..=50 {
+        text.push_str(&format!("line {n}\r\n"));
+    }
+    let path = f.root.join("huge.log");
+    fs::write(&path, &text).unwrap();
+    let read = |offset: Option<usize>, limit: Option<usize>, scan: u64| {
+        tools::read_within(guard, &path, "huge.log", offset, limit, scan)
+    };
+
+    // The whole file in reach: the long line is cut, the others are whole.
+    let whole = read(None, None, 1_000_000).unwrap();
+    let first = whole.lines().next().unwrap();
+    assert!(first.starts_with(&"x".repeat(2_000)), "{}", first.len());
+    assert!(first.ends_with("x [… line cut]"), "{}", first.len());
+    assert_eq!(
+        first.chars().count(),
+        2_000 + " [… line cut]".chars().count()
+    );
+    assert!(whole.contains("\nline 1\nline 2\n"), "{whole}");
+    assert!(!whole.contains('\r'));
+    assert!(!whole.contains("[Showing"), "{whole}");
+
+    // Paging counts all lines in reach.
+    let page = read(Some(2), Some(3), 1_000_000).unwrap();
+    assert!(page.starts_with("line 1\nline 2\nline 3\n"), "{page}");
+    assert!(
+        page.contains("[Showing lines 2-4 of 51. Use offset=5"),
+        "{page}"
+    );
+
+    // Past the scan limit nothing is read: the long line ends the scan.
+    let capped = read(None, None, 50_000).unwrap();
+    assert!(capped.contains("larger than 50000 bytes"), "{capped}");
+    let past = read(Some(3), None, 50_000).unwrap_err().0;
+    assert!(past.contains("reads only the first 50000 bytes"), "{past}");
+    let partly = read(None, Some(2), 100_040).unwrap();
+    assert!(
+        partly.contains("[Showing lines 1-2 of the first "),
+        "{partly}"
+    );
+}
+
+#[test]
+fn grep_stops_within_its_budget() {
+    let f = Fixture::new();
+    let guard = crate::files::guard();
+    let policy = Policy::new(&f.root, std::slice::from_ref(&f.hearth), false).unwrap();
+    let notes = f.root.join("notes");
+    fs::create_dir_all(&notes).unwrap();
+    for n in 0..30 {
+        fs::write(notes.join(format!("n{n:02}.txt")), "needle here\n").unwrap();
+    }
+    let grep = |files: usize, bytes: u64| {
+        let budget = tools::Budget { files, bytes };
+        let options = tools::GrepOptions::default();
+        tools::grep_within(guard, &policy, &notes, "needle", &options, budget).unwrap()
+    };
+    let hits = |out: &str| out.lines().filter(|l| l.contains("needle here")).count();
+
+    let all = grep(1_000, 1_000_000);
+    assert_eq!(hits(&all), 30, "{all}");
+    assert!(!all.contains("Stopped after"), "{all}");
+
+    let few = grep(10, 1_000_000);
+    assert_eq!(hits(&few), 10, "{few}");
+    assert!(few.contains("Stopped after 10 files"), "{few}");
+
+    // 12 bytes a file: the fifth reaches 60 of 50 bytes, then it stops.
+    let small = grep(1_000, 50);
+    assert_eq!(hits(&small), 5, "{small}");
+    assert!(
+        small.contains("Stopped after 5 files and 60 bytes"),
+        "{small}"
+    );
+}

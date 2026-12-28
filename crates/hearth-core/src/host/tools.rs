@@ -3,9 +3,10 @@
 //! by the policy; the texts go to the model, so they are English.
 
 use std::fmt::Write as _;
-use std::path::Path;
+use std::io::{self, BufRead, BufReader, Read as _};
+use std::path::{Path, PathBuf};
 
-use fsguard::{Guard, Kind, Op, WriteOptions};
+use fsguard::{Guard, Kind, Op, OpenMode, WriteOptions};
 
 use super::ToolError;
 use super::policy::Policy;
@@ -16,6 +17,13 @@ pub const READ_LINES: usize = 2_000;
 pub const READ_BYTES: usize = 50_000;
 /// Characters of one line `read` and `grep` show.
 const LINE_CHARS: usize = 2_000;
+/// Bytes of one line `read` keeps before cutting it; a file that is one
+/// line of gigabytes must not end up in memory.
+const LINE_BYTES: usize = LINE_CHARS * 4;
+/// Bytes of a file `read` looks through: lines further back are not
+/// reached, so a log or dump of gigabytes is never loaded whole (review of
+/// 1.12., finding 46).
+pub const READ_SCAN_BYTES: u64 = 32_000_000;
 /// Largest file `write` and `edit` produce.
 pub const WRITE_BYTES: usize = 2_000_000;
 /// Largest file `edit` and `grep` read.
@@ -26,18 +34,88 @@ const LIST_ENTRIES: usize = 500;
 const FIND_RESULTS: usize = 1_000;
 /// Matching lines `grep` returns at most.
 const GREP_MATCHES: usize = 200;
+/// Files `grep` searches at most in one call.
+pub const GREP_FILES: usize = 20_000;
+/// Bytes `grep` reads at most in one call.
+pub const GREP_BYTES: u64 = 64_000_000;
+
+/// A number of bytes for the model.
+fn amount(bytes: u64) -> String {
+    if bytes >= 1_000_000 {
+        format!("{} MB", bytes / 1_000_000)
+    } else {
+        format!("{bytes} bytes")
+    }
+}
 
 /// Whether bytes look like a binary file: a NUL in the first 8 KB.
 fn is_binary(bytes: &[u8]) -> bool {
     bytes.iter().take(8_192).any(|&byte| byte == 0)
 }
 
-fn shorten_line(line: &str) -> String {
+/// A line as shown: at most [`LINE_CHARS`] characters, with a note when
+/// something was cut here or already while reading (`cut`).
+fn shorten_line(line: &str, cut: bool) -> String {
     if line.chars().count() <= LINE_CHARS {
-        return line.to_owned();
+        return if cut {
+            format!("{line} [… line cut]")
+        } else {
+            line.to_owned()
+        };
     }
-    let cut: String = line.chars().take(LINE_CHARS).collect();
-    format!("{cut} [… line cut]")
+    let kept: String = line.chars().take(LINE_CHARS).collect();
+    format!("{kept} [… line cut]")
+}
+
+/// Reads the next line into `line` without its line end, keeping at most
+/// `keep` bytes of it and skipping the rest. `None` at the end of the
+/// input, else whether bytes were skipped.
+fn next_line(
+    reader: &mut impl BufRead,
+    line: &mut Vec<u8>,
+    keep: usize,
+) -> io::Result<Option<bool>> {
+    line.clear();
+    let (mut cut, mut any) = (false, false);
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(any.then_some(cut));
+        }
+        any = true;
+        let end = available.iter().position(|&byte| byte == b'\n');
+        let chunk = &available[..end.unwrap_or(available.len())];
+        let room = keep.saturating_sub(line.len());
+        cut |= chunk.len() > room;
+        line.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        let used = end.map_or(available.len(), |end| end + 1);
+        reader.consume(used);
+        if end.is_some() {
+            if !cut && line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            return Ok(Some(cut));
+        }
+    }
+}
+
+/// The whole file if it has at most `max` bytes; `None` for a larger one.
+/// Reads at most one byte more than allowed, even if the file grew after
+/// its size was looked at.
+fn read_capped(
+    guard: &Guard,
+    path: &Path,
+    shown: &str,
+    max: u64,
+) -> Result<Option<Vec<u8>>, ToolError> {
+    let file = guard
+        .open(path, OpenMode::Read)
+        .map_err(|error| ToolError::guard(shown, &error))?;
+    let mut bytes = Vec::new();
+    file.take(max + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| ToolError::io(shown, &error))?;
+    Ok((bytes.len() as u64 <= max).then_some(bytes))
 }
 
 /// Reads a text file from line `offset` (1-based) on, at most `limit` lines.
@@ -52,46 +130,87 @@ pub fn read(
     offset: Option<usize>,
     limit: Option<usize>,
 ) -> Result<String, ToolError> {
+    read_within(guard, path, shown, offset, limit, READ_SCAN_BYTES)
+}
+
+/// [`read`], looking through at most `scan` bytes of the file.
+pub(super) fn read_within(
+    guard: &Guard,
+    path: &Path,
+    shown: &str,
+    offset: Option<usize>,
+    limit: Option<usize>,
+    scan: u64,
+) -> Result<String, ToolError> {
     let meta = guard
         .metadata(path)
         .map_err(|error| ToolError::guard(shown, &error))?;
     if meta.kind == Kind::Dir {
         return Err(ToolError::new(format!("{shown} is a folder; use list.")));
     }
-    let bytes = guard
-        .read(path)
+    let file = guard
+        .open(path, OpenMode::Read)
         .map_err(|error| ToolError::guard(shown, &error))?;
-    if is_binary(&bytes) {
+    // Read as a stream: only the lines shown are kept.
+    let mut reader = BufReader::with_capacity(8_192, file.take(scan));
+    let head = reader
+        .fill_buf()
+        .map_err(|error| ToolError::io(shown, &error))?;
+    if is_binary(head) {
         return Ok(format!(
             "{shown} is a binary file ({} bytes); it is not shown.",
-            bytes.len()
+            meta.size
         ));
     }
-    let text = String::from_utf8_lossy(&bytes);
-    let lines: Vec<&str> = text.lines().collect();
-    let total = lines.len();
+    let start = offset.unwrap_or(1).max(1);
+    let limit = limit.unwrap_or(READ_LINES).clamp(1, READ_LINES);
+    let mut out = String::new();
+    let mut line = Vec::new();
+    let (mut total, mut last, mut full) = (0usize, start - 1, false);
+    while let Some(cut) = next_line(&mut reader, &mut line, LINE_BYTES)
+        .map_err(|error| ToolError::io(shown, &error))?
+    {
+        total += 1;
+        // Past the part shown, lines are only counted.
+        if total < start || full {
+            continue;
+        }
+        let text = shorten_line(&String::from_utf8_lossy(&line), cut);
+        if total >= start + limit || (!out.is_empty() && out.len() + text.len() > READ_BYTES) {
+            full = true;
+            continue;
+        }
+        out.push_str(&text);
+        out.push('\n');
+        last = total;
+    }
+    // The scan stopped at its limit: lines beyond were never reached.
+    let capped = reader.get_ref().limit() == 0;
+    let scanned = amount(scan);
     if total == 0 {
         return Ok(format!("{shown} is empty."));
     }
-    let start = offset.unwrap_or(1).max(1);
     if start > total {
-        return Err(ToolError::new(format!(
-            "{shown} has only {total} lines; offset {start} is past the end."
-        )));
+        return Err(ToolError::new(if capped {
+            format!(
+                "hearth reads only the first {scanned} of {shown}, {total} lines; offset {start} is past them. Use grep or a shell command for the rest."
+            )
+        } else {
+            format!("{shown} has only {total} lines; offset {start} is past the end.")
+        }));
     }
-    let limit = limit.unwrap_or(READ_LINES).clamp(1, READ_LINES);
-    let mut out = String::new();
-    let mut last = start - 1;
-    for line in lines.iter().skip(start - 1).take(limit) {
-        let line = shorten_line(line);
-        if !out.is_empty() && out.len() + line.len() > READ_BYTES {
-            break;
-        }
-        out.push_str(&line);
-        out.push('\n');
-        last += 1;
-    }
-    if last < total {
+    if capped && last == total {
+        let _ = write!(
+            out,
+            "\n[Showing lines {start}-{last}. The file is larger than {scanned}, and hearth reads only that much of it; use grep or a shell command for the rest.]"
+        );
+    } else if capped {
+        let _ = write!(
+            out,
+            "\n[Showing lines {start}-{last} of the first {total} (hearth reads the first {scanned} of a file). Use offset={} to continue.]",
+            last + 1
+        );
+    } else if last < total {
         let _ = write!(
             out,
             "\n[Showing lines {start}-{last} of {total}. Use offset={} to continue.]",
@@ -167,15 +286,15 @@ pub fn edit(
     let meta = guard
         .metadata(path)
         .map_err(|error| ToolError::guard(shown, &error))?;
+    let too_large = || {
+        ToolError::new(format!(
+            "{shown} is too large to edit (more than {SCAN_BYTES} bytes)."
+        ))
+    };
     if meta.size > SCAN_BYTES {
-        return Err(ToolError::new(format!(
-            "{shown} is too large to edit ({} bytes).",
-            meta.size
-        )));
+        return Err(too_large());
     }
-    let bytes = guard
-        .read(path)
-        .map_err(|error| ToolError::guard(shown, &error))?;
+    let bytes = read_capped(guard, path, shown, SCAN_BYTES)?.ok_or_else(too_large)?;
     if is_binary(&bytes) {
         return Err(ToolError::new(format!("{shown} is a binary file.")));
     }
@@ -412,6 +531,31 @@ pub fn grep(
     pattern: &str,
     options: &GrepOptions,
 ) -> Result<String, ToolError> {
+    let budget = Budget {
+        files: GREP_FILES,
+        bytes: GREP_BYTES,
+    };
+    grep_within(guard, policy, target, pattern, options, budget)
+}
+
+/// How much one `grep` searches at most.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Budget {
+    /// Files read.
+    pub files: usize,
+    /// Bytes read.
+    pub bytes: u64,
+}
+
+/// [`grep`] within `budget`.
+pub(super) fn grep_within(
+    guard: &Guard,
+    policy: &Policy,
+    target: &Path,
+    pattern: &str,
+    options: &GrepOptions,
+    budget: Budget,
+) -> Result<String, ToolError> {
     let source = if options.literal {
         regex::escape(pattern)
     } else {
@@ -444,26 +588,35 @@ pub fn grep(
         .map_err(|error| ToolError::guard(&target.display().to_string(), &error))?
         .kind
         == Kind::File;
-    let (dir, files): (&Path, Vec<std::path::PathBuf>) = if single {
-        (target.parent().unwrap_or(target), vec![target.to_owned()])
+    // Walked as a stream: a tree of millions of files is never listed in
+    // memory, and the search ends after GREP_FILES files or GREP_BYTES.
+    let (dir, files): (&Path, Box<dyn Iterator<Item = PathBuf> + '_>) = if single {
+        (
+            target.parent().unwrap_or(target),
+            Box::new(std::iter::once(target.to_owned())),
+        )
     } else {
         let files = walk(guard, target)?
-            .filter(|entry| {
+            .filter(move |entry| {
                 let relative = entry.path().strip_prefix(target).unwrap_or(entry.path());
                 let relative = relative.to_string_lossy().replace('\\', "/");
                 filter
                     .as_ref()
                     .is_none_or(|filter| filter.is_match(&relative))
             })
-            .map(ignore::DirEntry::into_path)
-            .collect();
-        (target, files)
+            .map(ignore::DirEntry::into_path);
+        (target, Box::new(files))
     };
     let base = base_of(policy, dir);
     let mut out = String::new();
     let (mut matches, mut skipped_secrets) = (0usize, 0usize);
-    let mut truncated = false;
+    let (mut searched, mut read_bytes) = (0usize, 0u64);
+    let (mut truncated, mut exhausted) = (false, false);
     'files: for file in files {
+        if searched >= budget.files || read_bytes >= budget.bytes {
+            exhausted = true;
+            break;
+        }
         let (shown, inside) = shown_path(base.as_deref(), dir, &file);
         // Secrets stay out of searches everywhere; inside the project only
         // the part below it counts, as for a single file.
@@ -482,9 +635,11 @@ pub fn grep(
         {
             continue;
         }
-        let Ok(bytes) = guard.read(&file) else {
+        searched += 1;
+        let Ok(Some(bytes)) = read_capped(guard, &file, &shown, SCAN_BYTES) else {
             continue;
         };
+        read_bytes += bytes.len() as u64;
         if is_binary(&bytes) {
             continue;
         }
@@ -508,6 +663,13 @@ pub fn grep(
         let _ = write!(
             out,
             "[Stopped after {GREP_MATCHES} matches; narrow the pattern or the path.]"
+        );
+    }
+    if exhausted {
+        let _ = write!(
+            out,
+            "\n[Stopped after {searched} files and {}; files beyond were not searched. Narrow the path or the glob.]",
+            amount(read_bytes)
         );
     }
     if skipped_secrets > 0 {
