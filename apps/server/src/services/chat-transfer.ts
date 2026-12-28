@@ -328,6 +328,10 @@ function importedPart(part: ImportedPart, mapping: Mapping): ImportedPart | null
 /**
  * Metadata as it comes in: marked as imported, credentials mapped, and the
  * memory and skills fingerprints replaced so the user's own come next.
+ * Notes and the instructions of a chosen skill are dropped: the model
+ * would read them as this server's, and the chat does not show them
+ * (security review 28.12., finding 8). The date of the note goes with it,
+ * so the next message says today's.
  */
 function importedMetadata(message: ImportedMessage, createdAt: number, mapping: Mapping): MessageMetadata {
   const metadata: MessageMetadata = {};
@@ -349,6 +353,11 @@ function importedMetadata(message: ImportedMessage, createdAt: number, mapping: 
   }
   if (metadata.skillsHash !== undefined) {
     metadata.skillsHash = IMPORTED_HASH;
+  }
+  delete metadata.note;
+  delete metadata.date;
+  if (metadata.skill) {
+    metadata.skill = { name: metadata.skill.name, instructions: '' };
   }
   metadata.createdAt = createdAt;
   metadata.imported = mapping.now;

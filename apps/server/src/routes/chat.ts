@@ -654,7 +654,10 @@ export function chatNote(
   state: { date: string; research: boolean | null; verbosity: Verbosity; tone?: Tone },
 ): string | null {
   const tone = state.tone ?? DEFAULT_TONE;
-  const last = previous.findLast((message) => message.role === 'user' && message.metadata?.date !== undefined)?.metadata;
+  // An imported message's note never reached the model here (see `withNotes`).
+  const last = previous.findLast(
+    (message) => message.role === 'user' && message.metadata?.date !== undefined && message.metadata.imported === undefined,
+  )?.metadata;
   const parts: string[] = [];
   if (last?.date !== state.date) {
     parts.push(`Today is ${state.date}.`);
@@ -688,10 +691,15 @@ export function localDate(now: Date): string {
  * passage they reply to in front, as the model reads them. All come from
  * the stored message, so
  * every later request starts the same way.
+ *
+ * Notes of imported messages stay out: they came from a file, and the
+ * model would read them as this server's (security review 28.12.,
+ * finding 8). Imports since then drop them; this covers earlier ones.
  */
 function withNotes(messages: ChatMessage[]): ChatMessage[] {
   return messages.map((message) => {
-    const front = [message.role === 'user' ? message.metadata?.note : undefined, messageSkill(message), messageQuote(message)].filter(
+    const note = message.role === 'user' && message.metadata?.imported === undefined ? message.metadata?.note : undefined;
+    const front = [note, messageSkill(message), messageQuote(message)].filter(
       (text): text is string => Boolean(text),
     );
     return front.length > 0 ? { ...message, parts: [...front.map((text) => ({ type: 'text' as const, text })), ...message.parts] } : message;
