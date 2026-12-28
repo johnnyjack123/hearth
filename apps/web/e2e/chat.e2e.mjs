@@ -1088,6 +1088,10 @@ try {
       await insecure.waitForSelector('[aria-label="Code kopieren"]', { timeout: 15_000 });
       await insecure.click('[aria-label="Code kopieren"]');
       await insecure.waitForFunction(() => window.__copied.some((copied) => copied.includes('const preis = 250 * 0.81;')), { timeout: 5_000 });
+      // The user's own message has a copy button too, shown on hover.
+      await insecure.hover(text('Rechne den Preis nach 19 % Rabatt'));
+      await insecure.click('[aria-label="Nachricht kopieren"]');
+      await insecure.waitForFunction(() => window.__copied.includes('Rechne den Preis nach 19 % Rabatt auf 250 €'), { timeout: 5_000 });
     } finally {
       await insecure.close();
     }

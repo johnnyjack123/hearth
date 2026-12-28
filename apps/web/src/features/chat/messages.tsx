@@ -145,6 +145,7 @@ export function MessageList({
 }
 
 function UserMessage({ message, animate }: { message: ChatMessage; animate: boolean }) {
+  const { t } = usePreferences();
   const text = messageText(message);
   const quote = message.metadata?.quote;
   const skill = message.metadata?.skill;
@@ -153,7 +154,7 @@ function UserMessage({ message, animate }: { message: ChatMessage; animate: bool
     // Full width, so the bubble's 80 % refer to the chat column: a column
     // as wide as its content made the bubble 80 % of its own text and
     // stacked short messages letter by letter.
-    <motion.div variants={riseIn} initial={animate ? 'initial' : false} animate="animate" className="flex w-full flex-col items-end gap-2">
+    <motion.div variants={riseIn} initial={animate ? 'initial' : false} animate="animate" className="group flex w-full flex-col items-end gap-2">
       <MessageFiles parts={files} />
       {skill ? <ChosenSkillChip name={skill.name} className="max-w-4/5" /> : null}
       {text || quote ? (
@@ -162,7 +163,37 @@ function UserMessage({ message, animate }: { message: ChatMessage; animate: bool
           {text}
         </div>
       ) : null}
+      {/* Copies what the user typed, without the quoted passage. Shown on
+          hover or focus like the sidebar's menus, always on touch screens,
+          which have no hover. */}
+      {text ? (
+        <CopyButton
+          text={text}
+          label={t('chat.copyOwnMessage')}
+          className="-mt-1 text-muted-foreground opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100"
+        />
+      ) : null}
     </motion.div>
+  );
+}
+
+/** Copies `text` and confirms it with a check mark for a moment. */
+function CopyButton({ text, label, className }: { text: string; label: string; className?: string }) {
+  const { t } = usePreferences();
+  const [copied, setCopied] = useState(false);
+
+  async function copy() {
+    await navigator.clipboard.writeText(text);
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
+  }
+
+  return (
+    <Tooltip content={copied ? t('common.copied') : label}>
+      <Button variant="ghost" size="icon-sm" aria-label={label} className={className} onClick={() => void copy()}>
+        {copied ? <Check className="text-success" /> : <Copy />}
+      </Button>
+    </Tooltip>
   );
 }
 
@@ -488,28 +519,17 @@ function MessageActions({
   onRegenerate: () => void;
 }) {
   const { t, locale } = usePreferences();
-  const [copied, setCopied] = useState(false);
   const [showUsage, setShowUsage] = useState(false);
   const usage = message.metadata?.usage;
   const rate = outputRate(usage?.calls ?? []);
   // Where OpenRouter sent the calls; usually one host, the order keeps the cache there.
   const hosts = [...new Set((usage?.calls ?? []).flatMap((call) => (call.host ? [call.host] : [])))];
 
-  async function copy() {
-    await navigator.clipboard.writeText(messageText(message));
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1500);
-  }
-
   return (
     <>
       {/* Always shown, not only on hover: model and cost belong to every reply (wish of the user). */}
       <div className="flex items-center gap-1 text-muted-foreground">
-        <Tooltip content={copied ? t('common.copied') : t('chat.copyMessage')}>
-          <Button variant="ghost" size="icon-sm" aria-label={t('chat.copyMessage')} onClick={() => void copy()}>
-            {copied ? <Check className="text-success" /> : <Copy />}
-          </Button>
-        </Tooltip>
+        <CopyButton text={messageText(message)} label={t('chat.copyMessage')} />
         {canRegenerate ? (
           <Tooltip content={t('chat.regenerate')}>
             <Button variant="ghost" size="icon-sm" aria-label={t('chat.regenerate')} onClick={onRegenerate}>

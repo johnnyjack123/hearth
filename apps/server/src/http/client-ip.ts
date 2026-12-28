@@ -102,6 +102,51 @@ export function resolveClientIp(peer: string | null, forwardedFor: string | unde
   return direct;
 }
 
+/** Hints at most per server process; one per address, so a log cannot fill up. */
+const MAX_PROXY_HINTS = 5;
+
+/**
+ * Notices requests that name a client in `X-Forwarded-For` but come from an
+ * address `TRUSTED_PROXIES` does not list, while it lists others. With only
+ * the exact proxy address there (security review 1.12., finding 38), that
+ * is usually the proxy after its container got a new address: then every
+ * visitor counts as the proxy, and sign-in limits hit everyone together.
+ */
+export class ProxyHints {
+  readonly #told = new Set<string>();
+
+  /**
+   * @param proxies - The trusted proxies.
+   * @param log - Where hints go.
+   */
+  constructor(
+    private readonly proxies: TrustedProxies,
+    private readonly log: (line: string) => void = (line) => console.warn(line),
+  ) {}
+
+  /**
+   * Looks at one request; logs a hint the first time an address sends the
+   * header without being a trusted proxy.
+   *
+   * @param peer - Address of the TCP connection.
+   * @param forwardedFor - The `X-Forwarded-For` header.
+   */
+  see(peer: string | null, forwardedFor: string | undefined): void {
+    if (!forwardedFor || peer === null || !this.proxies.any || this.#told.size >= MAX_PROXY_HINTS) {
+      return;
+    }
+    const address = plain(peer);
+    if (this.proxies.has(address) || this.#told.has(address)) {
+      return;
+    }
+    this.#told.add(address);
+    this.log(
+      `[http] ${address} sends X-Forwarded-For but is not in TRUSTED_PROXIES, so its requests count as its own. ` +
+        'If it is the reverse proxy (e.g. with a new container address), set TRUSTED_PROXIES to this address, best fixed in its compose file.',
+    );
+  }
+}
+
 /**
  * The address of the TCP connection behind a Hono request on Node.
  *

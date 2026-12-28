@@ -98,6 +98,8 @@ Mit einem Suchanbieter zeigt das Zahnrad im Chat den Schalter **Recherche**. Ist
 
 Suchmaschinen sperren einen Server, der viele Suchen in kurzer Zeit schickt, meist für etwa eine Stunde. SearXNG fragt deshalb zusätzlich Bing und Yahoo. Wer öfter an diese Grenze stößt, nimmt einen Anbieter mit Key.
 
+Jedes Konto darf am Tag höchstens 200 Websuchen schicken, Chats und Agents zusammen (`SEARCHES_PER_DAY` in der `.env`, `0` ohne Grenze; gezählt im Speicher, ein Neustart beginnt neu). Sonst könnte ein Konto das Kontingent eines Keys aufbrauchen oder den Server bei den Suchmaschinen für alle sperren lassen. Danach sagt die Suche dem Modell, dass für heute Schluss ist; „Suche testen“ zählt nicht mit. Die Suche in den eigenen Chats (Seitenleiste) nimmt höchstens 30 Anfragen je Minute und Konto an.
+
 Was nach außen geht: die Suchanfragen (an SearXNG und von dort an die Suchmaschinen, bzw. an Brave oder Tavily) und Abrufe der Seiten, beides vom Server aus.
 
 ## Dateien im Chat
@@ -108,9 +110,14 @@ Bilder und Textdateien brauchen keinen weiteren Dienst. Dokumente wandelt `marki
 
 Der Server spricht selbst nur HTTP. TLS übernimmt ein Reverse-Proxy davor. Für einen Server im Internet:
 
-1. **Nur der Proxy ist von außen erreichbar.** Am Router 443 (und 80 für Let's Encrypt) an den Proxy weiterleiten, nie den Port des Servers. `HEARTH_PORT=127.0.0.1:8080` bindet ihn nur noch lokal; teilt sich der Proxy ein Docker-Netz mit dem Server, braucht der Server gar keinen veröffentlichten Port.
+1. **Nur der Proxy ist von außen erreichbar.** Am Router 443 (und 80 für Let's Encrypt) an den Proxy weiterleiten, nie den Port des Servers. Auf welcher Adresse des Hosts der Server lauscht, sagt `HEARTH_BIND` in der `.env`:
+   - leer (Standard): auf allen Adressen, wie bisher. Nötig, wenn der Proxy auf einem anderen Rechner im Heimnetz läuft oder Browser und Rechner den Server im LAN direkt ansprechen (`http://<ip>:8080`).
+   - `127.0.0.1`: nur auf dem Host selbst. Richtig, wenn der Proxy auf demselben Rechner außerhalb von Docker läuft (Caddy oder nginx als Dienst) und sonst niemand den Server direkt braucht. Andere Rechner im LAN erreichen ihn dann nur noch über den Proxy.
+   - Teilt sich der Proxy ein Docker-Netz mit dem Server (Nginx Proxy Manager, Caddy in Compose, siehe unten), geht sein Verkehr gar nicht über den veröffentlichten Port; `127.0.0.1` schadet dann nicht und hält den Port aus dem LAN heraus.
+
+   `HEARTH_PORT` bleibt der Port. Die ältere Schreibweise `HEARTH_PORT=127.0.0.1:8080` gilt weiter; dann `HEARTH_BIND` leer lassen.
 2. **`PUBLIC_URL=https://<name>`.** Die Anmelde-Cookies gelten dann nur noch über HTTPS. Auch im Heimnetz den Namen verwenden, nicht `http://<ip>`.
-3. **`TRUSTED_PROXIES`** auf die Adresse des Proxys setzen, so wie der Server ihn sieht (kommagetrennt, auch als Bereich). Nur von dort glaubt der Server `X-Forwarded-For`; sonst zählen die Anmelde-Sperren alle Besucher zusammen. Für einen Proxy in Docker das gemeinsame Netz: `docker network inspect <netz> --format '{{(index .IPAM.Config 0).Subnet}}'`. Fehlt der Eintrag, warnt das Protokoll beim Start.
+3. **`TRUSTED_PROXIES`** auf genau die Adresse des Proxys setzen, so wie der Server ihn sieht, kein Netz. Nur von dort glaubt der Server `X-Forwarded-For`; sonst zählen die Anmelde-Sperren alle Besucher zusammen. Jede Adresse in der Liste darf aber jede Client-Adresse behaupten: Mit dem ganzen Docker-Netz (`172.16.0.0/12` und Ähnliches) könnte das jeder Container auf dem Host, und Anmelde-Sperren und die Herkunft bei Kopplungen wären seine Wahl. Die Adresse eines Proxys in Docker zeigt `docker inspect <proxy> --format '{{range $n, $net := .NetworkSettings.Networks}}{{$n}} {{$net.IPAddress}}{{println}}{{end}}'` (die Zeile des Netzes, das er mit dem Server teilt). Damit sie nach einem Neuanlegen des Containers gleich bleibt, legt man sie in dessen Compose-Datei fest (`networks: { <netz>: { ipv4_address: 172.18.0.2 } }`). Ein Proxy auf demselben Rechner außerhalb von Docker erscheint als Gateway des Netzes des Servers (`docker network inspect <projekt>_default --format '{{(index .IPAM.Config 0).Gateway}}'`). Das Protokoll warnt beim Start, wenn der Eintrag fehlt oder Bereiche größer als /24 (IPv4) bzw. /64 (IPv6) enthält, und im Betrieb einmal je Adresse, wenn `X-Forwarded-For` von einer Adresse kommt, die nicht in der Liste steht (meist der Proxy mit neuer Adresse).
 4. **Kostendeckel** pro Tag setzen (Administration → Server), falls ein Passwort doch einmal in falsche Hände gerät.
 5. **Zwei-Faktor-Anmeldung** einschalten (Einstellungen → Konto).
 6. Auf jedem Windows-Rechner `hearth login https://<name>`.
@@ -144,7 +151,7 @@ Im Proxy-Host von NPM:
 - **SSL:** Let's-Encrypt-Zertifikat, Force SSL, HSTS.
 - **Advanced:** bleibt leer. Pufferung und Zeitlimits regelt der Server (siehe oben), und NPM nimmt ab Werk große Uploads an.
 
-`TRUSTED_PROXIES` ist dann der Adressbereich des Netzes `npm-proxy` (Befehl in Schritt 3 oben). Wer unter „Advanced“ schon Zeilen wie `proxy_buffering off` eingetragen hat, kann sie stehen lassen; sie schaden nicht.
+`TRUSTED_PROXIES` ist dann die Adresse des NPM-Containers im Netz `npm-proxy` (Befehl in Schritt 3 oben), nicht der Bereich des Netzes: In ein solches gemeinsames Netz hängen oft viele Container. `HEARTH_BIND=127.0.0.1` hält den Port des Servers dann aus dem LAN heraus, NPM erreicht ihn über das Netz. Wer unter „Advanced“ schon Zeilen wie `proxy_buffering off` eingetragen hat, kann sie stehen lassen; sie schaden nicht.
 
 ### Caddy
 
@@ -171,6 +178,8 @@ hearth.example.org {
 	reverse_proxy server:8080
 }
 ```
+
+`TRUSTED_PROXIES` ist die Adresse des Caddy-Containers im Netz `default` (Schritt 3 oben), `HEARTH_BIND=127.0.0.1` reicht für den Server.
 
 ### traefik
 
@@ -279,8 +288,13 @@ Der Server-Container prüft eine Verbindung auch selbst: `docker compose exec se
 # steht im Kopplungs-Link und bestimmt, wofür die Anmelde-Cookies gelten.
 PUBLIC_URL=http://192.168.1.50:8080
 
-# Port auf dem Host; mit Reverse-Proxy z. B. 127.0.0.1:8080.
+# Port auf dem Host.
 HEARTH_PORT=8080
+
+# Adresse auf dem Host, an die der Port gebunden wird. Leer: alle (nötig, wenn
+# ein Proxy auf einem anderen Rechner im LAN läuft). 127.0.0.1, wenn der
+# Proxy auf demselben Rechner läuft oder im Docker-Netz des Servers hängt.
+HEARTH_BIND=
 
 # Image-Version: latest (Stand von main) oder eine Versionsnummer wie 0.3.0.
 # Gilt für beide Images (server und markitdown).
@@ -294,8 +308,9 @@ HEARTH_SECRET=
 # Weitere Adressen der Web-App, kommagetrennt.
 TRUSTED_ORIGINS=
 
-# Hinter einem Reverse-Proxy: dessen Adresse oder Netz (auch CIDR). Nur von
-# dort glaubt der Server X-Forwarded-For.
+# Hinter einem Reverse-Proxy: genau dessen Adresse, kein Netz (siehe
+# „HTTPS und Betrieb im Internet“). Nur von dort glaubt der Server
+# X-Forwarded-For.
 TRUSTED_PROXIES=
 
 # Einrichtungscode für das erste Konto. Leer: Der Server erzeugt einen und
@@ -311,6 +326,10 @@ POSTGRES_PASSWORD=
 # Geheimnis setzen (openssl rand -hex 32).
 # COMPOSE_PROFILES=postgres,search
 SEARXNG_SECRET=
+
+# Websuchen je Konto und Tag (Chats und Agents zusammen). Leer: 200,
+# 0: ohne Grenze.
+SEARCHES_PER_DAY=
 ```
 
 ## Für Entwickler

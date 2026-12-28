@@ -29,6 +29,9 @@ function waitsFor(features: ChatFeatures, name: Feature): boolean {
 }
 const ROUTING: Feature[] = ['openRouterCheapest', 'openRouterNoFourBit'];
 
+/** What earlier replies send along: a matter of cost, not a tool. */
+const HISTORY: Feature[] = ['keepReasoning'];
+
 /**
  * The user's chat features with optimistic switches that roll back when
  * saving fails.
@@ -111,6 +114,7 @@ export function ChatFeaturesPanel() {
       <div className="flex flex-col gap-4">
         <DefaultModelCard />
         <FeatureCard names={TOOLS} />
+        <FeatureCard names={HISTORY} />
       </div>
     </Section>
   );

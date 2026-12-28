@@ -84,9 +84,17 @@ import { assertEndpointAllowed } from './providers.ts';
 import { messageQuote } from '../quote.ts';
 import { messageSkill } from '../skills/chosen.ts';
 import { findSkill } from '../skills/tool.ts';
+import { RateLimiter } from '../http/rate-limit.ts';
+import { SearchQuota } from '../websearch/quota.ts';
 
 /** A takeover waits this long for the device (VM start, sync, checks). */
 const TAKEOVER_TIMEOUT_MS = 5 * 60_000;
+/**
+ * Searches of the own chats per account and minute. Each one scans the
+ * account's messages with `LIKE`; typing searches a few times a minute
+ * (security review 1.12., finding 37).
+ */
+export const CHAT_SEARCHES_PER_MINUTE = 30;
 /** Longest an agent may take to summarize its context (it may start the VM first). */
 const COMPACT_TIMEOUT_MS = 10 * 60_000;
 /**
@@ -219,6 +227,9 @@ export function conversationRoutes(deps: AppDeps) {
   // The user's other open pages (phone and laptop) learn about every change.
   const events = deps.events ?? new LiveEvents();
   const files = fileStore(db, deps.config);
+  const chatSearches = new RateLimiter(CHAT_SEARCHES_PER_MINUTE, 60_000);
+  // Web searches of chats and agents count against the same daily quota.
+  const searchQuota = deps.searchQuota ?? new SearchQuota(deps.config.searchesPerDay);
 
   /**
    * Has the agent of a linked chat summarize its context and stores pi's
@@ -355,6 +366,10 @@ export function conversationRoutes(deps: AppDeps) {
     .get('/', async (c) => c.json(withReplying(await listConversations(db, c.get('user').id))))
     // Before '/:id', which would take "search" for an id.
     .get('/search', async (c) => {
+      const wait = chatSearches.take(c.get('user').id);
+      if (wait > 0) {
+        throw new HttpError(429, 'search_limit', `Too many chat searches; try again in ${wait} s`);
+      }
       const query = (c.req.query('q') ?? '').slice(0, 200);
       const hits = await searchConversations(db, c.get('user').id, query);
       const replying = new Set(streams.running());
@@ -625,7 +640,8 @@ export function conversationRoutes(deps: AppDeps) {
         const previous = await loadMessages(db, conversation.id);
         // Research mode needs a search provider; agents search through the
         // server as well (`/api/llm/proxy/_web/search`).
-        const search = await loadSearchBackend(db, secretBox, searchEndpoints);
+        const backend = await loadSearchBackend(db, secretBox, searchEndpoints);
+        const search = backend && searchQuota.backend(backend, user.id);
         const research = search !== null && body.research === true;
         const date = localDate(new Date());
         const settings = await getServerSettings(db);
@@ -818,6 +834,7 @@ export function conversationRoutes(deps: AppDeps) {
           memory: features.memory ? { userId: user.id } : null,
           skills: skills.skills.length > 0 ? skills.skills : null,
           progress: features.progress,
+          keepReasoning: features.keepReasoning,
           flashcards: features.flashcards ? { userId: user.id } : null,
           host:
             hostLink && hostInfo

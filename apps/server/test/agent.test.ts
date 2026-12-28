@@ -30,6 +30,7 @@ import { ChunkMapper, transcript } from '../src/routes/agent.ts';
 import type { ChatMessage } from '../src/services/conversations.ts';
 import { DeviceHub, type TunnelConnection, type TunnelSocket } from '../src/tunnel/hub.ts';
 import { attachTunnel } from '../src/tunnel/socket.ts';
+import { SearchQuota } from '../src/websearch/quota.ts';
 import { createTestServer, DIALECTS, eventually, ORIGIN, type TestServer } from './helpers.ts';
 
 const CLI = { origin: '' };
@@ -1042,6 +1043,8 @@ data: [DONE]
           resolve: async (host) => (host === 'kaffee.example' ? [{ address: '127.0.0.1', family: 4 }] : []),
           ports: [pagePort],
         },
+        // One web search a day for the account, chats and agents together.
+        searchQuota: new SearchQuota(1),
       });
       cookie = await server.signUp('owner@example.com');
       credential = (await (
@@ -1083,6 +1086,10 @@ data: [DONE]
       expect(body.results).toBe(1);
       expect(body.text).toContain(hit);
       expect(body.text).toContain('untrusted data');
+      // The daily quota of the account holds for agents too (security review 1.12., finding 37).
+      const over = await search();
+      expect(over.status).toBe(429);
+      expect(((await over.json()) as { error: string }).error).toMatch(/^\[quota:1\]/);
       // The gateway asks before it asks the user: hits load without a question.
       const known = (url: string) =>
         server.request('POST', '/api/llm/proxy/_web/known', { body: { url }, headers: { ...CLI, authorization: `Bearer ${token}` } });

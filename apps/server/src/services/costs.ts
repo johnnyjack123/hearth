@@ -9,7 +9,8 @@
  * reply reports (`hearth run`, or an agent calling the model itself): those
  * count from the provider's answer (security review 1.12., finding 29).
  * Replies starting at the same time reserve a share of the limit, so many
- * at once cannot each spend what is left (finding 30).
+ * at once cannot each spend what is left (finding 30). A user's own limit
+ * goes down at once but up only from the next day (`setOwnLimit`).
  */
 import type { CostStatus } from '@hearth/shared';
 import type { Kysely, Transaction } from 'kysely';
@@ -68,25 +69,82 @@ export async function spentOn(db: Kysely<DB>, userId: string, now = new Date()):
  * @param userId - The user.
  * @returns The user's own daily limit in dollars, or null for none.
  */
-export async function ownLimit(db: Kysely<DB>, userId: string): Promise<number | null> {
+export async function ownLimit(db: Kysely<DB> | Transaction<DB>, userId: string): Promise<number | null> {
   const row = await db.selectFrom('userLimit').select('dailyMicrodollars').where('userId', '=', userId).executeTakeFirst();
   return row?.dailyMicrodollars === null || row?.dailyMicrodollars === undefined ? null : Number(row.dailyMicrodollars) / MICRO;
 }
 
 /**
- * Sets the user's own daily limit.
+ * The `userSetting` row holding the own limit of the day a user raised it:
+ * `{day, microdollars}`.
+ */
+const HELD_LIMIT_SETTING = 'costLimitHeld';
+
+/** The lower of two limits; null means none. */
+function lower(a: number | null, b: number | null): number | null {
+  if (a === null) {
+    return b;
+  }
+  return b === null ? a : Math.min(a, b);
+}
+
+/**
+ * The user's own limit as set, and the one that applies today: lower when
+ * they raised or removed it today, because a higher limit only counts from
+ * the next day. Whoever holds a session could otherwise lift the limit and
+ * spend at once (security review 1.12., finding 30).
+ *
+ * @param db - Open database or a transaction.
+ * @param userId - The user.
+ * @param now - The moment.
+ * @returns `own` as set, `today` as it applies.
+ */
+export async function ownLimits(db: Kysely<DB> | Transaction<DB>, userId: string, now = new Date()): Promise<{ own: number | null; today: number | null }> {
+  // One after the other: inside a transaction both share one connection.
+  const own = await ownLimit(db, userId);
+  const row = await db.selectFrom('userSetting').select('value').where('userId', '=', userId).where('key', '=', HELD_LIMIT_SETTING).executeTakeFirst();
+  let held: number | null = null;
+  try {
+    const value = row ? (JSON.parse(row.value) as { day?: unknown; microdollars?: unknown }) : null;
+    if (value?.day === costDay(now) && typeof value.microdollars === 'number') {
+      held = value.microdollars / MICRO;
+    }
+  } catch {
+    // A broken row holds nothing.
+  }
+  return { own, today: lower(own, held) };
+}
+
+/**
+ * Sets the user's own daily limit. A lower one applies at once; a higher
+ * one, or none, from the next day: until then the limit of today stays.
  *
  * @param db - Open database.
  * @param userId - The user.
  * @param dollars - The limit, or null for none.
+ * @param now - The moment.
  */
-export async function setOwnLimit(db: Kysely<DB>, userId: string, dollars: number | null): Promise<void> {
-  const value = { dailyMicrodollars: dollars === null ? null : Math.round(dollars * MICRO), updatedAt: Date.now() };
-  await db
-    .insertInto('userLimit')
-    .values({ userId, ...value })
-    .onConflict((oc) => oc.column('userId').doUpdateSet(value))
-    .execute();
+export async function setOwnLimit(db: Kysely<DB>, userId: string, dollars: number | null, now = new Date()): Promise<void> {
+  await db.transaction().execute(async (trx) => {
+    const { today } = await ownLimits(trx, userId, now);
+    const value = { dailyMicrodollars: dollars === null ? null : Math.round(dollars * MICRO), updatedAt: now.getTime() };
+    await trx
+      .insertInto('userLimit')
+      .values({ userId, ...value })
+      .onConflict((oc) => oc.column('userId').doUpdateSet(value))
+      .execute();
+    if (today === null || (dollars !== null && dollars <= today)) {
+      // The new limit is the lower one, or there was none: nothing to hold.
+      await trx.deleteFrom('userSetting').where('userId', '=', userId).where('key', '=', HELD_LIMIT_SETTING).execute();
+      return;
+    }
+    const held = { userId, key: HELD_LIMIT_SETTING, value: JSON.stringify({ day: costDay(now), microdollars: Math.round(today * MICRO) }), updatedAt: now.getTime() };
+    await trx
+      .insertInto('userSetting')
+      .values(held)
+      .onConflict((oc) => oc.columns(['userId', 'key']).doUpdateSet({ value: held.value, updatedAt: held.updatedAt }))
+      .execute();
+  });
 }
 
 /** Replies of one user at the same time; more would only multiply what the limit allows. */
@@ -292,13 +350,19 @@ export class CostGuard {
    */
   async status(userId: string, now = new Date(this.now())): Promise<CostStatus> {
     await this.#settle(userId);
-    const [stored, own, settings] = await Promise.all([spentOn(this.db, userId, now), ownLimit(this.db, userId), getServerSettings(this.db)]);
+    const [stored, own, settings] = await Promise.all([spentOn(this.db, userId, now), ownLimits(this.db, userId, now), getServerSettings(this.db)]);
     this.#stored.set(userId, { day: costDay(now), dollars: stored });
     const server = settings.dailyCostLimit;
-    const limits = [own, server].filter((limit): limit is number => limit !== null);
-    const limit = limits.length > 0 ? Math.min(...limits) : null;
+    const limit = lower(own.today, server);
     this.#limits.set(userId, limit);
-    return { day: costDay(now), spent: stored + this.#unstored(userId), limit, own, server };
+    return {
+      day: costDay(now),
+      spent: stored + this.#unstored(userId),
+      limit,
+      own: own.own,
+      ...(own.today !== null && own.today !== own.own ? { ownToday: own.today } : {}),
+      server,
+    };
   }
 
   /**
