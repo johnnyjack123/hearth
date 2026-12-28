@@ -30,5 +30,5 @@ mod upstream;
 
 pub use gateway::{Gateway, Options};
 pub use llm::{LLM_HOST, LlmUpstream, Scheme};
-pub use pattern::{DomainPattern, Host};
+pub use pattern::{DomainPattern, Host, Ports, WEB_PORTS};
 pub use policy::{Mode, Policy, Reason};

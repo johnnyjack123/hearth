@@ -264,6 +264,8 @@ fn keep_connected(
         apps: Mutex::new(AppsState::default()),
         pi_models: Mutex::new(Vec::new()),
         workspaces: crate::workspaces::Workspaces::load(config),
+        takeovers: takeover::Turns::default(),
+        file_requests: crate::app_request::RequestLimit::default(),
     });
     let projects = offered(config);
     print_offer(mode, &projects);
@@ -463,6 +465,10 @@ struct Shared {
     pi_models: Mutex<Vec<ExtraModel>>,
     /// What the chats last heard about each project's workspace.
     workspaces: crate::workspaces::Workspaces,
+    /// Takeovers from web chats, one per project.
+    takeovers: takeover::Turns,
+    /// Program files the browser asked for in the last hour.
+    file_requests: crate::app_request::RequestLimit,
 }
 
 /// What the browser knows about this computer's apps.
@@ -895,10 +901,14 @@ fn dispatch(
             name,
             title,
         } => {
-            let (ok, message, approval) =
-                app::request_from_browser(&shared.config, &path, &name, &title, &|line| {
-                    say(shared.mode, line);
-                });
+            let (ok, message, approval) = app::request_from_browser(
+                &shared.config,
+                &shared.file_requests,
+                &path,
+                &name,
+                &title,
+                &|line| say(shared.mode, line),
+            );
             say(shared.mode, &sanitize(&format!("Browser: {message}")));
             // The waiting request is part of the report.
             if let Some(report) = changed_apps(shared, &offered(&shared.config)) {
@@ -1085,9 +1095,18 @@ fn start_takeover(shared: &Arc<Shared>, out: &Sender<DeviceMessage>, request: Ta
             return;
         }
     };
+    let Some(turn) = shared.takeovers.take(&request.project) else {
+        refuse_takeover(
+            out,
+            &request.session,
+            "Für dieses Projekt läuft schon eine Übernahme; ihr Ergebnis steht im Chat, der sie gestartet hat.",
+        );
+        return;
+    };
     shared.idle.begin(&request.session);
     let shared = Arc::clone(shared);
     thread::spawn(move || {
+        let _turn = turn;
         let title = request
             .conversation
             .title
@@ -1121,6 +1140,25 @@ fn start_takeover(shared: &Arc<Shared>, out: &Sender<DeviceMessage>, request: Ta
         }
         emit.event(AgentEvent::Done { aborted: false });
     });
+}
+
+/// Answers a takeover that cannot start with a refused report, which the
+/// chat shows like any other. Sent past the [`Emitter`]: its end must not
+/// end the use of the VM by a takeover of the same chat that still runs.
+fn refuse_takeover(out: &Sender<DeviceMessage>, session: &str, reason: &str) {
+    let mut report = TakeoverReport::running(false, "");
+    report.step = None;
+    report.state = TakeoverState::Refused;
+    report.reason = Some(reason.to_owned());
+    for event in [
+        AgentEvent::Takeover { report },
+        AgentEvent::Done { aborted: false },
+    ] {
+        let _ = out.send(DeviceMessage::SessionEvent {
+            session: session.to_owned(),
+            event,
+        });
+    }
 }
 
 /// What the user's folder lacks of the agent's work, from the running

@@ -612,7 +612,9 @@ pub fn merge(config: &ConfigDir, ignore_findings: bool) -> anyhow::Result<bool> 
     let project = project::resolve(config, None)?;
     let repo = HostRepo::open(&project.path)?;
     let branch = project.name.agent_branch();
-    let Some(commit) = crate::review::approve(config, &repo, &branch, ignore_findings)? else {
+    let Some(commit) =
+        crate::review::approve(config, &repo, &branch, ignore_findings, "hearth merge")?
+    else {
         return Ok(false);
     };
     print_merge(&repo, &branch, &commit)?;

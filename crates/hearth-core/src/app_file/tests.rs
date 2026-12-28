@@ -104,7 +104,10 @@ fn only_paths_on_local_drives_count() {
         "/usr/bin/rg",
     ] {
         assert!(!on_local_drive(Path::new(remote)), "{remote}");
+        assert!(!disk_path(Path::new(remote)), "{remote}");
     }
+    #[cfg(windows)]
+    assert!(disk_path(Path::new(r"Q:\Tools\rg")));
     // The drive Windows itself runs from is a local disk.
     #[cfg(windows)]
     {

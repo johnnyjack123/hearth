@@ -20,6 +20,7 @@ mod merge_request;
 mod net;
 mod progress;
 mod project;
+mod restore;
 mod review;
 mod run;
 mod setup;
@@ -177,6 +178,32 @@ enum Command {
         "Checks what `hearth merge` would take over, without taking it over"
     ))]
     Review,
+    #[command(about = tr(
+        "Holt gesicherte Arbeit eines Agents aus einem Bundle von hearth, prüft sie wie `hearth merge` und übernimmt sie",
+        "Fetches an agent's saved work from a bundle of hearth, checks it like `hearth merge` and takes it over"
+    ))]
+    Restore {
+        #[arg(help = tr(
+            "Bundle aus hearth-gesichert bzw. .hearth/gesichert",
+            "Bundle from hearth-gesichert or .hearth/gesichert"
+        ))]
+        bundle: std::path::PathBuf,
+        #[arg(long, help = tr(
+            "Branch des Bundles (sonst der einzige agent/…-Branch)",
+            "Branch of the bundle (else the only agent/… branch)"
+        ))]
+        branch: Option<String>,
+        #[arg(long, help = tr(
+            "Auch bei schweren Funden der Prüfung übernehmen (nach eigener Prüfung)",
+            "Take over even with severe findings of the review (after checking yourself)"
+        ))]
+        ignore_findings: bool,
+        #[arg(long, conflicts_with = "ignore_findings", help = tr(
+            "Nur holen und prüfen, nicht übernehmen",
+            "Only fetch and check, do not take over"
+        ))]
+        no_merge: bool,
+    },
     #[command(about = tr(
         "Stoppt Instanz und Gateway des Projekts",
         "Stops the project's instance and gateway"
@@ -614,6 +641,20 @@ fn run(cli: Cli) -> anyhow::Result<bool> {
             ignore_findings, ..
         } => run::merge(&config, ignore_findings),
         Command::Review => review::run(&config),
+        Command::Restore {
+            bundle,
+            branch,
+            ignore_findings,
+            no_merge,
+        } => restore::restore(
+            &config,
+            &restore::Restore {
+                bundle: &bundle,
+                branch: branch.as_deref(),
+                ignore_findings,
+                merge: !no_merge,
+            },
+        ),
         Command::Stop => run::stop(&config, &machine_name(&config, cli.machine)?),
         Command::Status => run::status(&config, &machine_name(&config, cli.machine)?),
         Command::Login { url, no_browser } => login::login(&config, url, !no_browser),

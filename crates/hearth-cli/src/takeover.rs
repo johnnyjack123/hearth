@@ -12,8 +12,9 @@
 //! translates on its own; `hearth merge --approve` follows the user's
 //! language.
 
+use std::collections::HashSet;
 use std::io::IsTerminal as _;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, bail};
 use hearth_core::config::ConfigDir;
@@ -35,6 +36,43 @@ use crate::{merge_request, project, review};
 
 /// One takeover at a time: they share host repositories and containers.
 static RUNNING: Mutex<()> = Mutex::new(());
+
+/// Projects with a takeover from a web chat running or waiting for its
+/// turn behind [`RUNNING`]: one each, so a server cannot pile up threads
+/// that all wait (review of 1.12., finding 46).
+#[derive(Default)]
+pub struct Turns(Arc<Mutex<HashSet<String>>>);
+
+/// A project's place in [`Turns`], given back when dropped, also if the
+/// takeover panics.
+pub struct Turn {
+    turns: Arc<Mutex<HashSet<String>>>,
+    project: String,
+}
+
+impl Turns {
+    /// A place for `project`; `None` while it has one.
+    pub fn take(&self, project: &str) -> Option<Turn> {
+        let fresh = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(project.to_owned());
+        fresh.then(|| Turn {
+            turns: Arc::clone(&self.0),
+            project: project.to_owned(),
+        })
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.project);
+    }
+}
 
 /// Uncommitted files hearth commits at most; more is likely build output
 /// missing from `.gitignore`.
@@ -389,4 +427,22 @@ pub fn approve(config: &ConfigDir, machine: &str, id: &str) -> anyhow::Result<bo
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::Turns;
+
+    #[test]
+    fn one_takeover_per_project_at_a_time() {
+        let turns = Turns::default();
+        let first = turns.take("demo").expect("a free project");
+        assert!(turns.take("demo").is_none());
+        let other = turns.take("other").expect("another project");
+        drop(first);
+        let again = turns.take("demo").expect("free again");
+        assert!(turns.take("other").is_none());
+        drop((again, other));
+        assert!(turns.take("demo").is_some() && turns.take("other").is_some());
+    }
 }

@@ -11,7 +11,7 @@ use crate::llm::{
     CREDENTIAL_HEADERS, DOCUMENTS_PATH, KNOWN_PATH, LLM_HOST, MEMORY_PATH, PROJECT_HEADER,
     SKILLS_PATH, URL_HEADER, WEB_FETCH_PATH, WEB_SEARCH_PATH, web_fetch_target,
 };
-use crate::pattern::Host;
+use crate::pattern::{DomainPattern, Host};
 use crate::policy::Reason;
 use crate::upstream::Upstream;
 
@@ -90,7 +90,7 @@ fn handle(gateway: &Gateway, client: TcpStream) {
         Ok(reason) => reason,
         Err(reason) => {
             gateway.record(false, host, port, reason);
-            refuse(&client, host, reason, None);
+            refuse(&client, host, port, reason, None);
             return;
         }
     };
@@ -98,7 +98,7 @@ fn handle(gateway: &Gateway, client: TcpStream) {
         Ok(socket) => socket,
         Err(failure) => {
             gateway.record(false, host, port, failure);
-            refuse(&client, host, failure, None);
+            refuse(&client, host, port, failure, None);
             return;
         }
     };
@@ -461,7 +461,7 @@ fn check_web_fetch(gateway: &Gateway, client: &TcpStream, head: &RequestHead) ->
     // A page a search of a research reply found loads without a question,
     // as in the web chat; the deny list and the rules still come first.
     let url = urls_of(head).next().unwrap_or_default();
-    let decided = match gateway.check_quietly(&host) {
+    let decided = match gateway.check_quietly(&host, port) {
         Some(decided) => decided,
         None if research_hit(gateway, url) => Ok(Reason::Research),
         None => decide(gateway, &host, port),
@@ -473,7 +473,7 @@ fn check_web_fetch(gateway: &Gateway, client: &TcpStream, head: &RequestHead) ->
         }
         Err(reason) => {
             gateway.record(false, &host, port, reason);
-            refuse(client, &host, reason, None);
+            refuse(client, &host, port, reason, None);
             None
         }
     }
@@ -606,7 +606,7 @@ fn forward_llm(
     }
     let Some((upstream, connector)) = gateway.llm() else {
         gateway.record(false, host, port, Reason::NoLlm);
-        refuse(client, host, Reason::NoLlm, None);
+        refuse(client, host, port, Reason::NoLlm, None);
         return;
     };
     let Some(upstream_path) = upstream.path(path) else {
@@ -634,7 +634,7 @@ fn forward_llm(
     });
     let Some(server) = server else {
         gateway.record(false, host, port, Reason::ConnectFailed);
-        refuse(client, host, Reason::ConnectFailed, None);
+        refuse(client, host, port, Reason::ConnectFailed, None);
         return;
     };
     let _ = server.set_nodelay(true);
@@ -645,7 +645,7 @@ fn forward_llm(
                 println!("{LLM_HOST} → {}: {detail}", upstream.url());
             }
             gateway.record(false, host, port, reason);
-            refuse(client, host, reason, Some(&detail));
+            refuse(client, host, port, reason, Some(&detail));
             return;
         }
     };
@@ -701,7 +701,7 @@ fn connect(gateway: &Gateway, host: &Host, port: u16) -> Result<TcpStream, Reaso
 /// Error page for a refused connection. CONNECT clients often hide the body,
 /// so the reason is also in a header. `detail` explains failures in depth
 /// (TLS errors); it never contains secrets.
-fn refuse(client: &TcpStream, host: &Host, reason: Reason, detail: Option<&str>) {
+fn refuse(client: &TcpStream, host: &Host, port: u16, reason: Reason, detail: Option<&str>) {
     let status = match reason {
         Reason::ResolveFailed | Reason::ConnectFailed | Reason::TlsFailed => 502,
         Reason::NoLlm => 503,
@@ -714,9 +714,13 @@ fn refuse(client: &TcpStream, host: &Host, reason: Reason, detail: Option<&str>)
         reason.describe(),
         reason.describe_en()
     );
-    if matches!(reason, Reason::NotAllowed | Reason::Unanswered) && host.name().is_some() {
+    if matches!(reason, Reason::NotAllowed | Reason::Unanswered)
+        && let Some(pattern) = host
+            .name()
+            .and_then(|name| DomainPattern::for_request(name, port))
+    {
         body.push_str(&format!(
-            "Freigeben auf dem Host / to allow it, the user runs: hearth net allow {host}\n"
+            "Freigeben auf dem Host / to allow it, the user runs: hearth net allow {pattern}\n"
         ));
     }
     if let Some(detail) = detail {

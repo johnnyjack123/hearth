@@ -296,10 +296,12 @@ fn uninstall(config: &ConfigDir, machine: &str, yes: bool) -> anyhow::Result<boo
         println!(
             "{}",
             tr!(
-                "Gesicherte Arbeit der Agents liegt in {}. Holen im Projekt: git fetch <bundle> \
-                 \"refs/heads/*:refs/remotes/gesichert/*\"",
-                "Saved work of the agents is in {}. To fetch it in the project: git fetch \
-                 <bundle> \"refs/heads/*:refs/remotes/gesichert/*\"",
+                "Gesicherte Arbeit der Agents liegt in {}. Zurückholen mit einem installierten \
+                 hearth im Ordner des Projekts: hearth restore <bundle>; es prüft sie wie hearth \
+                 merge. Ein einfaches git fetch übernähme sie ungeprüft.",
+                "Saved work of the agents is in {}. To bring it back, with hearth installed, in \
+                 the project's folder: hearth restore <bundle>; it checks the work like hearth \
+                 merge. A plain git fetch would take it in unchecked.",
                 rescue_dir.display()
             )
         );

@@ -417,6 +417,42 @@ fn bundle_must_contain_the_branch() {
 }
 
 #[test]
+fn a_saved_branch_comes_back_beside_the_users_own() {
+    let s = Setup::new();
+    s.agent_commit("saved.txt", "work\n");
+    // As the rescue writes it: every branch, complete.
+    let saved = s.root.join("saved.bundle");
+    git(
+        &s.container.dir,
+        &[
+            "bundle",
+            "create",
+            "--quiet",
+            &saved.to_string_lossy(),
+            "--branches",
+        ],
+    );
+    let target = format!("gesichert/{BRANCH}");
+    let outcome = s
+        .host
+        .import_bundle_as(&saved, BRANCH, &target, true)
+        .unwrap();
+    let ImportOutcome::Updated { from, to, commits } = outcome else {
+        panic!("not imported: {outcome:?}");
+    };
+    assert_eq!((from, commits), (None, 1));
+    assert_eq!(s.host.branch_commit(&target).unwrap(), Some(to));
+    // The agent branch of the same name and the checkout stay as they were.
+    assert_eq!(s.host.branch_commit(BRANCH).unwrap(), None);
+    assert!(!s.host_dir().join("saved.txt").exists());
+    assert!(matches!(
+        s.host
+            .import_bundle_as(&saved, "agent/other", &target, true),
+        Err(Error::Sync(_))
+    ));
+}
+
+#[test]
 fn export_needs_a_commit() {
     let tmp = crate::files::testing::test_dir();
     git(tmp.path(), &["init", "--quiet"]);

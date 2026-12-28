@@ -79,18 +79,26 @@ fn elf_machine(machine: u16) -> Option<&'static str> {
 /// the NTLM hash, and a mapped network drive does the same (client review of
 /// 10.11., finding 4).
 pub fn on_local_drive(path: &Path) -> bool {
+    drive_letter(path).is_some_and(local_drive)
+}
+
+/// Whether `path` has the form `C:\…`, without asking Windows about the
+/// drive: a request from the browser must not learn which drives exist
+/// (review of 1.12., finding 47). [`on_local_drive`] follows on approval.
+pub fn disk_path(path: &Path) -> bool {
+    drive_letter(path).is_some()
+}
+
+fn drive_letter(path: &Path) -> Option<u8> {
     use std::path::{Component, Prefix};
     let mut components = path.components();
     let Some(Component::Prefix(prefix)) = components.next() else {
-        return false;
+        return None;
     };
     let Prefix::Disk(letter) = prefix.kind() else {
-        return false;
+        return None;
     };
-    if components.next() != Some(Component::RootDir) {
-        return false;
-    }
-    local_drive(letter)
+    (components.next() == Some(Component::RootDir)).then_some(letter)
 }
 
 #[cfg(windows)]
