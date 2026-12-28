@@ -8,10 +8,9 @@
 //! read anything a user process can change there: `containers.conf` alone
 //! can name the helper programs podman starts, which would run as SYSTEM.
 
-use std::env;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -87,11 +86,115 @@ pub struct Response {
 pub fn service_dir() -> PathBuf {
     // ProgramData of the system drive rather than %ProgramData%: the service
     // hands podman a ProgramData of its own, and service, installer and CLI
-    // must agree on the location.
-    let base = env::var_os("SystemDrive")
-        .map(|drive| PathBuf::from(format!("{}\\", drive.to_string_lossy())))
-        .unwrap_or_else(|| PathBuf::from("C:\\"));
-    base.join("ProgramData").join("hearth").join("vmd")
+    // must agree on the location. The drive comes from Windows, not from
+    // %SystemDrive%, which the user can set for the installer's elevated half.
+    system_drive()
+        .join("ProgramData")
+        .join("hearth")
+        .join("vmd")
+}
+
+// Windows' own folders for code that runs elevated or as SYSTEM. They come
+// from Windows, never from the environment: an elevated process started
+// with "runas" inherits the user's environment, and any program of the user
+// can set variables there (`HKCU\Environment`), `SystemRoot` and
+// `ProgramFiles` included (security review 28.12., finding 10).
+
+/// `C:\Windows\System32` as Windows reports it, for programs an elevated
+/// step runs (sc, icacls, PowerShell, DISM).
+pub fn system32() -> PathBuf {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+        // SAFETY: the buffer holds as many characters as passed.
+        if let Some(dir) = windows_folder(|buffer, len| unsafe { GetSystemDirectoryW(buffer, len) })
+        {
+            return dir;
+        }
+    }
+    PathBuf::from(r"C:\Windows\System32")
+}
+
+/// `C:\Program Files` as Windows knows it (its known folder), which only
+/// administrators can change below.
+pub fn program_files() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(dir) = known_program_files() {
+            return dir;
+        }
+    }
+    PathBuf::from(r"C:\Program Files")
+}
+
+/// The root of the drive Windows runs from (`C:\`), taken from the Windows
+/// folder.
+fn system_drive() -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+
+        use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+        // SAFETY: the buffer holds as many characters as passed.
+        let windows =
+            windows_folder(|buffer, len| unsafe { GetSystemWindowsDirectoryW(buffer, len) });
+        if let Some(windows) = windows {
+            let mut parts = windows.components();
+            if let (Some(Component::Prefix(prefix)), Some(Component::RootDir)) =
+                (parts.next(), parts.next())
+                && matches!(prefix.kind(), Prefix::Disk(_))
+            {
+                return PathBuf::from(format!("{}\\", prefix.as_os_str().to_string_lossy()));
+            }
+        }
+    }
+    PathBuf::from("C:\\")
+}
+
+/// A folder from a function of the `GetSystemDirectoryW` kind: it writes
+/// the path into the buffer and returns its length, or the length it needs
+/// (NUL included) when the buffer is too short, or 0 on failure.
+#[cfg(windows)]
+fn windows_folder(get: impl Fn(*mut u16, u32) -> u32) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt as _;
+
+    let mut buffer = vec![0u16; 260];
+    for _ in 0..2 {
+        let len = get(buffer.as_mut_ptr(), buffer.len() as u32) as usize;
+        if len == 0 {
+            return None;
+        }
+        if len < buffer.len() {
+            return Some(PathBuf::from(std::ffi::OsString::from_wide(&buffer[..len])));
+        }
+        buffer.resize(len, 0);
+    }
+    None
+}
+
+/// The known folder Program Files: fixed by Windows, not redirectable and
+/// not read from the environment.
+#[cfg(windows)]
+fn known_program_files() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt as _;
+
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath};
+
+    let mut path: windows_sys::core::PWSTR = std::ptr::null_mut();
+    // SAFETY: a known folder's id, no token (this process's) and a valid
+    // out pointer.
+    let status =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, std::ptr::null_mut(), &mut path) };
+    let found = (status >= 0 && !path.is_null()).then(|| {
+        // SAFETY: a NUL-terminated string from SHGetKnownFolderPath.
+        let len = (0..).take_while(|&i| unsafe { *path.add(i) } != 0).count();
+        let wide = unsafe { std::slice::from_raw_parts(path, len) };
+        PathBuf::from(std::ffi::OsString::from_wide(wide))
+    });
+    // SAFETY: allocated by SHGetKnownFolderPath (null is fine to free).
+    unsafe { CoTaskMemFree(path.cast_const().cast()) };
+    found
 }
 
 /// HOME and USERPROFILE of podman inside the service.
@@ -205,14 +308,18 @@ pub fn is_user_sid(sid: &str) -> bool {
             .all(|p| !p.is_empty() && p.len() <= 10 && p.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// Whether `path` is absolute and inside `C:\Program Files` (or the
-/// Program Files of the system drive), compared without regard to case.
-pub fn below_program_files(path: &std::path::Path) -> bool {
+/// Whether `path` is absolute and inside Program Files ([`program_files`],
+/// never `%ProgramFiles%`), compared without regard to case.
+pub fn below_program_files(path: &Path) -> bool {
+    is_below(path, &program_files())
+}
+
+/// Whether `path` lies inside `folder`, compared as text without regard to
+/// case; a `..` anywhere fails.
+fn is_below(path: &Path, folder: &Path) -> bool {
     let text = path.to_string_lossy().to_lowercase().replace('/', "\\");
-    let drive = std::env::var("SystemDrive")
-        .unwrap_or_else(|_| "C:".to_owned())
-        .to_lowercase();
-    let root = format!("{drive}\\program files\\");
+    let folder = folder.to_string_lossy().to_lowercase().replace('/', "\\");
+    let root = format!("{}\\", folder.trim_end_matches('\\'));
     text.starts_with(&root) && !text.split('\\').any(|part| part == "..")
 }
 
@@ -283,9 +390,7 @@ pub fn owner_sid(path: &std::path::Path) -> Result<String> {
     use std::os::windows::ffi::OsStrExt as _;
 
     use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree};
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
-    };
+    use windows_sys::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
     use windows_sys::Win32::Security::{OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID};
 
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -313,25 +418,69 @@ pub fn owner_sid(path: &std::path::Path) -> Result<String> {
             std::io::Error::from_raw_os_error(status as i32)
         )));
     }
-    let mut text: windows_sys::core::PWSTR = std::ptr::null_mut();
-    // SAFETY: valid SID; the string is allocated by Windows.
-    let converted = unsafe { ConvertSidToStringSidW(owner, &mut text) } != 0;
-    let result = if converted {
-        // SAFETY: NUL-terminated string from ConvertSidToStringSidW.
-        let len = (0..).take_while(|&i| unsafe { *text.add(i) } != 0).count();
-        let sid = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, len) });
-        // SAFETY: allocated with LocalAlloc by the conversion.
-        unsafe { LocalFree(text.cast()) };
-        Ok(sid)
-    } else {
-        Err(Error::Vmd(format!(
-            "SID: {}",
-            std::io::Error::last_os_error()
-        )))
-    };
+    let result = sid_text(owner);
     // SAFETY: allocated by GetNamedSecurityInfoW.
     unsafe { LocalFree(descriptor.cast()) };
     result
+}
+
+/// SID of the owner of the file or folder `handle` was opened for (with
+/// `READ_CONTROL`).
+#[cfg(windows)]
+fn handle_owner_sid(handle: windows_sys::Win32::Foundation::HANDLE) -> Result<String> {
+    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID};
+
+    let mut owner: PSID = std::ptr::null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: an open handle and valid out pointers; the owner points into
+    // the descriptor, which is freed below.
+    let status = unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(Error::Vmd(tr!(
+            "Besitzer lesen: {}",
+            "Reading the owner: {}",
+            std::io::Error::from_raw_os_error(status as i32)
+        )));
+    }
+    let result = sid_text(owner);
+    // SAFETY: allocated by GetSecurityInfo.
+    unsafe { LocalFree(descriptor.cast()) };
+    result
+}
+
+/// `sid` as text, e.g. `S-1-5-32-544`.
+#[cfg(windows)]
+fn sid_text(sid: windows_sys::Win32::Security::PSID) -> Result<String> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+
+    let mut text: windows_sys::core::PWSTR = std::ptr::null_mut();
+    // SAFETY: valid SID; the string is allocated by Windows.
+    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
+        return Err(Error::Vmd(format!(
+            "SID: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    // SAFETY: NUL-terminated string from ConvertSidToStringSidW.
+    let len = (0..).take_while(|&i| unsafe { *text.add(i) } != 0).count();
+    let result = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, len) });
+    // SAFETY: allocated with LocalAlloc by the conversion.
+    unsafe { LocalFree(text.cast()) };
+    Ok(result)
 }
 
 /// Owners the service's data folder may have: SYSTEM and Administrators.
@@ -425,6 +574,188 @@ pub fn check_service_root(root: &std::path::Path, also: Option<&str>, deep: bool
                 }
             }
         }
+    }
+    Ok(())
+}
+
+/// See [`current_user_sid`]: there is no service folder to lock.
+#[cfg(not(windows))]
+pub fn lock_service_root(_root: &Path, _user_sid: &str) -> Result<()> {
+    Err(Error::Vmd(
+        tr("gibt es nur unter Windows", "exists on Windows only").to_owned(),
+    ))
+}
+
+/// Locks the service's data folder `root` (`C:\ProgramData\hearth`) before
+/// anything goes into it: created in one step with its owner and rights
+/// ([`service_root_rights`]), or, if it is there, opened without following
+/// a link and changed through that handle. Any user may create folders in
+/// ProgramData; locking it by path, as icacls does, would follow a junction
+/// put there after [`check_service_root`] looked (security review 28.12.,
+/// finding 11). A folder that is there must be a real folder owned by one
+/// of [`TRUSTED_OWNERS`] or `user_sid`, read through the same handle. What
+/// it holds keeps its rights; the installer resets them afterwards.
+#[cfg(windows)]
+pub fn lock_service_root(root: &Path, user_sid: &str) -> Result<()> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::PSECURITY_DESCRIPTOR;
+
+    // The SID goes into the descriptor's text.
+    if !is_user_sid(user_sid) {
+        return Err(Error::Vmd(tr!(
+            "{user_sid} ist keine Nutzer-SID",
+            "{user_sid} is not a user SID"
+        )));
+    }
+    let rights: Vec<u16> = service_root_rights(user_sid)
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: a NUL-terminated string and a valid out pointer.
+    let parsed = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            rights.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    };
+    if parsed == 0 {
+        return Err(Error::Vmd(format!(
+            "SDDL: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    let result = lock_with(root, user_sid, descriptor);
+    // SAFETY: allocated with LocalAlloc by the conversion.
+    unsafe { LocalFree(descriptor.cast()) };
+    result
+}
+
+/// The rights of the service's data folder, as SDDL: owner Administrators;
+/// SYSTEM and Administrators full control, the user `user_sid` read and
+/// execute (icacls' `RX`), each for the folder and everything below;
+/// nothing inherited from ProgramData (`P`).
+#[cfg(windows)]
+fn service_root_rights(user_sid: &str) -> String {
+    format!("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;{user_sid})")
+}
+
+/// [`lock_service_root`] with the rights as a security descriptor.
+#[cfg(windows)]
+fn lock_with(
+    root: &Path,
+    user_sid: &str,
+    descriptor: windows_sys::Win32::Security::PSECURITY_DESCRIPTOR,
+) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+
+    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, SECURITY_ATTRIBUTES,
+        SetKernelObjectSecurity,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle,
+        OPEN_EXISTING, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
+    };
+
+    let failed = |what: String| Error::Vmd(format!("{what}: {}", std::io::Error::last_os_error()));
+    let path: Vec<u16> = root.as_os_str().encode_wide().chain(Some(0)).collect();
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor,
+        bInheritHandle: 0,
+    };
+    // SAFETY: a NUL-terminated path and a valid security descriptor.
+    // fsguard: allow(creates the service's data folder with its owner and rights in one step; the guard sets neither)
+    let created = unsafe { CreateDirectoryW(path.as_ptr(), &attributes) };
+    if created != 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() != Some(ERROR_ALREADY_EXISTS as i32) {
+        return Err(Error::Vmd(tr!(
+            "{} anlegen: {error}",
+            "Creating {}: {error}",
+            root.display()
+        )));
+    }
+    // The folder that is there, never what a link there leads to.
+    let access = READ_CONTROL | WRITE_DAC | WRITE_OWNER;
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+    let (none, template) = (std::ptr::null(), std::ptr::null_mut());
+    // SAFETY: a NUL-terminated path, no security attributes, no template.
+    let handle = unsafe {
+        // fsguard: allow(opens the service's data folder itself, never a link's target, to set its owner and rights; the guard sets neither)
+        CreateFileW(
+            path.as_ptr(),
+            access,
+            share,
+            none,
+            OPEN_EXISTING,
+            flags,
+            template,
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(failed(tr!("{} öffnen", "Opening {}", root.display())));
+    }
+    // SAFETY: a valid handle, closed when this is dropped.
+    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    // SAFETY: all zeros is a valid value of this plain struct.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: an open handle and a valid out pointer.
+    if unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut info) } == 0 {
+        return Err(failed(root.display().to_string()));
+    }
+    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(Error::Vmd(tr!(
+            "{} ist eine Verknüpfung (Junction oder Symlink); im Datenordner des Dienstes \
+             darf keine sein. Bitte prüfen und als Administrator löschen.",
+            "{} is a link (junction or symlink); the service's data folder must not hold \
+             one. Please check it and delete it as administrator.",
+            root.display()
+        )));
+    }
+    if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+        return Err(Error::Vmd(tr!(
+            "{} ist kein Ordner",
+            "{} is not a folder",
+            root.display()
+        )));
+    }
+    let owner = handle_owner_sid(handle.as_raw_handle())?;
+    if !TRUSTED_OWNERS.contains(&owner.as_str()) && owner != user_sid {
+        return Err(Error::Vmd(tr!(
+            "{} gehört einem anderen Konto ({owner}). Bitte prüfen und als Administrator \
+             löschen, dann neu einrichten.",
+            "{} belongs to another account ({owner}). Please check it and delete it as \
+             administrator, then set up again.",
+            root.display()
+        )));
+    }
+    // On the handle alone: unlike SetSecurityInfo, this walks into nothing
+    // below the folder.
+    // SAFETY: a handle opened with WRITE_OWNER and WRITE_DAC, and a valid
+    // security descriptor.
+    let set = unsafe {
+        SetKernelObjectSecurity(
+            handle.as_raw_handle(),
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            descriptor,
+        )
+    };
+    if set == 0 {
+        return Err(failed(tr!("{} sperren", "Locking {}", root.display())));
     }
     Ok(())
 }

@@ -440,36 +440,108 @@ fn unexpected_output(output: &str) -> Error {
 
 /// Removes control characters (except newline and tab) from text that came
 /// out of the container, so an agent cannot smuggle terminal escape sequences
-/// into the user's terminal through error messages.
+/// into the user's terminal through error messages. Characters that change
+/// or hide what is shown come out as their code point (`<U+202E>`), a run
+/// of tag characters as the text it spells (`<versteckt: "…">`).
 pub fn sanitize(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
+    let mut tags = String::new();
+    let mut previous: Option<char> = None;
     for c in text.chars() {
+        if is_tag(c) {
+            // Tags spell ASCII without being seen: instructions for a later
+            // agent hide in them (security review 28.12., note 18).
+            let code = c as u32 - 0xE0000;
+            if (0x20..0x7F).contains(&code) {
+                tags.push(char::from(code as u8));
+            }
+            previous = Some(c);
+            continue;
+        }
+        if !tags.is_empty() || previous.is_some_and(is_tag) {
+            out.push_str(&tr!(
+                "<versteckt: \"{}\">",
+                "<hidden: \"{}\">",
+                std::mem::take(&mut tags)
+            ));
+        }
         if c.is_control() && c != '\n' && c != '\t' {
-            out.push('�');
-        } else if is_hidden_format(c) {
+            out.push('\u{FFFD}');
+        } else if is_hidden_format(c, previous) {
             // Direction marks reorder what the terminal shows and invisible
             // characters hide text (review of 1.12., finding 45).
             out.push_str(&format!("<U+{:04X}>", c as u32));
         } else {
             out.push(c);
         }
+        previous = Some(c);
+    }
+    if !tags.is_empty() || previous.is_some_and(is_tag) {
+        out.push_str(&tr!("<versteckt: \"{}\">", "<hidden: \"{}\">", tags));
     }
     out
 }
 
-/// Format characters that change or hide what is shown: direction marks,
-/// isolates and overrides, zero-width characters, line and paragraph
-/// separators, the byte order mark.
-fn is_hidden_format(c: char) -> bool {
+/// Unicode tag characters (U+E0000 to U+E007F): invisible, each stands for
+/// one ASCII character.
+fn is_tag(c: char) -> bool {
+    ('\u{E0000}'..='\u{E007F}').contains(&c)
+}
+
+/// Characters that change or hide what is shown, after `previous`: format
+/// characters (direction marks, isolates and overrides, zero-width
+/// characters, the byte order mark, the soft hyphen, annotation marks),
+/// line and paragraph separators and the other default ignorables (the
+/// combining grapheme joiner, Hangul fillers, Mongolian selectors), as the
+/// web app shows them (`hidden-text.ts`). Beyond that, variation selectors
+/// in a run or after plain text: a run carries hidden bytes. One right
+/// after a symbol or emoji stays, it picks how that looks (`U+2764
+/// U+FE0F`, keycaps `1 U+FE0F U+20E3`).
+fn is_hidden_format(c: char, previous: Option<char>) -> bool {
+    if is_variation_selector(c) {
+        let after_symbol = previous.is_some_and(|p| {
+            if p.is_ascii() {
+                matches!(c, '\u{FE0E}' | '\u{FE0F}')
+                    && (p.is_ascii_digit() || matches!(p, '#' | '*'))
+            } else {
+                !is_variation_selector(p) && !is_tag(p) && !is_hidden_format(p, None)
+            }
+        });
+        return !after_symbol;
+    }
     matches!(
         c,
-        '\u{061C}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{2069}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
             | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0080}'..='\u{E0FFF}'
     )
+}
+
+/// Variation selectors: `U+FE00` to `U+FE0F` and the supplement
+/// (`U+E0100` to `U+E01EF`).
+fn is_variation_selector(c: char) -> bool {
+    ('\u{FE00}'..='\u{FE0F}').contains(&c) || ('\u{E0100}'..='\u{E01EF}').contains(&c)
 }
 
 #[cfg(test)]

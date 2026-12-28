@@ -300,11 +300,38 @@ pub fn edit(
     }
     let original = String::from_utf8(bytes)
         .map_err(|_| ToolError::new(format!("{shown} is not UTF-8 text.")))?;
+    let (result, summary) = apply(&original, edits, shown)?;
+    if result.len() > WRITE_BYTES {
+        return Err(ToolError::new(format!(
+            "The result would be larger than {WRITE_BYTES} bytes."
+        )));
+    }
+    guard
+        .write(path, &result)
+        .map_err(|error| ToolError::guard(shown, &error))?;
+    Ok(format!("Edited {shown}:\n{summary}"))
+}
+
+/// The text of a file after `edits`, and one line per replacement for the
+/// model: the work of [`edit`] without the file, so the rules can judge
+/// the result before it is written (`package.json`).
+///
+/// # Errors
+///
+/// No edits, a passage missing or ambiguous, overlaps.
+pub fn apply(
+    original: &str,
+    edits: &[Replacement],
+    shown: &str,
+) -> Result<(String, String), ToolError> {
+    if edits.is_empty() {
+        return Err(ToolError::new("No edits given."));
+    }
     let crlf = original.contains("\r\n");
     let text = if crlf {
         original.replace("\r\n", "\n")
     } else {
-        original.clone()
+        original.to_owned()
     };
 
     let mut spans: Vec<(usize, usize, &str)> = Vec::new();
@@ -358,15 +385,7 @@ pub fn edit(
     } else {
         result
     };
-    if result.len() > WRITE_BYTES {
-        return Err(ToolError::new(format!(
-            "The result would be larger than {WRITE_BYTES} bytes."
-        )));
-    }
-    guard
-        .write(path, &result)
-        .map_err(|error| ToolError::guard(shown, &error))?;
-    Ok(format!("Edited {shown}:\n{summary}"))
+    Ok((result, summary))
 }
 
 /// Lists a folder: folders with `/`, files with their size.
@@ -412,17 +431,29 @@ pub fn list(guard: &Guard, path: &Path, shown: &str) -> Result<String, ToolError
 /// skipped, links are not followed.
 ///
 /// The `ignore` crate lists the folders itself, so the guard is asked
-/// first whether `dir` may be listed; files are then read through it.
-fn walk(guard: &Guard, dir: &Path) -> Result<impl Iterator<Item = ignore::DirEntry>, ToolError> {
+/// first whether `dir` may be listed; files are then read through it. For
+/// the same reason the walk does not enter folders the rules refuse to
+/// read: a search through a folder the user allowed (`~`) passed through
+/// hearth's own folders and listed or read what is in them (security
+/// review 28.12., finding 3).
+fn walk(
+    guard: &Guard,
+    policy: &Policy,
+    dir: &Path,
+) -> Result<impl Iterator<Item = ignore::DirEntry>, ToolError> {
     guard
         .check(Op::ListDir, dir, None)
         .map_err(|error| ToolError::guard(&dir.display().to_string(), &error))?;
+    let policy = policy.clone();
     Ok(ignore::WalkBuilder::new(dir)
         .hidden(false)
         .git_global(false)
         .require_git(false)
         .follow_links(false)
-        .filter_entry(|entry| entry.file_name() != ".git")
+        .filter_entry(move |entry| {
+            let folder = entry.file_type().is_some_and(|kind| kind.is_dir()); // fsguard: allow(FileType of a walked entry, not a path query)
+            entry.file_name() != ".git" && !(folder && policy.refuses_read(entry.path()))
+        })
         .build()
         .flatten()
         .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))) // fsguard: allow(FileType of a walked entry, not a path query)
@@ -438,19 +469,19 @@ fn base_of(policy: &Policy, dir: &Path) -> Option<String> {
         .and_then(|resolved| resolved.relative)
 }
 
-/// How a found file is shown and whether it is in the project: relative
-/// to the project folder there, else absolute.
-fn shown_path(base: Option<&str>, dir: &Path, path: &Path) -> (String, bool) {
+/// How a found file is shown: relative to the project folder inside it,
+/// else absolute.
+fn shown_path(base: Option<&str>, dir: &Path, path: &Path) -> String {
     let relative = path
         .strip_prefix(dir)
         .unwrap_or(path)
         .to_string_lossy()
         .replace('\\', "/");
     match base {
-        Some("") => (relative, true),
-        Some(base) if relative.is_empty() => (base.to_owned(), true),
-        Some(base) => (format!("{base}/{relative}"), true),
-        None => (path.display().to_string(), false),
+        Some("") => relative,
+        Some(base) if relative.is_empty() => base.to_owned(),
+        Some(base) => format!("{base}/{relative}"),
+        None => path.display().to_string(),
     }
 }
 
@@ -481,14 +512,14 @@ pub fn find(
     let base = base_of(policy, dir);
     let mut found = Vec::new();
     let mut more = 0usize;
-    for entry in walk(guard, dir)? {
+    for entry in walk(guard, policy, dir)? {
         let Ok(relative) = entry.path().strip_prefix(dir) else {
             continue;
         };
         let relative = relative.to_string_lossy().replace('\\', "/");
         if matcher.is_match(&relative) {
             if found.len() < FIND_RESULTS {
-                found.push(shown_path(base.as_deref(), dir, entry.path()).0);
+                found.push(shown_path(base.as_deref(), dir, entry.path()));
             } else {
                 more += 1;
             }
@@ -596,7 +627,7 @@ pub(super) fn grep_within(
             Box::new(std::iter::once(target.to_owned())),
         )
     } else {
-        let files = walk(guard, target)?
+        let files = walk(guard, policy, target)?
             .filter(move |entry| {
                 let relative = entry.path().strip_prefix(target).unwrap_or(entry.path());
                 let relative = relative.to_string_lossy().replace('\\', "/");
@@ -617,15 +648,11 @@ pub(super) fn grep_within(
             exhausted = true;
             break;
         }
-        let (shown, inside) = shown_path(base.as_deref(), dir, &file);
-        // Secrets stay out of searches everywhere; inside the project only
-        // the part below it counts, as for a single file.
-        let secret = if inside {
-            super::policy::is_secret(&shown)
-        } else {
-            super::policy::is_secret(&file.to_string_lossy())
-        };
-        if secret {
+        let shown = shown_path(base.as_deref(), dir, &file);
+        // Secrets stay out of searches everywhere (inside the project only
+        // the part below it counts, as for a single file), and so does
+        // whatever else the rules never let a tool read.
+        if policy.refuses_read(&file) {
             skipped_secrets += 1;
             continue;
         }

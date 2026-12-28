@@ -272,11 +272,13 @@ fn move_device(config: &ConfigDir, old_url: &str, client: &ServerClient) -> anyh
     Ok(true)
 }
 
-/// Forgets the custom programs the server defined and switches them off in
-/// every project: they ran its scripts in the sandbox and should not outlive
-/// the pairing (client review of 10.11., finding 8). Installed copies stay
-/// until `hearth app remove`.
-fn forget_server_programs(config: &ConfigDir) {
+/// Forgets what the server left on this computer, so it does not outlive
+/// the pairing: the custom programs it defined, switched off in every
+/// project, since they ran its scripts in the sandbox (client review of
+/// 10.11., finding 8; installed copies stay until `hearth app remove`), and
+/// its Jev's ratings of diffs (security review of 28.12., finding 12).
+pub(crate) fn forget_server_programs(config: &ConfigDir) {
+    crate::jev_cache::JevCache::forget(config);
     if config.templates().is_empty() {
         return;
     }

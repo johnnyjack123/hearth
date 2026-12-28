@@ -220,6 +220,12 @@ pub const SECRET_DIRS: &[&str] = &[
     ".config/gh",
     ".config/gcloud",
     ".local/share/containers/podman/machine",
+    // The device token on Linux, in hearth's configuration folder; that
+    // folder is closed anyway, this keeps the token out also where hearth
+    // does not know it as its own (another `HEARTH_HOME`; security review
+    // 28.12., finding 3). Only there: `tokens.json` elsewhere is often
+    // design tokens.
+    ".hearth/tokens.json",
     "appdata/roaming/microsoft/credentials",
     "appdata/local/microsoft/credentials",
     "appdata/roaming/microsoft/protect",
@@ -464,6 +470,47 @@ impl Policy {
             Access::Write if self.writes_ask => Verdict::Ask(Reason::WritesAsk),
             Access::Write => Verdict::Free,
         }
+    }
+
+    /// Whether the rules refuse reading `path` outright: hearth's own
+    /// folders, the system's, secrets. For paths a tool comes across while
+    /// it walks a folder the user allowed: `grep ~` must not read
+    /// `~/.hearth` on the way (security review 28.12., finding 3). `path`
+    /// is taken as it is, without resolving links; walks do not follow them.
+    pub fn refuses_read(&self, path: &Path) -> bool {
+        let resolved = Resolved {
+            path: path.to_owned(),
+            relative: relative_to(path, &self.root),
+        };
+        matches!(self.check(&resolved, Access::Read), Verdict::Deny(_))
+    }
+
+    /// hearth's own folders and the system's that lie below `dir`, as deny
+    /// patterns of fsguard anchored at `dir`: the file guard of the tools
+    /// then keeps them out also when the user allowed a folder above them.
+    /// Characters a pattern cannot hold literally become `?`, and a name
+    /// that is no UTF-8 becomes `*`; both deny more, never less.
+    pub fn closed_below(&self, dir: &Path) -> Vec<String> {
+        let depth = dir.components().count();
+        self.hearth
+            .iter()
+            .chain(&self.system)
+            .filter(|folder| folder.components().count() > depth && is_below(folder, dir))
+            .map(|folder| {
+                let parts: Vec<String> = folder
+                    .components()
+                    .skip(depth)
+                    .map(|part| match part.as_os_str().to_str() {
+                        Some(name) => name
+                            .chars()
+                            .map(|c| if "[]{}\\".contains(c) { '?' } else { c })
+                            .collect(),
+                        None => "*".to_owned(),
+                    })
+                    .collect();
+                format!("/{}", parts.join("/"))
+            })
+            .collect()
     }
 
     /// Whether `path` is a startup file of the user.

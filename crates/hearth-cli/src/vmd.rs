@@ -19,7 +19,7 @@
 //! init in an admin PowerShell) and switch Hyper-V on.
 
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -117,6 +117,9 @@ pub enum VmdCommand {
         profile: PathBuf,
         #[arg(long)]
         log: PathBuf,
+        // The podman the user's half found; used only below Program Files.
+        #[arg(long)]
+        podman: Option<PathBuf>,
     },
 }
 
@@ -157,7 +160,10 @@ pub fn run(config: &ConfigDir, machine: &str, command: Option<VmdCommand>) -> an
             machine,
             profile,
             log,
-        } => elevated(&log, |log| purge_elevated(log, &machine, &profile)),
+            podman,
+        } => elevated(&log, |log| {
+            purge_elevated(log, &machine, &profile, podman.as_deref())
+        }),
     }
 }
 
@@ -732,7 +738,7 @@ pub fn purge(machine: &str) -> anyhow::Result<bool> {
              administrator rights."
         )
     );
-    let args: Vec<String> = vec![
+    let mut args: Vec<String> = vec![
         "vmd".into(),
         "purge-elevated".into(),
         "--machine".into(),
@@ -742,6 +748,11 @@ pub fn purge(machine: &str) -> anyhow::Result<bool> {
         "--log".into(),
         log.display().to_string(),
     ];
+    // Looked up here, with the user's PATH; the elevated half only takes
+    // it from Program Files.
+    if let Ok(podman) = find_podman() {
+        args.extend(["--podman".into(), podman.display().to_string()]);
+    }
     Ok(run_elevated(&args, &log)? == 0)
 }
 
@@ -957,26 +968,98 @@ fn step(log: &mut Log, what: &str, command: &mut Command) -> anyhow::Result<Stri
     }
 }
 
+/// A program in System32, by the folder Windows reports: the elevated
+/// half must not run what `%SystemRoot%` of the user points to (security
+/// review 28.12., finding 10).
 fn system32(program: &str) -> PathBuf {
-    PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into()))
-        .join("System32")
-        .join(program)
+    vmd::system32().join(program)
 }
 
-/// `C:\Program Files\hearth`.
+/// `C:\Program Files\hearth`, below the Program Files Windows knows (never
+/// `%ProgramFiles%`).
 fn program_dir() -> PathBuf {
-    PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or("C:\\Program Files".into()))
-        .join("hearth")
+    vmd::program_files().join("hearth")
+}
+
+/// The podman the elevated half may run: the one the user's half found,
+/// if it lies below Program Files (only administrators change what is
+/// there), else podman's usual place there. Never looked up through
+/// `HEARTH_PODMAN` or `PATH`, which the user's environment sets (security
+/// review 28.12., finding 10).
+fn trusted_podman(given: Option<&Path>) -> Option<PathBuf> {
+    let usual = vmd::program_files()
+        .join("RedHat")
+        .join("Podman")
+        .join("podman.exe");
+    given
+        .filter(|path| vmd::below_program_files(path))
+        .map(Path::to_owned)
+        .into_iter()
+        .chain([usual])
+        .find(|path| files::probe(path) == Some(Kind::File))
+}
+
+/// Where podman keeps the JSON, ignition and lock of Hyper-V machines in
+/// a profile.
+const PODMAN_MACHINES: &[&str] = &[".config", "containers", "podman", "machine", "hyperv"];
+
+/// Where podman keeps their disks and its download of the VM's system
+/// (`cache`) in a profile.
+const PODMAN_DISKS: &[&str] = &[
+    ".local",
+    "share",
+    "containers",
+    "podman",
+    "machine",
+    "hyperv",
+];
+
+/// `base` with `parts` appended.
+fn below(base: &Path, parts: &[&str]) -> PathBuf {
+    let mut path = base.to_owned();
+    path.extend(parts);
+    path
 }
 
 fn user_machine_json(profile: &Path, machine: &str) -> PathBuf {
-    profile
-        .join(".config")
-        .join("containers")
-        .join("podman")
-        .join("machine")
-        .join("hyperv")
-        .join(format!("{machine}.json"))
+    below(profile, PODMAN_MACHINES).join(format!("{machine}.json"))
+}
+
+/// Whether `disk`, the path a machine's JSON names, is one podman put
+/// there: a `.vhdx` right in its folder for disks in `profile`. The JSON
+/// is the user's, so it could name any file (security review 28.12.,
+/// finding 9).
+fn expected_disk(profile: &Path, disk: &Path) -> bool {
+    let plain = disk.components().all(|part| {
+        matches!(
+            part,
+            Component::Prefix(_) | Component::RootDir | Component::Normal(_)
+        )
+    });
+    plain
+        && disk
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("vhdx"))
+        && disk
+            .parent()
+            .is_some_and(|dir| crate::files::written_alike(dir, &below(profile, PODMAN_DISKS)))
+}
+
+/// Deletes the disk of a removed machine, if it is where podman keeps
+/// disks in `profile` ([`expected_disk`]) and its grant sits there, no link
+/// on the way; whether it was deleted.
+fn delete_disk(profile: &Path, disk: &Path) -> anyhow::Result<bool> {
+    if !expected_disk(profile, disk) || files::probe(disk) != Some(Kind::File) {
+        return Ok(false);
+    }
+    let _grant = files::grant(disk, Perms::DELETE)?;
+    if !crate::files::registered_in_place(disk) {
+        return Ok(false);
+    }
+    files::guard()
+        .delete_file(disk)
+        .with_context(|| tr!("{} löschen", "Deleting {}", disk.display()))?;
+    Ok(true)
 }
 
 /// Suffix of the user's machine JSON while the service owns the machine.
@@ -1086,37 +1169,20 @@ fn install_elevated(
     // nothing is created, changed or written while it holds links or
     // belongs to someone else.
     vmd::check_service_root(&root, Some(sid), true)?;
-    // Registered only after that check, which looks before anything is
-    // made: folders and files of the service are created there, and
-    // vmd.toml, containers.conf and the machine's JSON replaced on an
-    // update. Nothing is deleted or moved.
+    // The folder itself first, so nobody adds anything while the rest runs:
+    // created locked, or locked through a handle that refuses a link put
+    // there since the check (security review 28.12., finding 11).
+    vmd::lock_service_root(&root, sid)?;
+    log.line(tr(
+        "✓ Datenordner gesperrt: nur Administratoren schreiben hinein",
+        "✓ Data folder locked: only administrators write into it",
+    ));
+    // Registered only after the lock: folders and files of the service
+    // are created there, and vmd.toml, containers.conf and the machine's
+    // JSON replaced on an update. Nothing is deleted or moved.
     files::allow_created(&root, Perms::CREATE | Perms::MODIFY)?;
     files::ensure_dir(&vmd::service_dir())?;
     let icacls = system32("icacls.exe");
-    // The folder itself first, so nobody adds anything while the rest runs.
-    step(
-        log,
-        tr("Datenordner gesperrt", "Data folder locked"),
-        Command::new(&icacls)
-            .arg(&root)
-            .args(["/setowner", "*S-1-5-32-544", "/C", "/Q"]),
-    )?;
-    step(
-        log,
-        tr(
-            "Nur Administratoren schreiben in den Datenordner",
-            "Only administrators write into the data folder",
-        ),
-        Command::new(&icacls).arg(&root).args([
-            "/inheritance:r",
-            "/grant:r",
-            "*S-1-5-18:(OI)(CI)F",
-            "*S-1-5-32-544:(OI)(CI)F",
-            &format!("*{sid}:(OI)(CI)RX"),
-            "/C",
-            "/Q",
-        ]),
-    )?;
     // What arrived before the lock is checked before anything goes deeper.
     vmd::check_service_root(&root, Some(sid), true)?;
     step(
@@ -1129,6 +1195,9 @@ fn install_elevated(
             .arg(&root)
             .args(["/setowner", "*S-1-5-32-544", "/T", "/C", "/Q"]),
     )?;
+    // What is inside inherits from the locked folder; the folder itself
+    // keeps its rights, a reset would let it inherit ProgramData's, which
+    // let any user add files, until the grant below.
     step(
         log,
         tr(
@@ -1136,7 +1205,7 @@ fn install_elevated(
             "Permissions in the data folder reset",
         ),
         Command::new(&icacls)
-            .arg(&root)
+            .arg(root.join("*"))
             .args(["/reset", "/T", "/C", "/Q"]),
     )?;
     step(
@@ -1155,6 +1224,9 @@ fn install_elevated(
             "/Q",
         ]),
     )?;
+    // Links that a process of the user put into a folder it still owned
+    // while icacls ran.
+    vmd::check_service_root(&root, Some(sid), true)?;
     for dir in ["home", "appdata", "localappdata", "programdata", "tmp"] {
         files::ensure_dir(&vmd::service_dir().join(dir))?;
     }
@@ -1460,35 +1532,62 @@ fn powershell(script: &str, machine: &str) -> anyhow::Result<std::process::Outpu
 /// `hearth uninstall`, elevated half: the service goes, the machine is
 /// deleted with its disk, and so are the folders only administrators may
 /// change.
-fn purge_elevated(log: &mut Log, machine: &str, profile: &Path) -> anyhow::Result<()> {
+fn purge_elevated(
+    log: &mut Log,
+    machine: &str,
+    profile: &Path,
+    podman: Option<&Path>,
+) -> anyhow::Result<()> {
     release_machine(log, machine, profile)?;
+    // As administrator, purge deletes only where podman keeps machine
+    // files in the profile, and only what it reaches there without a link:
+    // the user can change the folders and the JSON beforehand (security
+    // review 28.12., finding 9). What it would reach otherwise stays.
+    let machines = below(profile, PODMAN_MACHINES);
+    let disks = below(profile, PODMAN_DISKS);
     // The user's machine files: listed for other machines, and deleted.
-    allow_machine_dir(profile, machine, Perms::READ | Perms::DELETE)?;
+    let machines_in_place = files::probe(&machines).is_none()
+        || crate::files::allow_in_place(&machines, Perms::READ | Perms::DELETE)?;
     let user_json = user_machine_json(profile, machine);
     // Read before podman deletes the JSON: where the disk is.
     let disk = hearth_core::podman::MachineConfig::from_path(&user_json)
         .ok()
         .and_then(|config| config.disk);
-    if files::is_file(&user_json) {
-        let removed = find_podman().ok().and_then(|podman| {
-            Command::new(podman)
-                .args(["machine", "rm", "--force", machine])
-                .env("CONTAINERS_MACHINE_PROVIDER", "hyperv")
-                .env("HOME", profile)
-                .env("USERPROFILE", profile)
-                .output()
-                .ok()
-        });
-        match removed {
-            Some(output) if output.status.success() => {
-                log.line(&tr!("✓ VM {machine} entfernt", "✓ VM {machine} removed"));
-            }
-            other => {
-                if let Some(output) = other {
-                    log.line(&format!(
-                        "! podman machine rm: {}",
-                        String::from_utf8_lossy(&output.stderr).trim()
-                    ));
+    let disk_expected = disk
+        .as_deref()
+        .is_none_or(|disk| expected_disk(profile, disk));
+    let disks_direct = files::probe(&disks).is_none() || crate::files::reached_directly(&disks);
+    if files::probe(&user_json) == Some(Kind::File) {
+        // podman deletes the disk the JSON names and the machine's files,
+        // without the guard: only with both where they belong.
+        if !(machines_in_place && disks_direct && disk_expected) {
+            log.line(&tr!(
+                "! podman machine rm ausgelassen: Die Dateien der VM {machine} liegen nicht, wo \
+                 podman sie ablegt, oder ein Link führt woandershin",
+                "! podman machine rm skipped: the files of the VM {machine} are not where podman \
+                 keeps them, or a link leads elsewhere"
+            ));
+        } else {
+            let removed = trusted_podman(podman).and_then(|podman| {
+                Command::new(podman)
+                    .args(["machine", "rm", "--force", machine])
+                    .env("CONTAINERS_MACHINE_PROVIDER", "hyperv")
+                    .env("HOME", profile)
+                    .env("USERPROFILE", profile)
+                    .output()
+                    .ok()
+            });
+            match removed {
+                Some(output) if output.status.success() => {
+                    log.line(&tr!("✓ VM {machine} entfernt", "✓ VM {machine} removed"));
+                }
+                other => {
+                    if let Some(output) = other {
+                        log.line(&format!(
+                            "! podman machine rm: {}",
+                            String::from_utf8_lossy(&output.stderr).trim()
+                        ));
+                    }
                 }
             }
         }
@@ -1514,11 +1613,23 @@ fn purge_elevated(log: &mut Log, machine: &str, profile: &Path) -> anyhow::Resul
     if let Some(disk) = disk
         && files::probe(&disk) == Some(Kind::File)
     {
-        let _grant = files::grant(&disk, Perms::DELETE)?;
-        files::guard()
-            .delete_file(&disk)
-            .with_context(|| tr!("{} löschen", "Deleting {}", disk.display()))?;
-        log.line(&tr!("✓ {} gelöscht", "✓ {} deleted", disk.display()));
+        if delete_disk(profile, &disk)? {
+            log.line(&tr!("✓ {} gelöscht", "✓ {} deleted", disk.display()));
+        } else {
+            log.line(&tr!(
+                "! {} bleibt: nicht, wo podman Festplatten ablegt, oder über einen Link erreicht",
+                "! {} stays: not where podman keeps disks, or reached through a link",
+                disk.display()
+            ));
+        }
+    }
+    if !machines_in_place {
+        log.line(&tr!(
+            "! {} bleibt: über einen Link erreicht",
+            "! {} stays: reached through a link",
+            machines.display()
+        ));
+        return delete_service_folders(log);
     }
     let machine_files = [
         user_json.clone(),
@@ -1533,24 +1644,47 @@ fn purge_elevated(log: &mut Log, machine: &str, profile: &Path) -> anyhow::Resul
     }
     // podman's download of the machine's system, unless another machine
     // still lives in the same folder.
-    if let Some(machines) = user_json.parent()
-        && !files::guard().list_dir(machines).is_ok_and(|entries| {
-            entries
-                .iter()
-                .any(|entry| entry.path.extension().is_some_and(|ext| ext == "json"))
-        })
-    {
-        let cache = profile.join(r".local\share\containers\podman\machine\hyperv\cache");
-        if files::probe(&cache) == Some(Kind::Dir) && crate::files::delete_root(&cache).is_ok() {
-            log.line(&tr!("✓ {} gelöscht", "✓ {} deleted", cache.display()));
+    if !files::guard().list_dir(&machines).is_ok_and(|entries| {
+        entries
+            .iter()
+            .any(|entry| entry.path.extension().is_some_and(|ext| ext == "json"))
+    }) {
+        let cache = disks.join("cache");
+        let there = files::probe(&cache).is_some();
+        match crate::files::delete_root_in_place(&cache) {
+            Ok(true) if there => {
+                log.line(&tr!("✓ {} gelöscht", "✓ {} deleted", cache.display()));
+            }
+            Ok(false) => log.line(&tr!(
+                "! {} bleibt: über einen Link erreicht",
+                "! {} stays: reached through a link",
+                cache.display()
+            )),
+            _ => {}
         }
     }
+    delete_service_folders(log)
+}
+
+/// Deletes `C:\ProgramData\hearth` and `C:\Program Files\hearth`, unless a
+/// link leads elsewhere: a user process may have made the first before
+/// the service was ever installed.
+fn delete_service_folders(log: &mut Log) -> anyhow::Result<()> {
     for dir in [service_root(), program_dir()] {
-        if files::probe(&dir).is_some() {
-            // The guard deletes links themselves, never their targets.
-            crate::files::delete_root(&dir)
-                .with_context(|| tr!("{} löschen", "Deleting {}", dir.display()))?;
+        if files::probe(&dir).is_none() {
+            continue;
+        }
+        // The guard deletes links inside themselves, never their targets.
+        if crate::files::delete_root_in_place(&dir)
+            .with_context(|| tr!("{} löschen", "Deleting {}", dir.display()))?
+        {
             log.line(&tr!("✓ {} gelöscht", "✓ {} deleted", dir.display()));
+        } else {
+            log.line(&tr!(
+                "! {} bleibt: über einen Link erreicht",
+                "! {} stays: reached through a link",
+                dir.display()
+            ));
         }
     }
     Ok(())
@@ -1585,11 +1719,10 @@ fn release_machine(log: &mut Log, machine: &str, profile: &Path) -> anyhow::Resu
     }
     let service_json = vmd::machine_json(machine);
     // The service's copies of the machine files and its program go; the
-    // folders stay (`purge` removes them).
+    // folders stay (`purge` removes them). Not through a link: a user
+    // process may have made the first before the service was installed.
     for dir in [service_root(), program_dir()] {
-        if files::probe(&dir) == Some(Kind::Dir) {
-            files::allow(&dir, Perms::READ | Perms::DELETE)?;
-        }
+        crate::files::allow_in_place(&dir, Perms::READ | Perms::DELETE)?;
     }
     let _ = files::guard().delete_file(service_json.with_extension("ign"));
     if files::is_file(&service_json) {
@@ -1600,25 +1733,4 @@ fn release_machine(log: &mut Log, machine: &str, profile: &Path) -> anyhow::Resu
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn finds_data_of_removed_projects() {
-        let projects = vec!["shop".to_owned()];
-        assert_eq!(orphaned("hearth-ws-old", &projects).as_deref(), Some("old"));
-        assert_eq!(
-            orphaned("hearth-home-old", &projects).as_deref(),
-            Some("old")
-        );
-        assert_eq!(orphaned("hearth-ws-shop", &projects), None);
-        assert_eq!(
-            orphaned("hearth-cfg-old_pi", &projects).as_deref(),
-            Some("old")
-        );
-        assert_eq!(orphaned("hearth-cfg-shop_pi", &projects), None);
-        // Shared by all projects (the config volume before 0.1.17 too).
-        assert_eq!(orphaned("hearth-tools", &projects), None);
-        assert_eq!(orphaned("hearth-cfg-pi", &projects), None);
-    }
-}
+mod tests;

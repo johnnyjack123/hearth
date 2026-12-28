@@ -155,3 +155,25 @@ fn a_link_out_of_the_startup_folders_leads_nowhere() {
         "private"
     );
 }
+
+#[test]
+fn paths_written_alike_resolve_nothing() {
+    let base = Path::new(if cfg!(windows) { r"C:\base" } else { "/base" });
+    assert!(written_alike(
+        &base.join("a").join("b"),
+        &base.join("a").join(".").join("b")
+    ));
+    assert!(!written_alike(
+        &base.join("a"),
+        &base.join("a").join("..").join("a")
+    ));
+    assert!(!written_alike(&base.join("a"), &base.join("b")));
+    #[cfg(windows)]
+    {
+        assert!(written_alike(
+            Path::new(r"\\?\C:\Users\u\x"),
+            Path::new(r"c:\users\U\X")
+        ));
+        assert!(!written_alike(Path::new(r"C:\x"), Path::new(r"D:\x")));
+    }
+}
