@@ -102,7 +102,17 @@ pub struct Broker {
     calls: Mutex<HashMap<String, usize>>,
     /// No desktop notifications (`HEARTH_TRAY_QUIET`, tests).
     quiet: bool,
+    /// One writer at a time per file the broker keeps (waiting approvals,
+    /// chat grants, records): calls asking in parallel lost questions and
+    /// records to fsguard, which refuses a write when the file changed
+    /// between its check and the write.
+    files: [Mutex<()>; 3],
 }
+
+/// Index into [`Broker::files`].
+const APPROVALS_FILE: usize = 0;
+const GRANTS_FILE: usize = 1;
+const RECORD_FILE: usize = 2;
 
 /// A call's place among [`CHAT_CALLS`]; given back when the call ends,
 /// also if it panics.
@@ -191,6 +201,7 @@ impl Broker {
             writes: Mutex::new(HashMap::new()),
             calls: Mutex::new(HashMap::new()),
             quiet,
+            files: Default::default(),
         });
         let watcher = Arc::downgrade(&broker);
         let stopped = Arc::clone(&broker.stopped);
@@ -235,6 +246,8 @@ impl Broker {
     }
 
     fn publish(&self) {
+        // Held from the snapshot to the write, so the last snapshot wins.
+        let _file = lock(&self.files[APPROVALS_FILE]);
         let mut pending: Vec<inbox::Pending> = lock(&self.waiting)
             .values()
             .map(|waiting| waiting.info.clone())
@@ -400,6 +413,7 @@ impl Broker {
     /// Lists every chat's "for this chat" answers for this computer and
     /// tells the server those of `session`.
     fn publish_grants(&self, session: &str) {
+        let _file = lock(&self.files[GRANTS_FILE]);
         let (all, current) = {
             let chats = lock(&self.chats);
             let all: Vec<inbox::ChatGrants> = chats
@@ -434,6 +448,7 @@ impl Broker {
     }
 
     fn record(&self, project: &str, entry: &audit::Entry) {
+        let _file = lock(&self.files[RECORD_FILE]);
         if let Err(error) = audit::record(self.config.root(), project, entry) {
             say(
                 self.mode,
