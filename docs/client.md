@@ -159,6 +159,8 @@ hearth net preset open        # Voreinstellung wechseln
 hearth net watch              # Live-Protokoll, beantwortet Rückfragen
 ```
 
+Einträge ohne Port erlauben die Ports 80 und 443 (HTTP und HTTPS); andere Ports brauchen einen eigenen Eintrag wie `example.com:8443`, `example.com:*` erlaubt alle. In `deny` sperrt ein Eintrag ohne Port alle Ports. Rückfragen nennen Host und Port, ihre Antwort gilt genau dafür.
+
 ## Programme in der Sandbox
 
 C/C++ ist ab Werk an. Weitere Werkzeuge kommen aus dem Katalog und werden je Projekt eingeschaltet:
