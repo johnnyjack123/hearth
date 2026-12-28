@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::mpsc::Receiver;
 
 use hearth_core::config::{HostChange, RemoteChange};
+use serde_json::json;
 
 use super::*;
 
@@ -54,6 +55,79 @@ fn results(messages: &Receiver<DeviceMessage>, count: usize) -> Vec<(bool, Strin
         }
     }
     found
+}
+
+/// A tool call of `chat` in `project`.
+fn tool(project: &str, chat: &str, call: &str, tool: &str, input: serde_json::Value) -> HostCall {
+    serde_json::from_value(json!({
+        "session": chat, "project": project,
+        "conversation": { "id": chat, "title": null },
+        "call": call, "tool": tool, "input": input
+    }))
+    .unwrap()
+}
+
+/// The results of `calls`, by call id: whether each was an error, and its
+/// text.
+fn results_of(
+    messages: &Receiver<DeviceMessage>,
+    calls: &[&str],
+) -> HashMap<String, (bool, String)> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut found = HashMap::new();
+    while calls.iter().any(|call| !found.contains_key(*call)) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match messages.recv_timeout(left) {
+            Ok(DeviceMessage::HostResult {
+                call,
+                is_error,
+                output,
+                ..
+            }) => {
+                found.insert(call, (is_error, output));
+            }
+            Ok(_) => {}
+            Err(_) => panic!("results of {calls:?} missing, got {found:?}"),
+        }
+    }
+    found
+}
+
+/// Lets `chat` run `command` without asking, as "for this chat" does.
+fn allow_for_chat(broker: &Broker, config: &ConfigDir, project: &str, chat: &str, command: &str) {
+    let call = tool(
+        project,
+        chat,
+        "setup",
+        "shell",
+        json!({ "command": command }),
+    );
+    let name = ProjectName::new(project).unwrap();
+    let host = config.project_config(&name).unwrap().host;
+    let session = broker.session_for(&call, &name, &host).unwrap();
+    let Plan::Ask(request) = session.plan(&call.parse().unwrap()) else {
+        panic!("a command asks first");
+    };
+    let mut chats = lock(&broker.chats);
+    assert!(
+        chats
+            .get_mut(chat)
+            .unwrap()
+            .session
+            .grant(&request, Decision::Chat)
+    );
+}
+
+/// Waits for the first question on the computer.
+fn first_question(config: &ConfigDir) -> inbox::Pending {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(question) = inbox::read_pending(config.root()).into_iter().next() {
+            return question;
+        }
+        assert!(Instant::now() < deadline, "no question came");
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Waits until the questions on the computer settle, then returns them.
@@ -122,4 +196,83 @@ fn a_flood_of_calls_leaves_few_threads_and_questions() {
         assert!(Instant::now() < deadline, "calls still counted");
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn a_command_allowed_for_the_chat_never_runs_what_a_write_changes() {
+    // Security review 28.12., finding 5.
+    let dir = tempfile::tempdir().unwrap();
+    hearth_core::files::allow(dir.path(), hearth_core::files::ALL).unwrap();
+    let (config, project) = direct_project(dir.path());
+    let notes = dir.path().join("demo").join("notes.txt");
+    std::fs::write(&notes, "before").unwrap();
+    let (out, messages) = mpsc::channel();
+    let broker = Broker::launch(config.clone(), Mode::Foreground, out, true);
+    // `sleep` and `cat` are in bash and in PowerShell alike.
+    let command = "sleep 4; cat notes.txt";
+    allow_for_chat(&broker, &config, &project, "chat-1", command);
+    let run = |call: &str| {
+        let input = json!({ "command": command });
+        tool(&project, "chat-1", call, "shell", input)
+    };
+    let write = |call: &str, chat: &str| {
+        let input = json!({ "path": "notes.txt", "content": "after" });
+        tool(&project, chat, call, "write", input)
+    };
+
+    // While the command runs, writes of this chat and of others are
+    // refused, and it runs the file as it was.
+    broker.call(run("run-1"));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while lock(&broker.writes)
+        .get(&project)
+        .is_none_or(|state| state.commands == 0)
+    {
+        assert!(Instant::now() < deadline, "the command never started");
+        thread::sleep(Duration::from_millis(10));
+    }
+    broker.call(write("write-1", "chat-1"));
+    broker.call(write("write-2", "chat-2"));
+    let found = results_of(&messages, &["run-1", "write-1", "write-2"]);
+    let (error, text) = &found["run-1"];
+    assert!(!error && text.contains("before"), "{text}");
+    for id in ["write-1", "write-2"] {
+        let (error, text) = &found[id];
+        assert!(
+            *error && text.contains("allowed for the whole chat"),
+            "{text}"
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "before");
+
+    // A write first takes the grant back, also from another chat: the
+    // command asks again.
+    broker.call(write("write-3", "chat-2"));
+    let found = results_of(&messages, &["write-3"]);
+    let (error, text) = &found["write-3"];
+    assert!(!error, "{text}");
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "after");
+    broker.call(run("run-2"));
+    let question = first_question(&config);
+    assert_eq!(question.chat, "chat-1");
+    inbox::submit(config.root(), &question.id, Decision::Deny).unwrap();
+    let found = results_of(&messages, &["run-2"]);
+    let (error, text) = &found["run-2"];
+    assert!(*error && text.contains("denied"), "{text}");
+
+    // A write that starts between the plan of such a command and its run,
+    // or that runs then, stops it as well; one that ended before its plan
+    // does not.
+    let planned = broker.writes_so_far(&project);
+    let (writing, _) = broker.begin_write(&project).unwrap();
+    assert!(broker.begin_command(&project, planned).is_err());
+    drop(writing);
+    assert!(broker.begin_command(&project, planned).is_err());
+    let running = broker
+        .begin_command(&project, broker.writes_so_far(&project))
+        .unwrap();
+    assert!(broker.begin_write(&project).is_err());
+    drop(running);
+    assert!(broker.begin_write(&project).is_ok());
+    broker.stop();
 }

@@ -95,9 +95,14 @@ pub struct Broker {
     waiting: Mutex<HashMap<String, Waiting>>,
     running: Mutex<HashMap<(String, String), Arc<AtomicBool>>>,
     stopped: Arc<AtomicBool>,
-    /// Writes of the model per project so far: a command allowed for a
-    /// chat must not run what another call wrote meanwhile.
-    writes: Mutex<HashMap<String, u64>>,
+    /// Writes of the model and commands allowed for a chat, per project:
+    /// such a command must not run what a write changes before or while it
+    /// runs (review of 3.12., finding 6; security review 28.12., finding 5).
+    writes: Mutex<HashMap<String, ProjectWrites>>,
+    /// One write at a time per project, held from checking a write again
+    /// to its end: two writes the rules let through alone could together
+    /// put an install script into `package.json`.
+    write_order: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Calls per chat that run or wait, see [`CHAT_CALLS`].
     calls: Mutex<HashMap<String, usize>>,
     /// No desktop notifications (`HEARTH_TRAY_QUIET`, tests).
@@ -107,6 +112,38 @@ pub struct Broker {
     /// records to fsguard, which refuses a write when the file changed
     /// between its check and the write.
     files: [Mutex<()>; 3],
+}
+
+/// What [`Broker::writes`] counts for one project.
+#[derive(Debug, Default)]
+struct ProjectWrites {
+    /// Writes started so far, counted from their start.
+    started: u64,
+    /// Writes under way.
+    writing: usize,
+    /// Commands under way that the user allowed for the whole chat.
+    commands: usize,
+}
+
+/// A write, or a command allowed for the chat, under way in a project;
+/// counted in [`Broker::writes`] until dropped.
+struct Underway<'a> {
+    broker: &'a Broker,
+    project: String,
+    write: bool,
+}
+
+impl Drop for Underway<'_> {
+    fn drop(&mut self) {
+        let mut writes = lock(&self.broker.writes);
+        if let Some(state) = writes.get_mut(&self.project) {
+            if self.write {
+                state.writing -= 1;
+            } else {
+                state.commands -= 1;
+            }
+        }
+    }
 }
 
 /// Index into [`Broker::files`].
@@ -199,6 +236,7 @@ impl Broker {
             running: Mutex::new(HashMap::new()),
             stopped: Arc::new(AtomicBool::new(false)),
             writes: Mutex::new(HashMap::new()),
+            write_order: Mutex::new(HashMap::new()),
             calls: Mutex::new(HashMap::new()),
             quiet,
             files: Default::default(),
@@ -241,8 +279,71 @@ impl Broker {
         }
     }
 
+    /// Writes started in `project` so far.
     fn writes_so_far(&self, project: &str) -> u64 {
-        lock(&self.writes).get(project).copied().unwrap_or(0)
+        lock(&self.writes)
+            .get(project)
+            .map_or(0, |state| state.started)
+    }
+
+    /// The lock that keeps writes of `project` one at a time.
+    fn write_order(&self, project: &str) -> Arc<Mutex<()>> {
+        Arc::clone(
+            lock(&self.write_order)
+                .entry(project.to_owned())
+                .or_default(),
+        )
+    }
+
+    /// Counts a write of `project` from now on and takes the commands
+    /// allowed for its chats back; the error is the answer to the model
+    /// while such a command runs, which would run what the write changes.
+    /// Also gives the chats whose grants went.
+    fn begin_write(&self, project: &str) -> Result<(Underway<'_>, Vec<String>), String> {
+        let mut writes = lock(&self.writes);
+        let state = writes.entry(project.to_owned()).or_default();
+        if state.commands > 0 {
+            return Err(
+                "A command the user allowed for the whole chat runs in this project now, and it would run what this write changes. Wait for its result, then write again.".to_owned(),
+            );
+        }
+        state.started += 1;
+        state.writing += 1;
+        // Under the same lock as the count: a command that reads the count
+        // after this finds its grant gone, one that read it before finds
+        // the count changed. Every chat of the project: they all run the
+        // same files.
+        let dropped = lock(&self.chats)
+            .iter_mut()
+            .filter(|(_, chat)| chat.project == project)
+            .filter_map(|(id, chat)| chat.session.wrote().then(|| id.clone()))
+            .collect();
+        let underway = Underway {
+            broker: self,
+            project: project.to_owned(),
+            write: true,
+        };
+        Ok((underway, dropped))
+    }
+
+    /// Counts a command allowed for the chat as running in `project`,
+    /// unless a write started since `planned` (the count before its plan)
+    /// or one is under way; the error is the answer to the model.
+    fn begin_command(&self, project: &str, planned: u64) -> Result<Underway<'_>, String> {
+        let mut writes = lock(&self.writes);
+        let state = writes.entry(project.to_owned()).or_default();
+        if state.started != planned || state.writing > 0 {
+            return Err(
+                "Files in the project changed while this command was planned; call it again."
+                    .to_owned(),
+            );
+        }
+        state.commands += 1;
+        Ok(Underway {
+            broker: self,
+            project: project.to_owned(),
+            write: false,
+        })
     }
 
     fn publish(&self) {
@@ -531,12 +632,15 @@ impl Broker {
         let Some(tool) = call.parse() else {
             return host::Output::error("Unknown tool or invalid input.");
         };
+        // Read before the copy of the session: a write that starts after
+        // this changes the count, one that started before took the chat's
+        // command grants out of what the copy holds.
+        let written = self.writes_so_far(&call.project);
         let session = match self.session_for(call, &name, &config) {
             Ok(session) => session,
             Err(text) => return host::Output::error(text),
         };
         let target = describe(&tool);
-        let written = self.writes_so_far(&call.project);
         let (decision, by) = match session.plan(&tool) {
             Plan::Run => ("free", "rules"),
             Plan::Refuse(text) => {
@@ -588,33 +692,58 @@ impl Broker {
                 }
             },
         };
-        // A command allowed for the chat while a write of the same step ran:
-        // it would run what was just written (review of 3.12., finding 6).
-        if matches!(tool, ToolCall::Shell { .. })
-            && decision == "free"
-            && self.writes_so_far(&call.project) != written
-        {
-            return host::Output::error(
-                "Files in the project changed while this command was planned; call it again.",
+        // Refused for what other calls do meanwhile, recorded like a refusal
+        // of the rules.
+        let busy = |text: String| {
+            self.record(
+                &call.project,
+                &audit::Entry::now(&call.session, tool.name(), &target, "refused", "busy"),
+            );
+            host::Output::error(text)
+        };
+        let writes = matches!(tool, ToolCall::Write { .. } | ToolCall::Edit { .. });
+        let order = writes.then(|| self.write_order(&call.project));
+        let _order = order.as_deref().map(lock);
+        // A write the rules let through is checked again in its turn: a
+        // write before it may have changed the file it edits (`package.json`).
+        if writes && decision == "free" && session.plan(&tool) != Plan::Run {
+            return busy(
+                "The file changed while this write waited for its turn; read it again, then call again."
+                    .to_owned(),
             );
         }
+        let _underway = if writes {
+            match self.begin_write(&call.project) {
+                Ok((underway, dropped)) => {
+                    for chat in dropped {
+                        self.publish_grants(&chat);
+                    }
+                    Some(underway)
+                }
+                Err(text) => return busy(text),
+            }
+        } else if matches!(tool, ToolCall::Shell { .. }) && matches!(decision, "free" | "chat") {
+            // Allowed for the chat, so nobody looks at it now: it must not
+            // run what a write changed since it was planned, nor while it
+            // runs (security review 28.12., finding 5). One the user just
+            // allowed for the chat ran past their eyes; it counts from now.
+            let planned = if decision == "free" {
+                written
+            } else {
+                self.writes_so_far(&call.project)
+            };
+            match self.begin_command(&call.project, planned) {
+                Ok(underway) => Some(underway),
+                Err(text) => return busy(text),
+            }
+        } else {
+            None
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         let key = (call.session.clone(), call.call.clone());
         lock(&self.running).insert(key.clone(), Arc::clone(&cancel));
         let output = session.execute(&tool, &cancel);
         lock(&self.running).remove(&key);
-        if matches!(tool, ToolCall::Write { .. } | ToolCall::Edit { .. }) && !output.is_error {
-            *lock(&self.writes).entry(call.project.clone()).or_default() += 1;
-            // Every chat of the project: they all run the same files.
-            let dropped: Vec<String> = lock(&self.chats)
-                .iter_mut()
-                .filter(|(_, chat)| chat.project == call.project)
-                .filter_map(|(id, chat)| chat.session.wrote().then(|| id.clone()))
-                .collect();
-            for chat in dropped {
-                self.publish_grants(&chat);
-            }
-        }
         let mut entry = audit::Entry::now(&call.session, tool.name(), &target, decision, by);
         entry.exit = output.exit_code;
         entry.error = output.is_error;

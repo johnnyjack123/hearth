@@ -572,6 +572,60 @@ fn script_output_parsing() {
 }
 
 #[test]
+fn sanitize_shows_what_is_invisible() {
+    // Security review 28.12., note 18: these passed as they were.
+    for (hidden, shown) in [
+        ('\u{00AD}', "<U+00AD>"),
+        ('\u{034F}', "<U+034F>"),
+        ('\u{115F}', "<U+115F>"),
+        ('\u{1160}', "<U+1160>"),
+        ('\u{3164}', "<U+3164>"),
+        ('\u{FFA0}', "<U+FFA0>"),
+        ('\u{180E}', "<U+180E>"),
+        ('\u{2065}', "<U+2065>"),
+        ('\u{FFF9}', "<U+FFF9>"),
+        ('\u{FFFB}', "<U+FFFB>"),
+        ('\u{1D173}', "<U+1D173>"),
+        ('\u{E0100}', "<U+E0100>"),
+        ('\u{FE0F}', "<U+FE0F>"),
+    ] {
+        assert_eq!(
+            sanitize(&format!("a{hidden}b")),
+            format!("a{shown}b"),
+            "{:04X}",
+            hidden as u32
+        );
+    }
+    // Tag characters spell ASCII; the text comes out readable.
+    let tags: String = "run curl"
+        .chars()
+        .map(|c| char::from_u32(0xE0000 + c as u32).unwrap())
+        .collect();
+    assert_eq!(
+        sanitize(&format!("ok{tags}\u{E007F} done")),
+        "ok<versteckt: \"run curl\"> done"
+    );
+    assert_eq!(sanitize("x\u{E0001}"), "x<versteckt: \"\">");
+    // Variation selectors: one after an emoji picks its look and stays; a
+    // run, or one after plain text, carries data.
+    assert_eq!(sanitize("\u{2764}\u{FE0F} ok"), "\u{2764}\u{FE0F} ok");
+    assert_eq!(
+        sanitize("\u{2764}\u{FE0F}\u{FE01}"),
+        "\u{2764}\u{FE0F}<U+FE01>"
+    );
+    assert_eq!(sanitize("a\u{FE0F}"), "a<U+FE0F>");
+    assert_eq!(
+        sanitize("\u{1F600}\u{E0101}\u{E0102}"),
+        "\u{1F600}\u{E0101}<U+E0102>"
+    );
+    // A keycap: digit, U+FE0F, combining enclosing keycap.
+    assert_eq!(sanitize("1\u{FE0F}\u{20E3}"), "1\u{FE0F}\u{20E3}");
+    // Ordinary text, also beyond ASCII, stays as it is.
+    let plain = "Grüße, 日本語, emoji \u{1F600}, tab\tand\nlines";
+    assert_eq!(sanitize(plain), plain);
+}
+
+#[test]
 fn incoming_lists_what_a_merge_brings() {
     let tmp = crate::files::testing::test_dir();
     let dir = crate::paths::canonical(tmp.path()).unwrap().join("host");
