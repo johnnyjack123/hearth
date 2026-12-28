@@ -216,6 +216,8 @@ export async function createTestServer(
     openai: {
       models: {
         'mock-1': { limit: { context: 1000 }, cost: { input: 2, output: 8 } },
+        // A model that does not think, with the longest answer it writes.
+        'mock-plain': { limit: { context: 1000, output: 4000 }, cost: { input: 2, output: 8 }, reasoning: false },
         // A model the catalog says cannot see images.
         'mock-blind': { modalities: { input: ['text'] } },
       },

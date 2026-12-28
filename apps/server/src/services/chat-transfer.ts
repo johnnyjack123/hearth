@@ -321,6 +321,13 @@ function importedPart(part: ImportedPart, mapping: Mapping): ImportedPart | null
       }
       return { ...part, data };
     }
+    case 'tool-use_skill': {
+      // The instructions a skill gave the model on the other server, like
+      // those of a chosen skill (`importedMetadata`): the chat shows only
+      // the name (re-check of the security review 28.12., finding 2).
+      const output = part.output;
+      return typeof output === 'object' && output !== null && !Array.isArray(output) ? { ...part, output: { ...output, instructions: '' } } : part;
+    }
     case 'tool-flashcards': {
       // The deck a call wrote, under its id here.
       const remap = (value: unknown) => {

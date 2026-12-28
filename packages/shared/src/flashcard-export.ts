@@ -12,12 +12,96 @@ export interface ExportCard {
   back: string;
 }
 
-/** Splits text into code (fenced blocks, inline code) and the rest, and changes only the rest. */
-function outsideCode(text: string, change: (prose: string) => string, inCode: (code: string) => string = (code) => code): string {
-  return text
-    .split(/(```[\s\S]*?```|`[^`\n]*`)/g)
-    .map((piece, index) => (index % 2 === 1 ? inCode(piece) : change(piece)))
-    .join('');
+/** A fence that opens a code block: three or more backticks or tildes at the start of a line, in a quote too. */
+const FENCE = /[ \t>]*(`{3,}|~{3,})([^\n]*)/y;
+
+/** A run of backticks, or the end of a line, where a fence may follow. */
+const NEXT = /`+|\n/g;
+
+/** A run of backticks. */
+const BACKTICKS = /`+/g;
+
+/** A blank line, which ends a paragraph and so a code span. */
+const BLANK_LINE = /\n[ \t>]*\n/;
+
+/** Code in a text: a fenced block or a code span. */
+interface CodeRange {
+  start: number;
+  end: number;
+  block: boolean;
+}
+
+/**
+ * Where code is in a text, about as CommonMark reads it: a fenced block
+ * from a line of three or more backticks or tildes to a line of at least
+ * as many of the same (or to the end), and a code span from a run of
+ * backticks to the next run of exactly as many, across lines but not
+ * across a blank line. Indented blocks are not code here.
+ */
+function codeRanges(text: string): CodeRange[] {
+  const ranges: CodeRange[] = [];
+  let index = 0;
+  while (index < text.length) {
+    if (index === 0 || text[index - 1] === '\n') {
+      FENCE.lastIndex = index;
+      const fence = FENCE.exec(text);
+      const marks = fence?.[1];
+      // Backticks in the info string make it a code span, not a fence.
+      if (fence && marks && !(marks.startsWith('`') && fence[2]?.includes('`'))) {
+        const closing = new RegExp(`\\n[ \\t>]*${marks[0] === '`' ? '`' : '~'}{${marks.length},}[ \\t]*(?=\\n|$)`, 'g');
+        closing.lastIndex = FENCE.lastIndex;
+        const end = closing.exec(text);
+        const stop = end ? end.index + end[0].length : text.length;
+        ranges.push({ start: index, end: stop, block: true });
+        index = stop;
+        continue;
+      }
+    }
+    NEXT.lastIndex = index;
+    const open = NEXT.exec(text);
+    if (!open) {
+      break;
+    }
+    const after = open.index + open[0].length;
+    if (open[0] === '\n') {
+      index = after;
+      continue;
+    }
+    let close: RegExpExecArray | null = null;
+    // An escaped backtick opens nothing.
+    if (text[open.index - 1] !== '\\') {
+      BACKTICKS.lastIndex = after;
+      for (let next = BACKTICKS.exec(text); next; next = BACKTICKS.exec(text)) {
+        if (next[0].length === open[0].length) {
+          close = next;
+          break;
+        }
+      }
+    }
+    if (close && !BLANK_LINE.test(text.slice(after, close.index))) {
+      const stop = close.index + close[0].length;
+      ranges.push({ start: open.index, end: stop, block: false });
+      index = stop;
+    } else {
+      index = after;
+    }
+  }
+  return ranges;
+}
+
+/** Splits text into code (fenced blocks, code spans) and the rest, and changes only the rest. */
+function outsideCode(
+  text: string,
+  change: (prose: string) => string,
+  inCode: (code: string, block: boolean) => string = (code) => code,
+): string {
+  let result = '';
+  let at = 0;
+  for (const { start, end, block } of codeRanges(text)) {
+    result += change(text.slice(at, start)) + inCode(text.slice(start, end), block);
+    at = end;
+  }
+  return result + change(text.slice(at));
 }
 
 /**
@@ -63,10 +147,16 @@ function ankiField(text: string): string {
   const html = outsideCode(
     escapeHtml(withBackslashMath(text.trim())),
     (prose) => prose.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>'),
-    (code) =>
-      code.startsWith('```')
-        ? `<pre><code>${code.replace(/^```[^\n]*\n?/, '').replace(/\n?```$/, '')}</code></pre>`
-        : `<code>${code.slice(1, -1)}</code>`,
+    (code, block) => {
+      if (block) {
+        const opening = /^[^\n]*\n?/.exec(code)?.[0] ?? '';
+        return `<pre><code>${code.slice(opening.length).replace(/\n?[ \t>]*(?:`{3,}|~{3,})[ \t]*$/, '')}</code></pre>`;
+      }
+      const ticks = /^`+/.exec(code)?.[0].length ?? 1;
+      const inner = code.slice(ticks, -ticks).replace(/\n/g, ' ');
+      // CommonMark drops one space on each side, so a span can start with a backtick.
+      return `<code>${/^ .* $/s.test(inner) && inner.trim() !== '' ? inner.slice(1, -1) : inner}</code>`;
+    },
   );
   // A tab would start the next field, a line break the next card.
   return html.replace(/\t/g, '    ').replace(/\r?\n/g, '<br>');
@@ -120,7 +210,9 @@ export function deckTag(title: string): string {
  * wherever code may start: after backticks, after a fence line, after
  * four spaces or a tab (an indented block, also in a list, quote or
  * footnote). In code it shows as it is; elsewhere Markdown reads `\=` as
- * `=`. `<code` written as HTML becomes text. The rules look at the text,
+ * `=`. It goes over the finished text, after the formulas got their
+ * dollars: `\(= …\)` becomes `$= …$` there (re-check of the security
+ * review 28.12., finding 3). `<code` written as HTML becomes text. The rules look at the text,
  * not at Markdown parsed by a second parser: one that saw a passage as
  * code where Obsidian does not would let it through. So they change more
  * than needed, never less: a formula with four spaces before an `=` gets
@@ -147,7 +239,7 @@ export function withoutQueries(text: string): string {
 
 /** One side of a card for the Spaced Repetition plugin: no blank lines (they end a card), no lone `?`. */
 function srSide(text: string): string {
-  return withDollarMath(withoutQueries(text.trim()))
+  return withoutQueries(withDollarMath(text.trim()))
     .replace(/\r?\n(\s*\r?\n)+/g, '\n')
     .split('\n')
     .map((line) => (/^\s*\?{1,2}\s*$/.test(line) ? line.replace('?', '\\?') : line.replace(/::/g, ':\\:')))
@@ -187,7 +279,7 @@ export function toMarkdownDeck(title: string, cards: readonly ExportCard[], labe
   const front = ['---', `title: ${JSON.stringify(oneLine(title))}`, 'format: hearth-flashcards/1', `cards: ${cards.length}`, '---'];
   const body = cards.map(
     (card, index) =>
-      `## ${labels.card} ${index + 1}\n\n${withDollarMath(withoutQueries(card.front.trim()))}\n\n**${labels.answer}:**\n\n${withDollarMath(withoutQueries(card.back.trim()))}`,
+      `## ${labels.card} ${index + 1}\n\n${withoutQueries(withDollarMath(card.front.trim()))}\n\n**${labels.answer}:**\n\n${withoutQueries(withDollarMath(card.back.trim()))}`,
   );
   return `${front.join('\n')}\n\n# ${withoutQueries(oneLine(title))}\n\n${body.join('\n\n')}\n`;
 }

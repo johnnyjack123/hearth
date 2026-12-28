@@ -93,6 +93,33 @@ describe('flashcard exports', () => {
       '---\ntitle: "Abfragen"\nformat: hearth-flashcards/1\ncards: 1\n---\n\n# Abfragen\n\n## Karte 1\n\n`\\$= dv.pages()`\n\n**Antwort:**\n\nListe:\n\n    \\= this.file.name\n',
     );
   });
+
+  it('defuse Dataview code that turning formulas into dollars would make (re-check of the security review 28.12., finding 3)', () => {
+    // Code Dataview would run: after backticks, a fence line or an indent, text starting with = or $=.
+    const runnable = /(?:`+|(?:`{3,}|~{3,})[^\n]*\n|(?:^|\n)(?: {4}|\t))(?:\s|>)*\$?=/;
+    const planted = [
+      '``\\(= dv.paragraph("x"); var a\\)``',
+      '`\n\\(= dv.paragraph("x")\\)`',
+      '~~~\n\\(= dv.paragraph("x")\\)\n~~~',
+      'Text\n\n    \\(= dv.paragraph("x")\\)',
+    ];
+    for (const text of planted) {
+      const cards = [{ front: text, back: text }];
+      expect(toObsidianSr('Karten', cards)).not.toMatch(runnable);
+      expect(toMarkdownDeck('Karten', cards, { card: 'Karte', answer: 'Antwort' })).not.toMatch(runnable);
+    }
+    expect(toObsidianSr('Karten', [{ front: planted[0] as string, back: 'x' }])).toContain('``\\(= dv.paragraph("x"); var a\\)``::x');
+
+    // Formulas in code of any kind stay as written.
+    expect(withDollarMath('``\\(x\\)`` und `a\n\\(y\\)` und\n~~~\n\\(z\\)\n~~~\nund \\(w\\)')).toBe('``\\(x\\)`` und `a\n\\(y\\)` und\n~~~\n\\(z\\)\n~~~\nund $w$');
+    // A run of backticks ends only at a run as long, and never past a blank line.
+    expect(withDollarMath('`` a ` \\(x\\)`` \\(y\\)')).toBe('`` a ` \\(x\\)`` $y$');
+    expect(withDollarMath('`a\n\n\\(x\\)`')).toBe('`a\n\n$x$`');
+    // Anki shows such code as code.
+    expect(toAnki('Karten', [{ front: '`` a ` b ``', back: '~~~\nx < y\n~~~' }]).trimEnd().split('\n')[4]).toBe(
+      '<code>a ` b</code>\t<pre><code>x &lt; y</code></pre>',
+    );
+  });
 });
 
 describe.each(DIALECTS)('flashcard decks on %s', (kind) => {

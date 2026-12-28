@@ -78,8 +78,12 @@ function foldKey(key: string): string {
  * A field regardless of case. Some providers read keys without case (Go's
  * `encoding/json` does), so `Tools` counts as `tools`; bodies with both
  * never get here (`parseRequestBody`).
+ *
+ * @param object - A checked request body or a part of it.
+ * @param name - The field's name in lower case.
+ * @returns Its value, or undefined.
  */
-function field(object: Record<string, unknown>, name: string): unknown {
+export function field(object: Record<string, unknown>, name: string): unknown {
   for (const [key, value] of Object.entries(object)) {
     if (foldKey(key) === name) {
       return value;
@@ -277,6 +281,21 @@ export function providerSideTool(protocol: 'openai' | 'anthropic' | 'google', re
     }
   })();
   return tool ?? contentAddress(request);
+}
+
+/**
+ * Whether a request asks the provider to answer later, out of sight of the
+ * pass-through: OpenAI's Responses API takes `background: true`, answers at
+ * once with `usage: null` and bills the answer when it ran. The daily cost
+ * limit would never see that cost, and nothing an agent needs works that
+ * way (re-check of the security review 28.12., finding 1).
+ *
+ * @param request - The parsed request body (`parseRequestBody`).
+ * @returns The field's name, or null if the call answers now.
+ */
+export function deferredCall(request: Record<string, unknown>): string | null {
+  const background = field(request, 'background');
+  return background === undefined || background === null || background === false ? null : 'background';
 }
 
 /**

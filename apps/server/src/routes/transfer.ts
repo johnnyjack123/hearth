@@ -68,19 +68,26 @@ export function transferRoutes(deps: AppDeps) {
         return c.json(file, 201);
       })
       // One chat at a time per account, counted against its daily quota
-      // before it is parsed (security review 28.12., finding 7).
+      // before it is parsed (security review 28.12., finding 7). The slot
+      // comes after the body is read: a client that sends slowly would
+      // otherwise hold one of the server's few (re-check 28.12., hint 5).
       .post('/chats', async (c) => {
         const user = c.get('user');
-        const end = imports.begin(user.id);
+        const received = imports.receive(user.id);
         try {
           const bytes = await c.req.arrayBuffer();
-          imports.take(user.id, bytes.byteLength);
-          const request = importChatRequestSchema.parse(JSON.parse(new TextDecoder().decode(bytes)));
-          const result = await importChat(db, store, user.id, request);
-          events.list(user.id, clientSource(c));
-          return c.json(result, 201);
+          const end = imports.begin(user.id);
+          try {
+            imports.take(user.id, bytes.byteLength);
+            const request = importChatRequestSchema.parse(JSON.parse(new TextDecoder().decode(bytes)));
+            const result = await importChat(db, store, user.id, request);
+            events.list(user.id, clientSource(c));
+            return c.json(result, 201);
+          } finally {
+            end();
+          }
         } finally {
-          end();
+          received();
         }
       })
   );

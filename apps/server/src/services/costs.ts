@@ -9,8 +9,10 @@
  * reply reports (`hearth run`, or an agent calling the model itself): those
  * count from the provider's answer (security review 1.12., finding 29).
  * Replies starting at the same time reserve a share of the limit, so many
- * at once cannot each spend what is left (finding 30). A user's own limit
- * goes down at once but up only from the next day (`setOwnLimit`).
+ * at once cannot each spend what is left (finding 30); model calls through
+ * the pass-through hold what they can cost at most while they run, for the
+ * same reason (`CostGuard.holdCall`). A user's own limit goes down at once but
+ * up only from the next day (`setOwnLimit`).
  */
 import type { CostStatus } from '@hearth/shared';
 import type { Kysely, Transaction } from 'kysely';
@@ -194,11 +196,59 @@ interface DirectCall {
   output: number;
   dollars: number;
   at: number;
+  /** An estimate that what the provider billed may still replace (see {@link CostGuard.estimate}). */
+  awaiting?: boolean;
+}
+
+/**
+ * How long a model call through the pass-through waits for calls under way
+ * to end when they hold all that is left of the limit; well below the five
+ * minutes Node's fetch waits for the headers of an answer.
+ */
+const CALL_WAIT_MS = 2 * 60_000;
+
+/** A hold this old no longer counts: whatever kept it, its call is long over. */
+const HOLD_MS = 30 * 60_000;
+
+/**
+ * How long an estimate waits for what the provider billed before it is
+ * stored as it is; OpenRouter is asked for about two minutes
+ * (`generationCost`).
+ */
+const BILL_WAIT_MS = 5 * 60_000;
+
+/** What a model call through the pass-through holds of the limit while it runs. */
+interface Hold {
+  dollars: number;
+  /** Whether the call can cost more than it holds: it got the rest of the limit. */
+  partly: boolean;
+  at: number;
+}
+
+/** A model call through the pass-through under way, holding part of the limit (see {@link CostGuard.holdCall}). */
+export interface HeldCall {
+  /** Ends the hold once the call's cost is counted, or it failed; calling it again does nothing. */
+  release(): void;
+}
+
+/** An estimate of a call's cost, counted until what the provider billed replaces it. */
+export interface CostEstimate {
+  /**
+   * Ends the wait for the bill.
+   *
+   * @param billed - What the provider billed in dollars, or null to keep the estimate.
+   */
+  replace(billed: number | null): void;
 }
 
 /** Formats dollars for the English error message; the web app shows its own text. */
 function usd(dollars: number): string {
   return `$${dollars.toFixed(dollars < 1 ? 4 : 2)}`;
+}
+
+/** The error for a user who reached the limit. */
+function limitReached(limit: number, status: CostStatus): HttpError {
+  return new HttpError(429, 'cost_limit', `Daily cost limit of ${usd(limit)} reached (${usd(status.spent)} spent on ${status.day})`);
 }
 
 /**
@@ -218,6 +268,12 @@ export class CostGuard {
   readonly #starts = new Map<string, Promise<unknown>>();
   /** Per user: the limit as last read. */
   readonly #limits = new Map<string, number | null>();
+  /** Per user: what model calls through the pass-through hold while they run. */
+  readonly #holds = new Map<string, Set<Hold>>();
+  /** Per user: the last start of such a call, so they start one after another. */
+  readonly #callStarts = new Map<string, Promise<unknown>>();
+  /** Per user: a call waiting for a hold to end. */
+  readonly #wakers = new Map<string, Set<() => void>>();
   /** Replies that ended in the last minute, for readings that began before (see {@link status}). */
   #ended: EndedReply[] = [];
   /** Counts the ends of replies, so a reading knows which came after it began. */
@@ -354,6 +410,153 @@ export class CostGuard {
   }
 
   /**
+   * Counts an estimate for a model call through the pass-through whose
+   * answer did not say what it cost (cut off, or never read to its end),
+   * like {@link direct}. With `awaiting`, what the provider billed may still
+   * replace it: until then it counts but is not stored, for at most
+   * {@link BILL_WAIT_MS}.
+   *
+   * @param userId - The device's owner.
+   * @param deviceId - The device.
+   * @param input - Input tokens, estimated.
+   * @param output - Output tokens, estimated.
+   * @param dollars - The estimate.
+   * @param awaiting - Whether the provider will be asked for its bill.
+   * @returns The estimate, to replace with the bill.
+   */
+  estimate(userId: string, deviceId: string, input: number, output: number, dollars: number, awaiting = false): CostEstimate {
+    const call: DirectCall = { deviceId, input, output, dollars: Number.isFinite(dollars) && dollars > 0 ? dollars : 0, at: this.now(), awaiting };
+    const calls = this.#direct.get(userId) ?? [];
+    calls.push(call);
+    this.#direct.set(userId, calls);
+    return {
+      replace: (billed) => {
+        if (billed !== null && Number.isFinite(billed) && billed >= 0) {
+          call.dollars = billed;
+        }
+        call.awaiting = false;
+      },
+    };
+  }
+
+  /**
+   * Starts a model call through the pass-through: refuses at the limit, and
+   * holds what the call can cost at most until it ends. Calls start one
+   * after another and each sees what the others hold, so calls at the same
+   * time cannot each spend what is left (re-check of the security review
+   * 28.12., finding 1). A call that does not fit in what is left holds the
+   * rest, but only one such call runs at a time: together they get past
+   * the limit by one call at most. The others wait for a call to end, up to
+   * {@link CALL_WAIT_MS}, so agents in two chats at once take turns near
+   * the limit instead of failing.
+   *
+   * @param userId - The device's owner.
+   * @param bound - What the call can cost at most, in dollars; 0 if unknown.
+   * @param signal - Ends the wait when the device hangs up.
+   * @returns The hold, to release once the call's cost is counted.
+   * @throws {HttpError} 429 `cost_limit` at the limit, or when the calls
+   *   under way still hold the rest after the wait.
+   */
+  holdCall(userId: string, bound: number, signal?: AbortSignal): Promise<HeldCall> {
+    const previous = this.#callStarts.get(userId) ?? Promise.resolve();
+    const start = previous.catch(() => undefined).then(() => this.#acquire(userId, Number.isFinite(bound) && bound > 0 ? bound : 0, signal));
+    this.#callStarts.set(userId, start);
+    return start;
+  }
+
+  /** See {@link holdCall}: waits while the calls under way hold what is left. */
+  async #acquire(userId: string, bound: number, signal: AbortSignal | undefined): Promise<HeldCall> {
+    const deadline = this.now() + CALL_WAIT_MS;
+    for (;;) {
+      const status = await this.status(userId);
+      const limit = status.limit;
+      if (limit === null) {
+        // Nothing to hold back for.
+        return { release: () => {} };
+      }
+      if (status.spent >= limit) {
+        throw limitReached(limit, status);
+      }
+      const held = this.#heldBy(userId);
+      const rest = limit - status.spent - held.dollars;
+      if (bound <= rest) {
+        return this.#take(userId, bound, false);
+      }
+      if (rest > 0 && !held.partly) {
+        return this.#take(userId, rest, true);
+      }
+      const wait = deadline - this.now();
+      if (wait <= 0 || signal?.aborted) {
+        throw new HttpError(
+          429,
+          'cost_limit',
+          `Daily cost limit of ${usd(limit)}: model calls running now may use the rest (${usd(status.spent)} spent on ${status.day}). Try again when they ended.`,
+        );
+      }
+      await this.#released(userId, wait, signal);
+    }
+  }
+
+  /** Holds `dollars` of the limit for a call; `partly` if that is less than the call can cost. */
+  #take(userId: string, dollars: number, partly: boolean): HeldCall {
+    const hold: Hold = { dollars, partly, at: this.now() };
+    let holds = this.#holds.get(userId);
+    if (!holds) {
+      holds = new Set();
+      this.#holds.set(userId, holds);
+    }
+    holds.add(hold);
+    const own = holds;
+    return {
+      release: () => {
+        if (own.delete(hold)) {
+          for (const wake of [...(this.#wakers.get(userId) ?? [])]) {
+            wake();
+          }
+        }
+      },
+    };
+  }
+
+  /** What the calls of `userId` under way hold, and whether one of them holds less than it can cost. */
+  #heldBy(userId: string): { dollars: number; partly: boolean } {
+    const now = this.now();
+    const holds = this.#holds.get(userId);
+    let dollars = 0;
+    let partly = false;
+    for (const hold of holds ?? []) {
+      if (now - hold.at < HOLD_MS) {
+        dollars += hold.dollars;
+        partly ||= hold.partly;
+      } else {
+        holds?.delete(hold);
+      }
+    }
+    return { dollars, partly };
+  }
+
+  /** Resolves when a hold of `userId` ends, after `ms`, or when `signal` aborts. */
+  #released(userId: string, ms: number, signal: AbortSignal | undefined): Promise<void> {
+    return new Promise((resolve) => {
+      let wakers = this.#wakers.get(userId);
+      if (!wakers) {
+        wakers = new Set();
+        this.#wakers.set(userId, wakers);
+      }
+      const own = wakers;
+      const done = () => {
+        clearTimeout(timer);
+        own.delete(done);
+        signal?.removeEventListener('abort', done);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      own.add(done);
+      signal?.addEventListener('abort', done, { once: true });
+    });
+  }
+
+  /**
    * Takes a call through the pass-through back when an agent's reply
    * reports it: the reply counts it then.
    *
@@ -421,7 +624,7 @@ export class CostGuard {
   async assert(userId: string): Promise<CostStatus> {
     const status = await this.status(userId);
     if (status.limit !== null && status.spent >= status.limit) {
-      throw new HttpError(429, 'cost_limit', `Daily cost limit of ${usd(status.limit)} reached (${usd(status.spent)} spent on ${status.day})`);
+      throw limitReached(status.limit, status);
     }
     return status;
   }
@@ -504,7 +707,8 @@ export class CostGuard {
     if (!calls) {
       return;
     }
-    const due = calls.filter((call) => this.now() - call.at >= DIRECT_CLAIM_MS);
+    // An estimate waiting for the provider's bill stays in memory, where the bill can still replace it.
+    const due = calls.filter((call) => this.now() - call.at >= (call.awaiting ? BILL_WAIT_MS : DIRECT_CLAIM_MS));
     if (due.length === 0) {
       return;
     }
