@@ -167,6 +167,23 @@ interface RunningReply {
   estimate: number;
 }
 
+/**
+ * A reply that ended. A reading of `costDay` that began before it may not
+ * hold its cost yet, while it no longer counts as running.
+ */
+interface EndedReply {
+  userId: string;
+  dollars: number;
+  /** When it ended, in the order of {@link CostGuard} events. */
+  seq: number;
+  /** Its cost is still being written (the estimate of a stopped reply). */
+  pending: boolean;
+  at: number;
+}
+
+/** How long an ended reply is remembered; a reading of the database takes far less. */
+const ENDED_MS = 60_000;
+
 /** A model call of a device through the pass-through, not yet reported by a reply. */
 interface DirectCall {
   deviceId: string;
@@ -198,6 +215,10 @@ export class CostGuard {
   readonly #starts = new Map<string, Promise<unknown>>();
   /** Per user: the limit as last read. */
   readonly #limits = new Map<string, number | null>();
+  /** Replies that ended in the last minute, for readings that began before (see {@link status}). */
+  #ended: EndedReply[] = [];
+  /** Counts the ends of replies, so a reading knows which came after it began. */
+  #seq = 0;
 
   /**
    * @param db - Open database.
@@ -284,7 +305,12 @@ export class CostGuard {
       const estimate = reply.estimate;
       if (estimate > 0) {
         reply.dollars = estimate;
-        void addCost(this.db, reply.userId, estimate).catch(() => undefined);
+        const ended = this.#noteEnded(reply.userId, estimate, true);
+        void addCost(this.db, reply.userId, estimate)
+          .catch(() => undefined)
+          .finally(() => {
+            ended.pending = false;
+          });
         const stored = this.#stored.get(reply.userId);
         if (stored && stored.day === costDay(new Date(this.now()))) {
           stored.dollars += estimate;
@@ -296,6 +322,7 @@ export class CostGuard {
     // hold nothing; only one that cost something is a guess for them.
     if (reply.dollars > 0) {
       this.#lastCost.set(reply.userId, reply.dollars);
+      this.#noteEnded(reply.userId, reply.dollars, false);
     }
     const stored = this.#stored.get(reply.userId);
     if (stored && stored.day === costDay(new Date(this.now()))) {
@@ -349,15 +376,22 @@ export class CostGuard {
    * @returns See {@link CostStatus}.
    */
   async status(userId: string, now = new Date(this.now())): Promise<CostStatus> {
+    // A reply that ends while the database is read leaves the running ones
+    // at once, but its cost may be missing from what the reading returns:
+    // for that moment it counted nowhere, and a reply starting then got
+    // past the limit (seen on Postgres in CI). It counts as unstored here,
+    // at worst twice for this one reading, which only errs on the safe side.
+    const since = this.#seq;
     await this.#settle(userId);
     const [stored, own, settings] = await Promise.all([spentOn(this.db, userId, now), ownLimits(this.db, userId, now), getServerSettings(this.db)]);
-    this.#stored.set(userId, { day: costDay(now), dollars: stored });
+    const late = this.#endedSince(userId, since);
+    this.#stored.set(userId, { day: costDay(now), dollars: stored + late });
     const server = settings.dailyCostLimit;
     const limit = lower(own.today, server);
     this.#limits.set(userId, limit);
     return {
       day: costDay(now),
-      spent: stored + this.#unstored(userId),
+      spent: stored + late + this.#unstored(userId),
       limit,
       own: own.own,
       ...(own.today !== null && own.today !== own.own ? { ownToday: own.today } : {}),
@@ -383,6 +417,27 @@ export class CostGuard {
   /** The user's running replies, without the one starting. */
   #replies(userId: string, except: string): RunningReply[] {
     return [...this.#running].filter(([id, reply]) => reply.userId === userId && id !== except).map(([, reply]) => reply);
+  }
+
+  /** Remembers that a reply of `userId` ended, for readings already under way. */
+  #noteEnded(userId: string, dollars: number, pending: boolean): EndedReply {
+    const at = this.now();
+    this.#ended = this.#ended.filter((ended) => ended.pending || at - ended.at < ENDED_MS);
+    this.#seq += 1;
+    const ended = { userId, dollars, seq: this.#seq, pending, at };
+    this.#ended.push(ended);
+    return ended;
+  }
+
+  /** What replies of `userId` cost that ended after `since` or whose cost is still being written. */
+  #endedSince(userId: string, since: number): number {
+    let dollars = 0;
+    for (const ended of this.#ended) {
+      if (ended.userId === userId && (ended.pending || ended.seq > since)) {
+        dollars += ended.dollars;
+      }
+    }
+    return dollars;
   }
 
   /** Running replies and unreported calls of the pass-through. */

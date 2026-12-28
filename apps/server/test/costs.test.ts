@@ -258,4 +258,32 @@ describe('cost guard', () => {
       await server.close();
     }
   });
+
+  it('counts a reply that ends while the spending is read', async () => {
+    const server = await createTestServer('sqlite');
+    try {
+      await server.signUp('owner@example.com');
+      const userId = (await server.database.db.selectFrom('user').select('id').executeTakeFirstOrThrow()).id;
+      const guard = new CostGuard(server.database.db);
+      await setOwnLimit(server.database.db, userId, 1);
+      await guard.begin('a', userId);
+      guard.report('a', userId, 0.6);
+      // The reading starts, then the reply ends before its cost reaches the
+      // database the reading looks at: it must count all the same.
+      const reading = guard.status(userId);
+      guard.end('a');
+      expect((await reading).spent).toBeCloseTo(0.6, 9);
+
+      // A stopped reply's estimate is written in the background and counts
+      // until it is there.
+      const stopped = new CostGuard(server.database.db);
+      await stopped.begin('c', userId);
+      const before = (await stopped.status(userId)).spent;
+      stopped.end('c', true, true);
+      const after = (await stopped.status(userId)).spent;
+      expect(after).toBeGreaterThan(before);
+    } finally {
+      await server.close();
+    }
+  });
 });
