@@ -16,6 +16,7 @@ import { agentFetch, APPROVED_HOST_HEADER, URL_HEADER } from '../webfetch/agent.
 import { WebFetchError } from '../webfetch/errors.ts';
 import { DEFAULT_WEB_FETCH_CONFIG, pageRequestSchema } from '../webfetch/tool.ts';
 import { DEFAULT_SEARCH_ENDPOINTS, WebSearchError } from '../websearch/providers.ts';
+import { SearchQuota } from '../websearch/quota.ts';
 import { runSearch, searchModelText } from '../websearch/tool.ts';
 import { memoryText } from '../memory/tool.ts';
 import { clientBetas, parseRequestBody, providerSideTool, RequestBodyError } from '../llm-tools.ts';
@@ -157,6 +158,8 @@ export function llmRoutes(deps: AppDeps) {
   const { secretBox, llm } = deps;
   const webFetchConfig = { ...DEFAULT_WEB_FETCH_CONFIG, ...deps.webFetch };
   const searchEndpoints = { ...DEFAULT_SEARCH_ENDPOINTS, ...deps.webSearch };
+  // The same daily quota of web searches as the account's chats.
+  const searchQuota = deps.searchQuota ?? new SearchQuota(deps.config.searchesPerDay);
 
   /**
    * Why a tool of agents that calls helper models (Jev, embeddings) must not
@@ -263,7 +266,7 @@ export function llmRoutes(deps: AppDeps) {
       }
       const helpers = await loadHelpers(db, secretBox, owner, null, deps.helpers);
       try {
-        const output = await runSearch(backend, input, { helpers, question }, c.req.raw.signal);
+        const output = await runSearch(searchQuota.backend(backend, owner), input, { helpers, question }, c.req.raw.signal);
         // Reading the hits needs no question to the user (`_web/known`).
         deps.hub.researchFound(
           c.get('device').id,
@@ -273,7 +276,7 @@ export function llmRoutes(deps: AppDeps) {
         return c.json({ text: searchModelText(output), results: output.results.length, warnings: output.warnings });
       } catch (error) {
         if (error instanceof WebSearchError) {
-          return c.json({ error: error.message }, 422);
+          return c.json({ error: error.message }, error.code === 'quota' ? 429 : 422);
         }
         throw error;
       } finally {

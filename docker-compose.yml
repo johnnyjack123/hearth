@@ -22,8 +22,10 @@ services:
     image: ghcr.io/johnnyjack123/hearth-server:${HEARTH_IMAGE_TAG:-${HARNESS_IMAGE_TAG:-latest}}
     container_name: hearth-server
     restart: unless-stopped
+    # HEARTH_BIND: Adresse auf dem Host, leer = alle (wie bisher). 127.0.0.1,
+    # wenn der Reverse-Proxy auf demselben Rechner läuft; siehe docs/deploy.md.
     ports:
-      - "${HEARTH_PORT:-${HARNESS_PORT:-8080}}:8080"
+      - "${HEARTH_BIND:+${HEARTH_BIND}:}${HEARTH_PORT:-${HARNESS_PORT:-8080}}:8080"
     # PUBLIC_URL, HEARTH_SECRET, TRUSTED_ORIGINS, TRUSTED_PROXIES und
     # DATABASE_URL gehen direkt an den Server.
     env_file:

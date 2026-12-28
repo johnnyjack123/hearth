@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { PairingInfo, PairingStart } from '@hearth/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../src/config.ts';
-import { parseTrustedProxies, rateKey, resolveClientIp } from '../src/http/client-ip.ts';
+import { parseTrustedProxies, ProxyHints, rateKey, resolveClientIp } from '../src/http/client-ip.ts';
 import { RateLimiter } from '../src/http/rate-limit.ts';
 import { SETUP_CODE_HEADER, sameSetupCode } from '../src/routes/auth.ts';
 import { startupNotes } from '../src/server.ts';
@@ -41,6 +41,29 @@ describe('client address', () => {
     for (const bad of ['localhost', '10.0.0.0/33', '10.0.0.0/', '10.0.0.0/8/1', 'fd00::/129']) {
       expect(() => parseTrustedProxies(bad)).toThrow(/TRUSTED_PROXIES/);
     }
+  });
+
+  it('hints once per address at a proxy missing from TRUSTED_PROXIES (security review 1.12., finding 38)', () => {
+    const lines: string[] = [];
+    const hints = new ProxyHints(parseTrustedProxies('172.18.0.2'), (line) => lines.push(line));
+    // The proxy as listed, and requests without the header, say nothing.
+    hints.see('172.18.0.2', '198.51.100.9');
+    hints.see('172.18.0.7', undefined);
+    expect(lines).toEqual([]);
+    // The proxy came back with another address: one hint naming it.
+    hints.see('::ffff:172.18.0.7', '198.51.100.9');
+    hints.see('172.18.0.7', '198.51.100.10');
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/172\.18\.0\.7 sends X-Forwarded-For but is not in TRUSTED_PROXIES/);
+    // A handful at most, whoever sends the header.
+    for (let host = 10; host < 30; host += 1) {
+      hints.see(`203.0.113.${host}`, '1.2.3.4');
+    }
+    expect(lines).toHaveLength(5);
+    // Without TRUSTED_PROXIES the startup note covers it.
+    const quiet: string[] = [];
+    new ProxyHints(parseTrustedProxies(undefined), (line) => quiet.push(line)).see('172.18.0.7', '198.51.100.9');
+    expect(quiet).toEqual([]);
   });
 
   it('counts IPv6 clients by their /64', () => {

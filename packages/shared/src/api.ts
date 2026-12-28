@@ -40,6 +40,7 @@ export type ApiErrorCode =
   | 'artifact_limit'
   | 'skill_template_gone'
   | 'cost_limit'
+  | 'search_limit'
   | 'convert_failed'
   | 'no_text'
   | 'internal';
@@ -356,8 +357,14 @@ export interface CostStatus {
   spent: number;
   /** The limit that applies, or null for none. */
   limit: number | null;
-  /** The user's own limit, or null. */
+  /** The user's own limit as set, or null. */
   own: number | null;
+  /**
+   * Only after the user raised or removed their own limit today: the lower
+   * one that still applies until the day ends. A higher limit counts from
+   * the next day, so a stolen session cannot lift it and spend at once.
+   */
+  ownToday?: number;
   /** The admin's limit for every user, or null. */
   server: number | null;
 }

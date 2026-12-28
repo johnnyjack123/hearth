@@ -197,11 +197,21 @@ export function ConversationList({ query }: { query: string }) {
     return <EmptyState icon={<MessagesSquare />} title={t('nav.noChats')} description={t('nav.noChatsHint')} />;
   }
 
+  // The server refused the search (too many in a minute): say so instead of
+  // "nothing found", which would be wrong.
+  const searchFailed = inMessages.error ? (
+    <p role="status" className="px-3 py-2 text-center text-xs text-muted-foreground" data-message-search-error="">
+      {errorMessage(t, inMessages.error)}
+    </p>
+  ) : null;
+
   if (groups.length === 0 && found.length === 0) {
     return (
-      <p role="status" className="px-3 py-6 text-center text-sm text-muted-foreground">
-        {inMessages.pending ? t('nav.searchingMessages') : t('nav.noResults', { query })}
-      </p>
+      searchFailed ?? (
+        <p role="status" className="px-3 py-6 text-center text-sm text-muted-foreground">
+          {inMessages.pending ? t('nav.searchingMessages') : t('nav.noResults', { query })}
+        </p>
+      )
     );
   }
 
@@ -259,6 +269,7 @@ export function ConversationList({ query }: { query: string }) {
           </ul>
         </section>
       ) : null}
+      {searchFailed}
     </div>
   );
 }
@@ -271,10 +282,11 @@ const MESSAGE_SEARCH_DELAY_MS = 300;
  * the user stopped typing; two characters at least.
  *
  * @param query - The search text.
- * @returns The hits (undefined before the first answer) and whether a
- *   search for the current text is still to come.
+ * @returns The hits (undefined before the first answer), whether a
+ *   search for the current text is still to come, and why the server
+ *   refused it, if it did.
  */
-function useMessageSearch(query: string): { hits: ConversationSearchHit[] | undefined; pending: boolean } {
+function useMessageSearch(query: string): { hits: ConversationSearchHit[] | undefined; pending: boolean; error: Error | null } {
   const trimmed = query.trim();
   const [settled, setSettled] = useState(trimmed);
   useEffect(() => {
@@ -288,9 +300,11 @@ function useMessageSearch(query: string): { hits: ConversationSearchHit[] | unde
     enabled,
     staleTime: 30_000,
   });
+  const current = enabled && settled === trimmed;
   return {
-    hits: enabled && settled === trimmed ? search.data?.hits : undefined,
+    hits: current ? search.data?.hits : undefined,
     pending: trimmed.length >= 2 && (settled !== trimmed || search.isFetching),
+    error: current && !search.isFetching ? search.error : null,
   };
 }
 

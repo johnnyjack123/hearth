@@ -8,7 +8,7 @@ import { logger } from 'hono/logger';
 import { secureHeaders } from 'hono/secure-headers';
 import { getMimeType } from 'hono/utils/mime';
 import { WEB_ROOT } from './files/guard.ts';
-import { peerAddress, resolveClientIp } from './http/client-ip.ts';
+import { peerAddress, ProxyHints, resolveClientIp } from './http/client-ip.ts';
 import { type AppDeps, type AppEnv, requireUser } from './http/context.ts';
 import { HttpError, handleError, notFound } from './http/errors.ts';
 import { withHeartbeat } from './http/heartbeat.ts';
@@ -30,6 +30,7 @@ import { providerRoutes } from './routes/providers.ts';
 import { adminSettingsRoutes, publicSettingsRoutes } from './routes/settings.ts';
 import { OpenRouterRouting } from './openrouter.ts';
 import { HostProber } from './openrouter-access.ts';
+import { SearchQuota } from './websearch/quota.ts';
 import { ActivityTracker } from './http/activity.ts';
 import { adminActivityRoutes } from './routes/activity.ts';
 import { ActiveStreams } from './streams.ts';
@@ -76,6 +77,7 @@ export function createApp(given: AppDeps, options: CreateAppOptions = {}) {
     streams: given.streams ?? new ActiveStreams(),
     activity: given.activity ?? new ActivityTracker(),
     events: given.events ?? new LiveEvents(),
+    searchQuota: given.searchQuota ?? new SearchQuota(given.config.searchesPerDay),
   };
   const app = new Hono<AppEnv>();
   app.onError(handleError);
@@ -101,9 +103,12 @@ export function createApp(given: AppDeps, options: CreateAppOptions = {}) {
     }
   });
   const proxies = deps.config.trustedProxies;
+  const proxyHints = proxies ? new ProxyHints(proxies) : null;
   app.use((c, next) => {
     const peer = peerAddress(c);
-    c.set('clientIp', proxies ? resolveClientIp(peer, c.req.header('x-forwarded-for'), proxies) : peer);
+    const forwardedFor = c.req.header('x-forwarded-for');
+    proxyHints?.see(peer, forwardedFor);
+    c.set('clientIp', proxies ? resolveClientIp(peer, forwardedFor, proxies) : peer);
     return next();
   });
   const appHeaders = secureHeaders({

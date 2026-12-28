@@ -4,6 +4,7 @@ import type { SecretBox } from '../crypto.ts';
 import type { DB } from '../db/schema.ts';
 import type { OpenRouterRouting } from '../openrouter.ts';
 import type { HostAccessState, HostProber } from '../openrouter-access.ts';
+import { addCost, costGuard } from './costs.ts';
 import { findCredential, resolveCredential } from './credentials.ts';
 
 /** A model's hosts are checked again after this long; the user's wish (9.11.): once a week. */
@@ -138,13 +139,16 @@ export interface HostCheckDeps {
 
 /**
  * Checks the hosts of a model for a credential now and stores the result.
+ * The probes cost a little and count towards the user's daily cost limit;
+ * at the limit nothing is probed (security review 1.12., finding 30).
  *
  * @param db - Open database.
  * @param deps - Key decryption, host list and prober.
  * @param userId - Owner of the credential.
  * @param credentialId - The OpenRouter credential.
  * @param modelId - OpenRouter's model id.
- * @returns The result, or null when nothing could be checked (no host list, no key, not OpenRouter).
+ * @returns The result, or null when nothing could be checked (no host list,
+ *   no key, not OpenRouter, the daily cost limit reached).
  */
 export async function checkHosts(db: Kysely<DB>, deps: HostCheckDeps, userId: string, credentialId: string, modelId: string): Promise<OpenRouterHostAccess | null> {
   const row = await findCredential(db, userId, credentialId);
@@ -156,9 +160,14 @@ export async function checkHosts(db: Kysely<DB>, deps: HostCheckDeps, userId: st
   if (!credential.apiKey) {
     return null;
   }
+  const costs = await costGuard(db).status(userId);
+  if (costs.limit !== null && costs.spent >= costs.limit) {
+    return null;
+  }
   const baseUrl = (row.baseUrl ?? PROVIDERS.openrouter.defaultBaseUrl ?? '').replace(/\/+$/, '');
-  const states = await deps.prober.check({ id: row.id, apiKey: credential.apiKey, baseUrl }, modelId, hosts.map((host) => host.slug));
-  return saveAccess(db, credentialId, modelId, states);
+  const check = await deps.prober.check({ id: row.id, apiKey: credential.apiKey, baseUrl }, modelId, hosts.map((host) => host.slug));
+  await addCost(db, userId, check.cost);
+  return saveAccess(db, credentialId, modelId, check.states);
 }
 
 /**
