@@ -25,6 +25,8 @@ import type {
   HostDecision,
   HostGrants,
   DeviceSummary,
+  ImportChatRequest,
+  ImportChatResult,
   Flashcard,
   FlashcardDeck,
   FlashcardReview,
@@ -127,11 +129,11 @@ async function request<T>(method: string, path: string, body?: unknown, options:
   return (await response.json()) as T;
 }
 
-async function uploadFile(file: Blob, name: string): Promise<ChatFile> {
+async function uploadFile(file: Blob, name: string, path = '/api/files'): Promise<ChatFile> {
   let response: Response;
   try {
     // The raw bytes as the body; the server decides the type by the contents.
-    response = await fetch('/api/files', {
+    response = await fetch(path, {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'content-type': 'application/octet-stream', 'x-file-name': encodeURIComponent(name) },
@@ -148,11 +150,46 @@ async function uploadFile(file: Blob, name: string): Promise<ChatFile> {
 }
 
 /**
+ * Asks the server for an export file of some of the user's chats.
+ *
+ * @param ids - The chats.
+ * @returns The file and the name the server gave it.
+ * @throws {ApiError} When the server refuses or cannot be reached.
+ */
+async function exportChats(ids: string[]): Promise<{ blob: Blob; fileName: string }> {
+  let response: Response;
+  try {
+    response = await fetch('/api/transfer/export', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { [CLIENT_ID_HEADER]: CLIENT_ID, 'content-type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    });
+  } catch (error) {
+    throw new ApiError(0, 'network', error instanceof Error ? error.message : 'Network error');
+  }
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as ApiErrorBody | null;
+    throw new ApiError(response.status, payload?.error.code ?? 'internal', payload?.error.message ?? response.statusText);
+  }
+  let blob: Blob;
+  try {
+    blob = await response.blob();
+  } catch (error) {
+    // The server writes the file while it sends it; a failure on the way
+    // ends the stream early.
+    throw new ApiError(0, 'network', error instanceof Error ? error.message : 'Export broken off');
+  }
+  const fileName = /filename="([^"]+)"/.exec(response.headers.get('content-disposition') ?? '')?.[1] ?? 'hearth-chats.json';
+  return { blob, fileName };
+}
+
+/**
  * Typed client for the app's JSON API (everything except `/api/auth`).
  */
 export const api = {
   files: {
-    upload: uploadFile,
+    upload: (file: Blob, name: string) => uploadFile(file, name),
   },
   settings: {
     public: () => request<PublicSettings>('GET', '/settings'),
@@ -253,6 +290,13 @@ export const api = {
     create: (input: CreateAppTemplateInput) => request<AppTemplate>('POST', '/app-templates', input),
     update: (id: string, input: UpdateAppTemplateInput) => request<AppTemplate>('PUT', `/app-templates/${encodeURIComponent(id)}`, input),
     remove: (id: string) => request<void>('DELETE', `/app-templates/${encodeURIComponent(id)}`),
+  },
+  transfer: {
+    export: exportChats,
+    /** Uploads one file of a chat to import; documents keep the text of the export. */
+    uploadFile: (file: Blob, name: string) => uploadFile(file, name, '/api/transfer/files'),
+    /** Imports one chat of an export file; the server checks the chat itself. */
+    importChat: (input: Omit<ImportChatRequest, 'chat'> & { chat: object }) => request<ImportChatResult>('POST', '/transfer/chats', input),
   },
   conversations: {
     list: () => request<ConversationSummary[]>('GET', '/conversations'),

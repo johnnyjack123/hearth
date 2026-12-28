@@ -1,7 +1,7 @@
 import { type ConversationSearchHit, type ConversationSummary, MAX_CHAT_TAGS } from '@hearth/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { Check, ChevronRight, Ellipsis, Folder, FolderOpen, MessagesSquare, Pencil, Plus, Tag, Trash2 } from 'lucide-react';
+import { Check, ChevronRight, Download, Ellipsis, Folder, FolderOpen, MessagesSquare, Pencil, Plus, Tag, Trash2 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { type FormEvent, type ReactNode, useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
@@ -13,6 +13,7 @@ import { Spinner } from '@/components/ui/spinner.tsx';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/menu.tsx';
 import type { MessageKey } from '@/i18n/index.ts';
 import { api, errorMessage } from '@/lib/api.ts';
+import { downloadBlob } from '@/lib/download.ts';
 import { useOffline } from '@/lib/offline.ts';
 import { usePageVisible } from '@/lib/page-visible.ts';
 import { springs } from '@/lib/motion.ts';
@@ -635,6 +636,15 @@ function ConversationItem({
     }
   }
 
+  async function exportChat() {
+    try {
+      const { blob, fileName } = await api.transfer.export([conversation.id]);
+      downloadBlob(fileName, blob);
+    } catch (error) {
+      toast.error(errorMessage(t, error));
+    }
+  }
+
   return (
     <div className="group relative flex items-center">
       <Link
@@ -670,6 +680,10 @@ function ConversationItem({
           <DropdownMenuItem onSelect={() => setTagging(true)}>
             <Tag />
             {t('nav.tags.edit')}
+          </DropdownMenuItem>
+          <DropdownMenuItem data-export-chat onSelect={() => void exportChat()}>
+            <Download />
+            {t('transfer.exportOne')}
           </DropdownMenuItem>
           <DropdownMenuItem destructive onSelect={() => setDeleting(true)}>
             <Trash2 />
