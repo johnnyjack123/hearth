@@ -377,19 +377,35 @@ impl HostRepo {
     /// checked out, because the working tree would silently go stale. The
     /// update is a compare-and-swap against the value read before the fetch.
     pub fn import_bundle(&self, bundle: &Path, branch: &str, force: bool) -> Result<ImportOutcome> {
+        self.import_bundle_as(bundle, branch, branch, force)
+    }
+
+    /// Like [`HostRepo::import_bundle`], but the bundle's branch `from`
+    /// lands as the local branch `to`: work hearth saved from a sandbox
+    /// comes back beside the user's branches, never over them (`hearth
+    /// restore`).
+    pub fn import_bundle_as(
+        &self,
+        bundle: &Path,
+        from: &str,
+        branch: &str,
+        force: bool,
+    ) -> Result<ImportOutcome> {
         let header = BundleHeader::read(bundle)?;
         if !self.missing_objects(&header.prerequisites)?.is_empty() {
             return Ok(ImportOutcome::NeedsFullBundle);
         }
         let new = header
-            .branch(branch)
+            .branch(from)
             .ok_or_else(|| {
                 Error::Sync(tr!(
-                    "Das Bundle enthält den Branch {branch} nicht",
-                    "The bundle does not contain the branch {branch}"
+                    "Das Bundle enthält den Branch {} nicht",
+                    "The bundle does not contain the branch {}",
+                    super::sanitize(from)
                 ))
             })?
             .to_owned();
+        let source = format!("refs/heads/{from}");
         let reference = format!("refs/heads/{branch}");
         let old = self.rev_parse(&reference)?;
         if old.as_deref() == Some(new.as_str()) {
@@ -412,7 +428,7 @@ impl HostRepo {
                 "--no-tags",
                 "--no-write-fetch-head",
                 &bundle_path,
-                &reference,
+                &source,
             ],
         )?;
         if let Some(old) = &old

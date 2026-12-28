@@ -179,7 +179,7 @@ hearth vmd stop
 hearth vmd clean        # alte Image-Stände und Reste gelöschter Projekte entfernen, Festplatte verkleinern
 ```
 
-Bevor `vmd clean` oder `project remove` Projektdaten löscht, sichert es nicht übernommene Arbeit des Agents als Git-Bundle unter `%USERPROFILE%\.hearth\gesichert\`.
+Bevor `vmd clean` oder `project remove` Projektdaten löscht, sichert es nicht übernommene Arbeit des Agents als Git-Bundle unter `%USERPROFILE%\.hearth\gesichert\`. Zurück kommt sie im Ordner des Projekts mit `hearth restore <bundle>`: Es holt den Branch des Agents als `gesichert/agent/<projekt>` und prüft ihn wie `hearth merge`, bevor es übernimmt (`--no-merge` nur holen und prüfen, `--branch` für einen anderen Branch des Bundles). Ein einfaches `git fetch` aus dem Bundle übernähme Hooks und Build-Skripte des Agents ungeprüft.
 
 ## Updates
 
@@ -225,7 +225,7 @@ In den Windows-Einstellungen unter **Apps → Installierte Apps → Hearth → D
 - die Sandbox, falls es eine gibt: VM-Dienst, die VM `hearth` samt Festplatte, `C:\ProgramData\hearth` und `C:\Program Files\hearth` (dafür fragt Windows einmal per UAC),
 - `%USERPROFILE%\.hearth`, `%LOCALAPPDATA%\hearth`, den PATH-Eintrag, den Startmenü-Eintrag, den Eintrag in den Einstellungen und die Programme in `%LOCALAPPDATA%\Programs\hearth`.
 
-Arbeit der Agents, die noch in der Sandbox liegt und nie auf dem Rechner ankam, sichert es vorher als Git-Bundle nach `%USERPROFILE%\hearth-gesichert` (Holen im Projekt: `git fetch <bundle> "refs/heads/*:refs/remotes/gesichert/*"`). Lässt sich das nicht prüfen, ändert es nichts, außer man bestätigt im Fenster, dass die Sandbox trotzdem gehen soll.
+Arbeit der Agents, die noch in der Sandbox liegt und nie auf dem Rechner ankam, sichert es vorher als Git-Bundle nach `%USERPROFILE%\hearth-gesichert` (zurückholen nach einer neuen Installation im Ordner des Projekts mit `hearth restore <bundle>`, das prüft wie `hearth merge`). Lässt sich das nicht prüfen, ändert es nichts, außer man bestätigt im Fenster, dass die Sandbox trotzdem gehen soll.
 
 Es bleiben: die Projektordner mit ihren Branches, git, Podman und Hyper-V. Wer Podman oder Git nicht mehr braucht, entfernt sie wie andere Programme in den Einstellungen.
 

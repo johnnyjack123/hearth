@@ -8,6 +8,7 @@ src/host/tests.rs
 src/jev_cache/tests.rs
 src/merge_request/tests.rs
 src/net/tests.rs
+src/restore/tests.rs
 src/status/tests.rs
 src/workspaces/tests.rs
 tests/terminal_vm.rs
