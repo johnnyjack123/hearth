@@ -187,10 +187,23 @@ async function exportedMessages(db: Kysely<DB>, conversationId: string): Promise
       role: row.role,
       createdAt: Number(row.createdAt),
       parts: JSON.parse(row.parts) as unknown[],
-      ...(row.metadata ? { metadata: JSON.parse(row.metadata) as unknown } : {}),
+      ...(row.metadata ? { metadata: exportedMetadata(JSON.parse(row.metadata) as MessageMetadata) } : {}),
     });
   }
   return messages;
+}
+
+/**
+ * A message's metadata as the file carries it. What this server told its
+ * model stays here: the notes in front of user messages hold the user's
+ * memories and skills, and a chosen skill its instructions, none of which
+ * the chat shows (security review 28.12., hint 19). The skill's name
+ * stays, the chat shows it; no server reads notes or instructions from a
+ * file anyway (see {@link importedMetadata}).
+ */
+function exportedMetadata(metadata: MessageMetadata): MessageMetadata {
+  const { note: _note, ...rest } = metadata;
+  return rest.skill ? { ...rest, skill: { name: rest.skill.name, instructions: '' } } : rest;
 }
 
 /** A chat's flashcard decks with their cards and progress. */

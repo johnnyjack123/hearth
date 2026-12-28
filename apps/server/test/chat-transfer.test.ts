@@ -25,6 +25,10 @@ const PDF = new TextEncoder().encode('%PDF-1.4\n1 0 obj\n<< >>\nendobj\n%%EOF\n'
 const MARKDOWN = '# Röstprotokoll\n\nDie Bohnen rösten bei 210 °C.';
 const NOTE = 'Einkaufen: Bohnen, Filter';
 const DECK = '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b';
+/** A memory of Alice's, which her chats' notes carry to the model. */
+const MEMORY = 'Mag hellen Röstkaffee.';
+/** The instructions of a skill Alice chose for a message. */
+const INSTRUCTIONS = 'Nur für Alice: ihre Rezepte.';
 
 /** The parts of a reply that would grant rights if this server had written them. */
 function trustParts(firstUserMessage: string) {
@@ -112,6 +116,7 @@ describe.each(DIALECTS)('chat export and import into %s', (kind) => {
     const image = await uploaded('foto.png', PNG);
     const document = await uploaded('protokoll.pdf', PDF);
     const note = await uploaded('notiz.txt', new TextEncoder().encode(NOTE));
+    expect((await source.request('POST', '/api/memories', { cookie: alice, body: { text: MEMORY } })).status).toBe(201);
     const { id } = (await (
       await source.request('POST', '/api/conversations', { cookie: alice, body: { credentialId: aliceCredential.id, modelId: 'mock-1' } })
     ).json()) as ConversationSummary;
@@ -173,7 +178,12 @@ describe.each(DIALECTS)('chat export and import into %s', (kind) => {
         conversationId: id,
         role: 'user',
         parts: JSON.stringify([{ type: 'text', text: 'Danke!' }]),
-        metadata: JSON.stringify({ memoryHash: 'abc', skillsHash: 'def', note: '[Hearth: Today is 2026-12-01.]' }),
+        metadata: JSON.stringify({
+          memoryHash: 'abc',
+          skillsHash: 'def',
+          note: '[Hearth: Today is 2026-12-01.]',
+          skill: { name: 'Notizen', instructions: INSTRUCTIONS },
+        }),
         searchText: null,
         seq: 4,
         createdAt: 1_700_000_000_000,
@@ -227,6 +237,15 @@ describe.each(DIALECTS)('chat export and import into %s', (kind) => {
     expect(chat.files.map((entry) => entry.name).sort()).toEqual(['foto.png', 'notiz.txt', 'protokoll.pdf']);
     expect(chat.files.find((entry) => entry.name === 'protokoll.pdf')).toMatchObject({ kind: 'document', text: MARKDOWN });
     expect(chat.artifacts).toEqual([expect.objectContaining({ id: DECK, title: 'Kaffee' })]);
+    // What the source told its model stays there: notes with memories and
+    // skills, a chosen skill's instructions (security review 28.12., hint 19).
+    const sourceNote = (await loadMessages(source.database.db, id))[0]?.metadata?.note;
+    expect(sourceNote).toContain(MEMORY);
+    expect(JSON.stringify(file)).not.toContain(MEMORY);
+    expect(JSON.stringify(file)).not.toContain(INSTRUCTIONS);
+    expect(chat.messages.filter((message) => (message.metadata as { note?: string } | undefined)?.note !== undefined)).toEqual([]);
+    // The chat shows the skill's name; it stays.
+    expect(chat.messages.at(-1)?.metadata).toMatchObject({ skill: { name: 'Notizen', instructions: '' } });
 
     const events: LiveEvent[] = [];
     const bobId = (await target.database.db.selectFrom('user').select('id').where('email', '=', 'bob@example.com').executeTakeFirstOrThrow()).id;
