@@ -398,6 +398,9 @@ fn check_path(file: &IncomingFile, hook_dirs: &[String], findings: &mut Vec<Find
             },
         ));
     }
+    if matches!(name, "package.yaml" | "package.json5") {
+        check_other_manifest(file, name, new, findings);
+    }
     if matches!(
         lower.as_str(),
         "gradle/wrapper/gradle-wrapper.properties" | ".mvn/wrapper/maven-wrapper.properties"
@@ -762,6 +765,63 @@ fn has_json_key(text: &str, key: &str) -> bool {
     let quoted = format!("\"{key}\"");
     text.match_indices(&quoted)
         .any(|(index, _)| text[index + quoted.len()..].trim_start().starts_with(':'))
+}
+
+/// `package.yaml` and `package.json5`, which pnpm reads like `package.json`,
+/// scripts included (re-check 28.12., hint 4). hearth cannot read them the
+/// way pnpm does (escapes, anchors, tags), so a change is always worth a
+/// look; it is serious once the added lines name `scripts`, an install
+/// script or a git hook setting as a key, or carry an escape that could
+/// spell one. `dependencies` is left out of that: every manifest has the
+/// key, only under `scripts` is it a script.
+fn check_other_manifest(file: &IncomingFile, name: &str, new: &str, findings: &mut Vec<Finding>) {
+    let runs_code = file.added.iter().any(|(_, line)| {
+        line.contains('\\')
+            || ["scripts"]
+                .iter()
+                .chain(
+                    LIFECYCLE_SCRIPTS
+                        .iter()
+                        .filter(|key| **key != "dependencies"),
+                )
+                .chain(HOOK_KEYS)
+                .any(|key| names_key(line, key))
+    });
+    findings.push(finding(
+        file,
+        if runs_code {
+            Severity::High
+        } else {
+            Severity::Medium
+        },
+        "install-script",
+        None,
+        if runs_code {
+            tr!(
+                "{name} {new}: setzt Skripte oder Git-Hooks, die pnpm bei install ausführt",
+                "{name} {new}: sets scripts or git hooks that pnpm runs on install"
+            )
+        } else {
+            tr!(
+                "{name} {new}: pnpm liest es wie package.json, auch Install-Skripte; hearth \
+                 kann es nicht ganz prüfen",
+                "{name} {new}: pnpm reads it like package.json, install scripts included; \
+                 hearth cannot check it fully"
+            )
+        },
+    ));
+}
+
+/// Whether `line` of a YAML or JSON5 manifest has `key` as a key: quoted or
+/// not, after the start of the line, a space, `{` or `,`, and followed by a
+/// colon.
+fn names_key(line: &str, key: &str) -> bool {
+    line.match_indices(key).any(|(index, _)| {
+        let before = line[..index].chars().next_back();
+        let after = line[index + key.len()..].trim_start_matches(['"', '\'']);
+        before.is_none_or(|c| c.is_whitespace() || matches!(c, '{' | ',' | '"' | '\''))
+            && after.trim_start().starts_with(':')
+    })
 }
 
 /// Keys of `package.json` that install git hooks: their commands run on the

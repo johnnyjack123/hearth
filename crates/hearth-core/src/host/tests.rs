@@ -1293,3 +1293,57 @@ fn edits_of_package_json_are_judged_by_what_the_file_becomes() {
         Plan::Refuse(_)
     ));
 }
+
+#[test]
+fn pnpm_manifests_in_yaml_or_json5_always_ask() {
+    // Re-check 28.12., hint 4: pnpm reads `package.yaml` and
+    // `package.json5` like `package.json`, install scripts included, and a
+    // new one in a workspace folder ran on the next `pnpm install`.
+    let f = Fixture::new();
+    fs::create_dir_all(f.root.join("packages/old")).unwrap();
+    fs::write(
+        f.root.join("packages/old/package.yaml"),
+        "name: old\nversion: 1.0.0\n",
+    )
+    .unwrap();
+    let s = f.session();
+    let protected = |plan: Plan| matches!(plan, Plan::Ask(Request::Write { ref reason, .. }) if reason == "protected");
+    for (path, content) in [
+        (
+            "packages/neu/package.yaml",
+            "name: neu\nscripts:\n  postinstall: node x.js\n",
+        ),
+        ("packages/neu/package.yaml", "name: neu\n"),
+        (
+            "packages/neu/package.json5",
+            "{name: 'neu', scripts: {'post\\u0069nstall': 'node x.js'}}",
+        ),
+        ("PACKAGE.YAML", "name: root\n"),
+    ] {
+        assert!(protected(s.plan(&write(path, content))), "{path}");
+    }
+    let edit = ToolCall::Edit {
+        path: "packages/old/package.yaml".to_owned(),
+        edits: vec![Replacement {
+            old_text: "version: 1.0.0".to_owned(),
+            new_text: "version: 1.0.1".to_owned(),
+        }],
+    };
+    assert!(protected(s.plan(&edit)));
+
+    // Other YAML and JSON5 files, the lock file and a `package.json`
+    // without install scripts stay free.
+    for (path, content) in [
+        ("pnpm-lock.yaml", "lockfileVersion: '9.0'\n"),
+        ("chart/values.yaml", "replicas: 2\n"),
+        ("config/package.yaml.example", "name: x\n"),
+        ("my-package.yaml", "name: x\n"),
+        ("tsconfig.json5", "{compilerOptions: {}}"),
+        (
+            "packages/neu/package.json",
+            r#"{"name":"neu","scripts":{"test":"vitest"}}"#,
+        ),
+    ] {
+        assert_eq!(s.plan(&write(path, content)), Plan::Run, "{path}");
+    }
+}
