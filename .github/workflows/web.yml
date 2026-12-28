@@ -107,5 +107,8 @@ jobs:
         with:
           name: e2e-screens
           path: apps/web/e2e/.output
+          # The folder starts with a dot; upload-artifact skips hidden
+          # files unless told, and the artifact never came.
+          include-hidden-files: true
           retention-days: 14
           if-no-files-found: ignore
