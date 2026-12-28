@@ -228,6 +228,111 @@ export class PricingCatalog {
     }
     return this.#catalog?.get(provider)?.get(modelId.toLowerCase()) ?? null;
   }
+
+  /**
+   * The prices a model call through the LLM pass-through counts at against
+   * the daily cost limit. For a model the catalog does not price (dated
+   * snapshots, aliases, models newer than the catalog), the highest prices
+   * among the catalog's models named most like it, see {@link relatedPrices}:
+   * providers take such ids, and an agent naming one went uncounted
+   * (security review 28.12., finding 6). Refusing them would break agents
+   * on models models.dev does not list yet; a call an agent's reply
+   * reports is counted by the reply instead, so a high price here lasts
+   * only until then.
+   *
+   * @param kind - Credential kind.
+   * @param baseUrl - Its custom endpoint, if any.
+   * @param modelId - The model the call names, if any.
+   * @param at - When the model is called.
+   * @returns Prices with input and output, or null without a catalog for
+   *   the credential (user-run endpoints, or the catalog did not load).
+   */
+  async limitPrices(kind: ProviderKind, baseUrl: string | null, modelId: string | null, at: Date = new Date()): Promise<ModelPricing | null> {
+    const provider = catalogProvider(kind, baseUrl);
+    if (provider === 'free') {
+      return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    }
+    if (!provider) {
+      return null;
+    }
+    // Waits for a catalog that is still loading, like a chat does.
+    const own = await this.entry(kind, baseUrl, modelId ?? '');
+    const models = this.#catalog?.get(provider);
+    // Embedding models list no output price; they write nothing.
+    const pricing = own?.input !== undefined ? { ...own, output: own.output ?? own.input } : models ? relatedPrices(models, modelId ?? '') : null;
+    return pricing ? pricesAt(provider, pricing, at) : null;
+  }
+}
+
+/** Characters that separate the parts of a model id: `gpt-5.5-2026-12-01`, `vendor/model:free`. */
+const ID_SEPARATOR = /[-./:_@]/;
+
+/**
+ * How much of their start two model ids share, counted to a separator, so
+ * `gpt-5` and `gpt-50` share only `gpt-`. An id that ends where the other
+ * goes on with a separator counts with that separator: `gpt-5` and
+ * `gpt-5-2026-01-01` share `gpt-5-`, as much as `gpt-5-mini` does.
+ */
+function sharedStart(a: string, b: string): number {
+  const shorter = Math.min(a.length, b.length);
+  let length = 0;
+  while (length < shorter && a[length] === b[length]) {
+    length += 1;
+  }
+  if (length === shorter) {
+    const next = a.length > shorter ? a[shorter] : b[shorter];
+    if (next === undefined || ID_SEPARATOR.test(next)) {
+      return length + 1;
+    }
+  }
+  for (let index = length - 1; index >= 0; index -= 1) {
+    if (ID_SEPARATOR.test(a[index] ?? '')) {
+      return index + 1;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Prices for a model id the catalog does not list: the highest of each
+ * kind among the models that share the longest start with it, cut at a
+ * separator. A new variant is priced like its dearest sibling
+ * (`o3-something` like `o3-pro`), a new model of a vendor at OpenRouter
+ * like the vendor's dearest; ids that share nothing get the provider's
+ * highest prices. Cautious on purpose: the price is a bound, not a guess.
+ *
+ * @param models - The provider's models with their prices.
+ * @param modelId - The id a call names.
+ * @returns Prices with input and output, or null if no model has both.
+ */
+export function relatedPrices(models: ReadonlyMap<string, ModelPricing>, modelId: string): ModelPricing | null {
+  const id = modelId.toLowerCase();
+  let best = 0;
+  let related: ModelPricing[] = [];
+  const priced = [...models].filter(([, pricing]) => pricing.input !== undefined && pricing.output !== undefined);
+  for (const [other, pricing] of priced) {
+    const shared = sharedStart(id, other);
+    if (shared > best) {
+      best = shared;
+      related = [pricing];
+    } else if (shared === best && shared > 0) {
+      related.push(pricing);
+    }
+  }
+  const candidates = best > 0 ? related : priced.map(([, pricing]) => pricing);
+  if (candidates.length === 0) {
+    return null;
+  }
+  const highest: ModelPricing = {};
+  for (const pricing of candidates) {
+    for (const key of ['input', 'output', 'cacheRead', 'cacheWrite'] as const) {
+      const value = pricing[key];
+      if (value !== undefined && value > (highest[key] ?? -1)) {
+        highest[key] = value;
+      }
+    }
+  }
+  return highest;
 }
 
 /**

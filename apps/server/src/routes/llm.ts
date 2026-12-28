@@ -20,7 +20,7 @@ import { SearchQuota } from '../websearch/quota.ts';
 import { runSearch, searchModelText } from '../websearch/tool.ts';
 import { memoryText } from '../memory/tool.ts';
 import { clientBetas, parseRequestBody, providerSideTool, RequestBodyError } from '../llm-tools.ts';
-import { callDollars, countsTokensOnly, googleModel, meterUsage } from '../llm-usage.ts';
+import { callDollars, countsTokensOnly, googleModel, meterUsage, OutputMeter } from '../llm-usage.ts';
 import { cacheKey, cheapestProvider, meterBill, pinnedProvider, whenUnsettled } from '../openrouter.ts';
 import { blockedHosts } from '../services/host-access.ts';
 import { pinnedHost } from '../services/hosts.ts';
@@ -32,6 +32,7 @@ import { skillLang } from '../skills/builtin.ts';
 import { findSkill, skillText } from '../skills/tool.ts';
 import { assertEndpointAllowed } from './providers.ts';
 import { defaultTemperature } from '../effort.ts';
+import { catalogProvider } from '../pricing.ts';
 
 /** What an agent's memory tools send (`pi/memory.ts`). */
 const memoryRequestSchema = z.discriminatedUnion('action', [
@@ -414,6 +415,12 @@ export function llmRoutes(deps: AppDeps) {
           throw error;
         }
       }
+      if (request !== null && asksUsage(row.kind, row.baseUrl, path, request)) {
+        // Without it a stream names no usage, and the daily cost limit had
+        // only the prompt to go by (security review 28.12., finding 6).
+        const options = request.stream_options;
+        request.stream_options = { ...(typeof options === 'object' && options !== null && !Array.isArray(options) ? options : {}), include_usage: true };
+      }
       const text = request === null ? null : JSON.stringify(request);
       const serverTool = request === null ? null : providerSideTool(protocol, request);
       if (serverTool) {
@@ -494,7 +501,7 @@ export function llmRoutes(deps: AppDeps) {
               (tokens) => {
                 settled = true;
                 void (async () => {
-                  const pricing = modelId ? await deps.pricing.lookup(row.kind, row.baseUrl, modelId) : null;
+                  const pricing = await deps.pricing.limitPrices(row.kind, row.baseUrl, modelId);
                   if (pricing?.input !== undefined && pricing.output !== undefined) {
                     const dollars = (tokens.promptTokens * pricing.input + tokens.completionTokens * pricing.output) / 1_000_000;
                     guard.direct(owner.id, device, tokens.promptTokens, tokens.completionTokens, dollars);
@@ -509,7 +516,7 @@ export function llmRoutes(deps: AppDeps) {
               meterUsage(upstream.body, stream, protocol, (tokens) => {
                 settled = true;
                 void (async () => {
-                  const pricing = modelId ? await deps.pricing.lookup(row.kind, row.baseUrl, modelId) : null;
+                  const pricing = await deps.pricing.limitPrices(row.kind, row.baseUrl, modelId);
                   const dollars = pricing ? callDollars(pricing, tokens) : null;
                   if (dollars !== null) {
                     guard.direct(owner.id, device, tokens.input + tokens.cacheRead + tokens.cacheWrite, tokens.output, dollars);
@@ -519,18 +526,30 @@ export function llmRoutes(deps: AppDeps) {
                 });
               })
             : upstream.body;
+      // What the model wrote counts too: a long answer read without its
+      // usage cost the limit only its prompt (security review 28.12.,
+      // finding 6).
+      const output = new OutputMeter(stream);
       const counted =
         metered && upstream.ok && text !== null
           ? whenUnsettled(
-              metered,
+              metered.pipeThrough(
+                new TransformStream<Uint8Array, Uint8Array>({
+                  transform(chunk, controller) {
+                    controller.enqueue(chunk);
+                    output.push(chunk);
+                  },
+                }),
+              ),
               () => settled,
               () => {
                 void (async () => {
-                  const pricing = modelId ? await deps.pricing.lookup(row.kind, row.baseUrl, modelId) : null;
-                  if (pricing?.input !== undefined) {
-                    // About four characters per token; the answer is unknown.
+                  const pricing = await deps.pricing.limitPrices(row.kind, row.baseUrl, modelId);
+                  if (pricing?.input !== undefined && pricing.output !== undefined) {
+                    // About four characters per token in the prompt.
                     const promptTokens = Math.ceil(text.length / 4);
-                    guard.direct(owner.id, device, promptTokens, 0, (promptTokens * pricing.input) / 1_000_000);
+                    const outputTokens = output.tokens();
+                    guard.direct(owner.id, device, promptTokens, outputTokens, (promptTokens * pricing.input + outputTokens * pricing.output) / 1_000_000);
                   }
                 })().catch(() => undefined);
               },
@@ -576,6 +595,27 @@ export function llmRoutes(deps: AppDeps) {
     const provider = cheapestProvider(fields.provider, order);
     return { body: JSON.stringify({ ...fields, ...changes, ...(provider ? { provider } : {}) }), conversation };
   }
+}
+
+/**
+ * Whether a call to the pass-through asks the provider to name its usage at
+ * the end of a stream: Chat Completions streams of OpenAI, DeepSeek and
+ * OpenRouter, which document `stream_options.include_usage`. Endpoints the
+ * catalog does not know might refuse an unknown field, and their calls do
+ * not count against the limit anyway.
+ *
+ * @param kind - Credential kind.
+ * @param baseUrl - Its custom endpoint, if any.
+ * @param path - The provider path of the call.
+ * @param request - The checked request body.
+ * @returns Whether to set `include_usage`.
+ */
+export function asksUsage(kind: ProviderKind, baseUrl: string | null, path: string, request: Record<string, unknown>): boolean {
+  if (request.stream !== true || !['chat/completions', 'completions'].includes(path)) {
+    return false;
+  }
+  const provider = catalogProvider(kind, baseUrl);
+  return kind === 'openrouter' || provider === 'openai' || provider === 'deepseek';
 }
 
 /**
