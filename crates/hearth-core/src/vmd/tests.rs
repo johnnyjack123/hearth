@@ -339,10 +339,14 @@ fn the_service_root_is_created_or_changed_locked() {
         let text = security_text(path);
         assert!(text.starts_with("O:BAD:P"), "{text}");
         assert_eq!(text.matches("(A;").count(), 3, "{text}");
-        let user = format!(";;;{me})");
-        for trustee in [";;;SY)", ";;;BA)", user.as_str()] {
+        for trustee in [";;;SY)", ";;;BA)"] {
             assert!(text.contains(trustee), "{trustee} in {text}");
         }
+        // SDDL writes the built-in Administrator account (as on the CI's
+        // runners) as LA.
+        let user = format!(";;;{me})");
+        let alias = me.ends_with("-500") && text.contains(";;;LA)");
+        assert!(text.contains(&user) || alias, "{user} in {text}");
         assert_eq!(owner_sid(path).unwrap(), "S-1-5-32-544");
     };
     // New: created with its rights.
