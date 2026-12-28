@@ -153,7 +153,7 @@ function ExportCard() {
     }
   }
 
-  let body: ReactNode;
+  let body: ReactNode = null;
   if (conversations.isPending) {
     body = (
       <div className="flex flex-col gap-3 p-4">
@@ -611,7 +611,7 @@ function ImportCard() {
     </Button>
   );
 
-  let body: ReactNode;
+  let body: ReactNode = null;
   switch (state.step) {
     case 'idle':
       body = <div className="flex p-4">{chooser(t('transfer.chooseFile'), 'outline')}</div>;

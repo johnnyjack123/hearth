@@ -108,6 +108,9 @@ function isPlainJson(value: unknown, maxDepth: number): boolean {
 /** A tool's input or output: any plain JSON, bounded in depth. */
 const json = z.custom<unknown>((value) => isPlainJson(value, MAX_JSON_DEPTH), { message: 'Not plain JSON, or nested too deeply' });
 
+/** An http(s) URL with a host and no whitespace. */
+const WEB_URL = /^https?:\/\/[^\s/?#@]+(?:[/?#]\S*)?$/i;
+
 /**
  * Whether a string is an http(s) URL; links of other schemes never reach
  * the page from an imported chat.
@@ -116,12 +119,8 @@ const json = z.custom<unknown>((value) => isPlainJson(value, MAX_JSON_DEPTH), { 
  * @returns True if it is.
  */
 function isWebUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    return url.protocol === 'http:' || url.protocol === 'https:';
-  } catch {
-    return false;
-  }
+  // A pattern, not `URL`: this package runs without DOM or Node types.
+  return WEB_URL.test(value);
 }
 
 const text = (max: number) => z.string().max(max);
