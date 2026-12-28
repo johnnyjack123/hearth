@@ -13,3 +13,4 @@ export * from './web-search.ts';
 export * from './skill-file.ts';
 export * from './artifacts.ts';
 export * from './flashcard-export.ts';
+export * from './chat-export.ts';

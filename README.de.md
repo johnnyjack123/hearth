@@ -21,6 +21,7 @@ Hearth ist ein selbst gehosteter Chat für große Sprachmodelle. Mehrere Persone
 - Ohne Verbindung zum Server öffnet sich die App trotzdem und zeigt die zuletzt geladenen Chats zum Lesen (über HTTPS). Was du in ein Eingabefeld tippst, bleibt je Chat erhalten, auch nach Neuladen und Chatwechsel.
 - Ein Chat, der auf mehreren Geräten offen ist, bleibt gleich: Was auf dem Handy geschrieben wird, erscheint auf dem Laptop, samt Antwort, während sie entsteht. Nach einem Update des Servers bieten offene Seiten an, neu zu laden.
 - Suche in Titeln, Tags und im Text der Nachrichten.
+- Ausgewählte Chats als eine Datei exportieren, mit ihren Dateien, Tags und Lernkarten, und auf einem anderen Hearth-Server importieren (zum Sichern oder Umziehen). API-Keys bleiben auf dem Server.
 
 **Agents auf dem eigenen Rechner (Windows-Client)**
 - Der Coding-Agent [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) läuft in einem gehärteten Container in einer Linux-VM (Hyper-V und Podman). Die VM sieht keine Dateien des Rechners.

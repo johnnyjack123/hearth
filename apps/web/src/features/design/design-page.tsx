@@ -27,6 +27,7 @@ import {
 import { Slider } from '@/components/ui/slider.tsx';
 import { Spinner } from '@/components/ui/spinner.tsx';
 import { Switch } from '@/components/ui/switch.tsx';
+import { Checkbox } from '@/components/ui/checkbox.tsx';
 import { SegmentedControl, Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs.tsx';
 import { type Density, usePreferences } from '@/lib/preferences.tsx';
 import { ChatOptions } from '@/features/chat/chat-options.tsx';
@@ -234,6 +235,20 @@ export function DesignPage() {
             <Switch checked={!checked} onCheckedChange={(value) => setChecked(!value)} aria-label="off" />
             <Switch disabled checked aria-label={t('design.disabled')} />
             <Switch disabled aria-label={t('design.disabled')} />
+          </Row>
+          <Row label="Checkbox">
+            <Checkbox checked={checked} onChange={(event) => setChecked(event.target.checked)} aria-label="on" />
+            <Checkbox checked={!checked} onChange={(event) => setChecked(!event.target.checked)} aria-label="off" />
+            <Checkbox
+              ref={(box) => {
+                if (box) {
+                  box.indeterminate = true;
+                }
+              }}
+              readOnly
+              aria-label="mixed"
+            />
+            <Checkbox disabled checked readOnly aria-label={t('design.disabled')} />
           </Row>
           <Row label="Slider">
             <div className="flex w-full max-w-64 flex-col gap-2">

@@ -547,6 +547,14 @@ export interface MessageMetadata {
     /** Harness that produced the reply. */
     harness: string;
   };
+  /**
+   * When the message came in with an imported chat, epoch milliseconds; set
+   * only by the server. Such a message came from a file, not from this
+   * server: what the server would read from its own messages as the user's
+   * permission (hosts allowed for the chat, pages the user named, search
+   * results and condensed pages that load without asking) does not count.
+   */
+  imported?: number;
   /** Token usage reported by the provider, if any. */
   usage?: {
     /** Prompt tokens, summed over all model calls of the reply. */
@@ -792,7 +800,7 @@ export type LiveEvent =
 export const MAX_CHAT_TAGS = 10;
 
 /** A tag's name: trimmed, without control characters. */
-const tagNameSchema = z
+export const tagNameSchema = z
   .string()
   .trim()
   .min(1)

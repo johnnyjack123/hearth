@@ -123,7 +123,13 @@ export function withReasoning(messages: ChatMessage[], current: { modelId: strin
     if (message.role !== 'assistant' || !message.parts.some((part) => part.type === 'reasoning')) {
       return message;
     }
-    const own = message.metadata?.modelId === current.modelId && message.metadata.credentialId === current.credentialId;
+    // An imported reply was written on another server: its signatures are
+    // gone (providerMetadata is never imported), and the provider's cache
+    // never held it.
+    const own =
+      message.metadata?.imported === undefined &&
+      message.metadata?.modelId === current.modelId &&
+      message.metadata.credentialId === current.credentialId;
     return keep && own && index > mark ? message : { ...message, parts: message.parts.filter((part) => part.type !== 'reasoning') };
   });
 }
@@ -140,6 +146,10 @@ export function condensedPages(messages: ChatMessage[]): Set<string> {
   const urls = new Set<string>();
   const mark = lastMark(messages);
   for (const message of messages.slice(0, Math.max(0, mark))) {
+    // Pages of imported messages were read on another server, if at all.
+    if (message.metadata?.imported !== undefined) {
+      continue;
+    }
     for (const part of message.parts) {
       const output = part.type === FETCH_PART ? outputOf(part) : null;
       if (!output) {
