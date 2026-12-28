@@ -1,13 +1,16 @@
 //! Program files the browser asked for (app catalog, step 3b), waiting in
 //! `app-requests/` for the user's approval on this computer: the tray icon
 //! asks, or `hearth app approve <id>` in a terminal. Until then nothing of
-//! the file leaves the computer.
+//! the file leaves the computer, and nothing reads it: whether it exists
+//! and what it is shows only on approval, so the browser cannot probe
+//! this computer's files (review of 1.12., finding 47).
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context as _;
-use hearth_core::app_file::FileInfo;
 use hearth_core::config::ConfigDir;
 use hearth_core::files;
 use serde::{Deserialize, Serialize};
@@ -16,6 +19,47 @@ use crate::merge_request::{new_id, valid};
 
 /// Requests waiting at most; the browser cannot pile up more.
 pub const MAX_PENDING: usize = 10;
+
+/// Requests from the browser per hour, also ones that fail their checks:
+/// each is a question about this computer, and each may bring a
+/// notification.
+pub const MAX_PER_HOUR: usize = 10;
+
+/// What [`PendingFile`](hearth_core::tunnel::PendingFile) and the
+/// approval dialogs say before the file was looked at.
+pub const UNCHECKED: &str = "wird beim Freigeben geprüft";
+
+/// Counts the browser's requests of the last hour, see [`MAX_PER_HOUR`].
+/// In memory: a restart of the service starts over, which a server cannot
+/// cause.
+#[derive(Default)]
+pub struct RequestLimit(Mutex<VecDeque<Instant>>);
+
+impl RequestLimit {
+    /// Counts a request; `false` when the hour has had enough.
+    pub fn admit(&self) -> bool {
+        self.admit_at(Instant::now())
+    }
+
+    fn admit_at(&self, now: Instant) -> bool {
+        let mut times = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let hour = Duration::from_secs(60 * 60);
+        while times
+            .front()
+            .is_some_and(|time| now.saturating_duration_since(*time) >= hour)
+        {
+            times.pop_front();
+        }
+        if times.len() >= MAX_PER_HOUR {
+            return false;
+        }
+        times.push_back(now);
+        true
+    }
+}
 
 /// A program file waiting for approval. The tray icon reads these files
 /// too (`hearthd/menu.rs`), without sharing this code.
@@ -29,10 +73,12 @@ pub struct FileRequest {
     pub title: String,
     /// The file on this computer.
     pub path: String,
-    /// What it was when asked for, in German.
-    pub kind: String,
-    /// Its size then, in bytes.
-    pub size: u64,
+    /// What it was when asked for, in German: requests before 0.5 only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Its size then, in bytes: requests before 0.5 only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
     /// When it was asked for, Unix seconds.
     pub created: u64,
 }
@@ -48,7 +94,6 @@ pub fn create(
     name: &str,
     title: &str,
     path: &str,
-    info: FileInfo,
 ) -> anyhow::Result<FileRequest> {
     let dir = dir(config);
     hearth_core::files::ensure_dir(&dir).with_context(|| format!("{} anlegen", dir.display()))?;
@@ -73,8 +118,8 @@ pub fn create(
         name: name.to_owned(),
         title: title.to_owned(),
         path: path.to_owned(),
-        kind: info.kind.label(),
-        size: info.size,
+        kind: None,
+        size: None,
         created: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs()),

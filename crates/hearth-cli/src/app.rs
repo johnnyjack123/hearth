@@ -212,7 +212,9 @@ pub(crate) fn report(
             name: request.name,
             title: request.title,
             path: truncate(&request.path, 900),
-            kind: request.kind,
+            // Not even what an older request knew: the browser hears the
+            // same about every file (review of 1.12., finding 47).
+            kind: app_request::UNCHECKED.to_owned(),
         })
         .collect();
     AppsReport {
@@ -251,13 +253,17 @@ fn file_app_name_free(config: &ConfigDir, name: &str, lang: Lang) -> Result<(), 
     }
 }
 
-/// A program file the browser asks for: checked here (only absolute paths
-/// to Linux program files, free names), then stored as a request for the
-/// user to approve on this computer. Returns whether it waits, what to tell
-/// the user (German, the browser translates on its own) and the request's
-/// id. Details only this computer should know go to `log`.
+/// A program file the browser asks for: checked here by its name only
+/// (absolute paths of the form `C:\…`, free app names, at most
+/// [`app_request::MAX_PER_HOUR`] requests an hour), then stored as a
+/// request for the user to approve on this computer. The file itself is
+/// read on approval: the answer must not tell the browser whether it
+/// exists (review of 1.12., finding 47). Returns whether it waits, what to
+/// tell the user (German, the browser translates on its own) and the
+/// request's id. Details only this computer should know go to `log`.
 pub(crate) fn request_from_browser(
     config: &ConfigDir,
+    limit: &app_request::RequestLimit,
     path: &str,
     name: &str,
     title: &str,
@@ -265,6 +271,13 @@ pub(crate) fn request_from_browser(
 ) -> (bool, String, Option<String>) {
     let title = title.trim();
     let checked = (|| -> Result<FileRequest, String> {
+        if !limit.admit() {
+            log("Programmdatei aus dem Browser abgelehnt: zu viele Anfragen in der letzten Stunde");
+            return Err(format!(
+                "Höchstens {} Anfragen je Stunde; bitte später erneut versuchen.",
+                app_request::MAX_PER_HOUR
+            ));
+        }
         if title.is_empty() || title.chars().count() > 60 {
             return Err("Der Name muss 1 bis 60 Zeichen lang sein.".to_owned());
         }
@@ -274,28 +287,19 @@ pub(crate) fn request_from_browser(
             return Err("Der Name darf keine Steuer- oder Formatzeichen enthalten.".to_owned());
         }
         file_app_name_free(config, name, Lang::De)?;
-        let file = Path::new(path);
-        if path.contains('\0') || !app_file::on_local_drive(file) {
+        // Only the form: whether the drive is a local one is asked on
+        // approval, before the file is read.
+        if path.contains('\0')
+            || path.chars().count() > 900
+            || !app_file::disk_path(Path::new(path))
+        {
             return Err(format!(
                 "{} ist kein vollständiger Pfad auf einem Laufwerk dieses Rechners (z. B. \
                  C:\\Tools\\programm); Netzwerkpfade und -laufwerke gehen nicht.",
                 sanitize(path)
             ));
         }
-        // Why a file does not qualify stays here: the browser must not learn
-        // which files exist on this computer.
-        let info = app_file::inspect(file).map_err(|reason| {
-            log(&format!(
-                "Programmdatei {} abgelehnt: {reason}",
-                sanitize(path)
-            ));
-            format!(
-                "{} fehlt, ist nicht lesbar oder keine Linux-Programmdatei für diese VM \
-                 (Programm, AppImage, .deb, .zip, .tar.gz, .tar.xz).",
-                sanitize(path)
-            )
-        })?;
-        app_request::create(config, name, title, path, info).map_err(|e| format!("{e:#}"))
+        app_request::create(config, name, title, path).map_err(|e| format!("{e:#}"))
     })();
     match checked {
         Ok(request) => (
@@ -404,7 +408,29 @@ fn approve(config: &ConfigDir, id: &str, yes: bool) -> anyhow::Result<bool> {
             sanitize(&request.title)
         )
     );
-    let info = app_file::inspect(&path).map_err(anyhow::Error::msg)?;
+    // The first look at the file: the request only named it. A network
+    // drive is refused before anything touches it.
+    let checked = if app_file::on_local_drive(&path) {
+        app_file::inspect(&path)
+    } else {
+        Err(tr!(
+            "{} liegt nicht auf einem Laufwerk dieses Rechners; Netzwerkpfade und -laufwerke gehen nicht",
+            "{} is not on a drive of this computer; network paths and drives do not work",
+            path.display()
+        ))
+    };
+    let info = match checked {
+        Ok(info) => info,
+        Err(reason) => {
+            // Nothing left to decide: the file cannot become an app.
+            app_request::remove(config, &request.id);
+            bail!(tr!(
+                "{}. Die Anfrage ist entfernt.",
+                "{}. The request is removed.",
+                sanitize(&reason)
+            ));
+        }
+    };
     show_file(&path, info);
     println!(
         "{}",
@@ -823,10 +849,9 @@ fn list(config: &ConfigDir, machine: &str, project_name: Option<&str>) -> anyhow
         );
         for request in pending {
             println!(
-                "  {}  {} ({}, {})  →  hearth app approve {}",
+                "  {}  {} ({})  →  hearth app approve {}",
                 request.id,
                 sanitize(&request.title),
-                request.kind,
                 sanitize(&request.path),
                 request.id
             );

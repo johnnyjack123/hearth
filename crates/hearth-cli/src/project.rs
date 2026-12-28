@@ -523,8 +523,8 @@ pub fn remove(
             Ok(()) => println!(
                 "{}",
                 tr!(
-                    "Gesichert in {}. Holen: git fetch \"{}\" \"refs/heads/*:refs/remotes/gesichert/*\"",
-                    "Saved in {}. To fetch: git fetch \"{}\" \"refs/heads/*:refs/remotes/gesichert/*\"",
+                    "Gesichert in {}. Zurückholen im Ordner des Projekts (prüft wie hearth merge): hearth restore \"{}\"",
+                    "Saved in {}. To bring it back, in the project's folder (checks like hearth merge): hearth restore \"{}\"",
                     target.display(),
                     target.display()
                 )

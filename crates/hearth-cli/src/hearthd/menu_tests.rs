@@ -189,6 +189,19 @@ fn program_files_wait_for_a_click() {
     let question = DE.approval_question(&view.files[0]);
     assert!(question.contains("C:\\Tools\\tool.zip"), "{question}");
     assert!(question.contains("Archiv (zip), 3.0 MB"), "{question}");
+    // Since 0.5 a request says nothing about the file until approval.
+    fs::write(
+        temp.path().join("app-requests/H3PX7Q.json"),
+        r#"{"id": "H3PX7Q", "name": "tool", "title": "Mein Tool",
+            "path": "C:\\Tools\\tool.zip", "created": 1}"#,
+    )
+    .unwrap();
+    let view = View::read(temp.path(), 0);
+    let question = DE.approval_question(&view.files[0]);
+    assert!(
+        question.contains("prüft hearth beim Freigeben"),
+        "{question}"
+    );
 }
 #[test]
 fn versions_say_which_side_to_update() {

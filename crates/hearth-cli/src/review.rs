@@ -483,11 +483,27 @@ pub fn run(config: &ConfigDir) -> anyhow::Result<bool> {
 /// Before a merge: findings are shown; severe ones must be confirmed on a
 /// terminal, and without one need `--ignore-findings`. Returns the commit
 /// the merge may take, the one that was checked; `None` if the user said no.
+/// `retry` is the command that takes it over anyway, without its
+/// `--ignore-findings`.
 pub fn approve(
     config: &ConfigDir,
     repo: &HostRepo,
     branch: &str,
     ignore_findings: bool,
+    retry: &str,
+) -> anyhow::Result<Option<String>> {
+    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    approve_on(config, repo, branch, ignore_findings, retry, interactive)
+}
+
+/// [`approve`], with whether it may ask on a terminal given.
+pub(crate) fn approve_on(
+    config: &ConfigDir,
+    repo: &HostRepo,
+    branch: &str,
+    ignore_findings: bool,
+    retry: &str,
+    interactive: bool,
 ) -> anyhow::Result<Option<String>> {
     let Some(commit) = repo.branch_commit(branch)? else {
         bail!(tr!(
@@ -502,11 +518,10 @@ pub fn approve(
     if !checked.has_high() || ignore_findings {
         return Ok(Some(checked.commit));
     }
-    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     if !interactive {
-        bail!(tr(
-            "Schwere Funde; nicht übernommen. Nach eigener Prüfung: hearth merge --ignore-findings",
-            "Severe findings; not taken over. After checking yourself: hearth merge --ignore-findings"
+        bail!(tr!(
+            "Schwere Funde; nicht übernommen. Nach eigener Prüfung: {retry} --ignore-findings",
+            "Severe findings; not taken over. After checking yourself: {retry} --ignore-findings"
         ));
     }
     if project::confirm(

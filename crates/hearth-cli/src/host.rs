@@ -36,6 +36,22 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// How often answers left on this computer are looked for.
 const INBOX_POLL: Duration = Duration::from_millis(250);
 
+/// Calls of one chat at a time, running or waiting for an answer. Models
+/// send a handful in parallel; a hostile server or model sending hundreds
+/// must not start a thread and a question for each (review of 1.12.,
+/// finding 46).
+const CHAT_CALLS: usize = 8;
+
+/// Calls of all chats at a time.
+const ALL_CALLS: usize = 32;
+
+/// Questions of one chat waiting at a time: more would bury the others
+/// and the notifications would never stop.
+const CHAT_QUESTIONS: usize = 3;
+
+/// Questions of all chats waiting at a time.
+const ALL_QUESTIONS: usize = 12;
+
 /// Who answered a question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum By {
@@ -82,6 +98,39 @@ pub struct Broker {
     /// Writes of the model per project so far: a command allowed for a
     /// chat must not run what another call wrote meanwhile.
     writes: Mutex<HashMap<String, u64>>,
+    /// Calls per chat that run or wait, see [`CHAT_CALLS`].
+    calls: Mutex<HashMap<String, usize>>,
+    /// No desktop notifications (`HEARTH_TRAY_QUIET`, tests).
+    quiet: bool,
+    /// One writer at a time per file the broker keeps (waiting approvals,
+    /// chat grants, records): calls asking in parallel lost questions and
+    /// records to fsguard, which refuses a write when the file changed
+    /// between its check and the write.
+    files: [Mutex<()>; 3],
+}
+
+/// Index into [`Broker::files`].
+const APPROVALS_FILE: usize = 0;
+const GRANTS_FILE: usize = 1;
+const RECORD_FILE: usize = 2;
+
+/// A call's place among [`CHAT_CALLS`]; given back when the call ends,
+/// also if it panics.
+struct Slot {
+    broker: Arc<Broker>,
+    session: String,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut calls = lock(&self.broker.calls);
+        if let Some(count) = calls.get_mut(&self.session) {
+            *count -= 1;
+            if *count == 0 {
+                calls.remove(&self.session);
+            }
+        }
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -129,6 +178,16 @@ impl Broker {
     /// A broker that sends to the server through `out`; it watches for
     /// answers on this computer until it is dropped.
     pub fn start(config: ConfigDir, mode: Mode, out: Sender<DeviceMessage>) -> Arc<Broker> {
+        let quiet = std::env::var_os("HEARTH_TRAY_QUIET").is_some();
+        Broker::launch(config, mode, out, quiet)
+    }
+
+    fn launch(
+        config: ConfigDir,
+        mode: Mode,
+        out: Sender<DeviceMessage>,
+        quiet: bool,
+    ) -> Arc<Broker> {
         // Answers of an earlier run wait for nobody.
         inbox::clear(config.root());
         let broker = Arc::new(Broker {
@@ -140,6 +199,9 @@ impl Broker {
             running: Mutex::new(HashMap::new()),
             stopped: Arc::new(AtomicBool::new(false)),
             writes: Mutex::new(HashMap::new()),
+            calls: Mutex::new(HashMap::new()),
+            quiet,
+            files: Default::default(),
         });
         let watcher = Arc::downgrade(&broker);
         let stopped = Arc::clone(&broker.stopped);
@@ -184,6 +246,8 @@ impl Broker {
     }
 
     fn publish(&self) {
+        // Held from the snapshot to the write, so the last snapshot wins.
+        let _file = lock(&self.files[APPROVALS_FILE]);
         let mut pending: Vec<inbox::Pending> = lock(&self.waiting)
             .values()
             .map(|waiting| waiting.info.clone())
@@ -203,20 +267,70 @@ impl Broker {
         }
     }
 
-    /// A tool call from the server; answered on its own thread.
+    /// A tool call from the server; answered on its own thread, or at once
+    /// with an error when too many calls run or wait already.
     pub fn call(self: &Arc<Self>, call: HostCall) {
+        let slot = match self.reserve(&call.session) {
+            Ok(slot) => slot,
+            Err(text) => {
+                self.answer(&call, &host::Output::error(text));
+                return;
+            }
+        };
         let broker = Arc::clone(self);
-        thread::spawn(move || {
-            let (session, id) = (call.session.clone(), call.call.clone());
+        let ids = (call.session.clone(), call.call.clone());
+        let spawned = thread::Builder::new().spawn(move || {
+            let _slot = slot;
             let output = broker.handle(&call);
-            let _ = broker.out.send(DeviceMessage::HostResult {
-                session,
-                call: id,
-                output: truncate(&output.text, MAX_TOOL_OUTPUT),
-                is_error: output.is_error,
-                exit_code: output.exit_code,
-            });
+            broker.answer(&call, &output);
         });
+        if let Err(error) = spawned {
+            say(
+                self.mode,
+                &tr!(
+                    "Werkzeugaufruf nicht gestartet: {error}",
+                    "Tool call not started: {error}"
+                ),
+            );
+            let _ = self.out.send(DeviceMessage::HostResult {
+                session: ids.0,
+                call: ids.1,
+                output: "The computer could not start this call; try again later.".to_owned(),
+                is_error: true,
+                exit_code: None,
+            });
+        }
+    }
+
+    fn answer(&self, call: &HostCall, output: &host::Output) {
+        let _ = self.out.send(DeviceMessage::HostResult {
+            session: call.session.clone(),
+            call: call.call.clone(),
+            output: truncate(&output.text, MAX_TOOL_OUTPUT),
+            is_error: output.is_error,
+            exit_code: output.exit_code,
+        });
+    }
+
+    /// A place for one more call of `session`, see [`CHAT_CALLS`] and
+    /// [`ALL_CALLS`]; the error is the answer to the model.
+    fn reserve(self: &Arc<Self>, session: &str) -> Result<Slot, String> {
+        let mut calls = lock(&self.calls);
+        if calls.get(session).copied().unwrap_or(0) >= CHAT_CALLS {
+            return Err(format!(
+                "Too many tool calls of this chat run or wait for approval at once (at most {CHAT_CALLS}); wait for their results, then call again."
+            ));
+        }
+        if calls.values().sum::<usize>() >= ALL_CALLS {
+            return Err(format!(
+                "Too many tool calls run on this computer at once (at most {ALL_CALLS}); wait for the results, then call again."
+            ));
+        }
+        *calls.entry(session.to_owned()).or_default() += 1;
+        Ok(Slot {
+            broker: Arc::clone(self),
+            session: session.to_owned(),
+        })
     }
 
     /// Ends a call: a waiting question counts as denied, a running command
@@ -299,6 +413,7 @@ impl Broker {
     /// Lists every chat's "for this chat" answers for this computer and
     /// tells the server those of `session`.
     fn publish_grants(&self, session: &str) {
+        let _file = lock(&self.files[GRANTS_FILE]);
         let (all, current) = {
             let chats = lock(&self.chats);
             let all: Vec<inbox::ChatGrants> = chats
@@ -333,6 +448,7 @@ impl Broker {
     }
 
     fn record(&self, project: &str, entry: &audit::Entry) {
+        let _file = lock(&self.files[RECORD_FILE]);
         if let Err(error) = audit::record(self.config.root(), project, entry) {
             say(
                 self.mode,
@@ -431,7 +547,16 @@ impl Broker {
                 return host::Output::error(text);
             }
             Plan::Ask(request) => match self.ask(call, &config, &request, tool.preview()) {
-                (Decision::Deny, by) => {
+                None => {
+                    self.record(
+                        &call.project,
+                        &audit::Entry::now(&call.session, tool.name(), &target, "refused", "limit"),
+                    );
+                    return host::Output::error(format!(
+                        "Too many approvals wait for the user already (at most {CHAT_QUESTIONS} per chat, {ALL_QUESTIONS} in all); wait for the answers, then call again."
+                    ));
+                }
+                Some((Decision::Deny, by)) => {
                     self.record(
                         &call.project,
                         &audit::Entry::now(&call.session, tool.name(), &target, "deny", by.wire()),
@@ -445,7 +570,7 @@ impl Broker {
                         }
                     });
                 }
-                (decision, by) => {
+                Some((decision, by)) => {
                     let added = lock(&self.chats)
                         .get_mut(&call.session)
                         .is_some_and(|chat| chat.session.grant(&request, decision));
@@ -508,25 +633,38 @@ impl Broker {
         output
     }
 
-    /// Asks the user and waits for the answer.
+    /// Asks the user and waits for the answer; `None` without asking when
+    /// too many questions wait already ([`CHAT_QUESTIONS`],
+    /// [`ALL_QUESTIONS`]).
     fn ask(
         &self,
         call: &HostCall,
         config: &HostConfig,
         request: &Request,
         preview: Option<String>,
-    ) -> (Decision, By) {
-        let id = loop {
-            let id = inbox::new_id();
-            if !lock(&self.waiting).contains_key(&id) {
-                break id;
-            }
-        };
+    ) -> Option<(Decision, By)> {
         // Jev's rating only for commands; a high one takes "for this chat"
         // away, so such a command is looked at every time.
         let assessment = matches!(request, Request::Command { .. })
             .then(|| call.assessment())
             .flatten();
+        let (answer, answers) = mpsc::channel();
+        // Counted and added under one lock, so parallel calls cannot all
+        // pass the limit.
+        let mut waiting = lock(&self.waiting);
+        let of_chat = waiting
+            .values()
+            .filter(|entry| entry.session == call.session)
+            .count();
+        if of_chat >= CHAT_QUESTIONS || waiting.len() >= ALL_QUESTIONS {
+            return None;
+        }
+        let id = loop {
+            let id = inbox::new_id();
+            if !waiting.contains_key(&id) {
+                break id;
+            }
+        };
         let info = inbox::Pending {
             id: id.clone(),
             project: call.project.clone(),
@@ -541,8 +679,7 @@ impl Broker {
             assessment,
             preview,
         };
-        let (answer, answers) = mpsc::channel();
-        lock(&self.waiting).insert(
+        waiting.insert(
             id.clone(),
             Waiting {
                 session: call.session.clone(),
@@ -551,8 +688,11 @@ impl Broker {
                 info: info.clone(),
             },
         );
+        drop(waiting);
         self.publish();
-        notify_desktop(&info);
+        if !self.quiet {
+            notify_desktop(&info);
+        }
         let _ = self
             .out
             .send(approval_message(call, &info, ApprovalState::Pending, None));
@@ -591,7 +731,7 @@ impl Broker {
             ApprovalState::Resolved,
             Some((decision, by)),
         ));
-        (decision, by)
+        Some((decision, by))
     }
 }
 
@@ -631,7 +771,7 @@ fn approval_message(
 /// `osascript` (macOS). Best effort: without them the app and `hearth
 /// host` still show the question.
 fn notify_desktop(info: &inbox::Pending) {
-    if cfg!(windows) || std::env::var_os("HEARTH_TRAY_QUIET").is_some() {
+    if cfg!(windows) {
         return;
     }
     let title = "Hearth";
@@ -701,3 +841,6 @@ fn describe(tool: &ToolCall) -> String {
         ToolCall::Shell { command, .. } => command.clone(),
     }
 }
+
+#[cfg(test)]
+mod tests;

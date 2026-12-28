@@ -412,10 +412,10 @@ fn clean(config: &ConfigDir, machine: &str, yes: bool) -> anyhow::Result<bool> {
             Ok(()) => println!(
                 "{}",
                 tr!(
-                    "{project}: gesichert in {0}. Holen in einem Repository: git fetch \"{0}\" \
-                     \"refs/heads/*:refs/remotes/gesichert/*\"",
-                    "{project}: saved in {0}. To fetch it into a repository: git fetch \"{0}\" \
-                     \"refs/heads/*:refs/remotes/gesichert/*\"",
+                    "{project}: gesichert in {0}. Zurückholen im Ordner des Projekts \
+                     (prüft wie hearth merge): hearth restore \"{0}\"",
+                    "{project}: saved in {0}. To bring it back, in the project's folder \
+                     (checks like hearth merge): hearth restore \"{0}\"",
                     target.display()
                 )
             ),

@@ -172,6 +172,8 @@ fn a_question_is_answered_from_the_window() {
     picture(&mut h, "approvals-dark");
     h.get_by_label("cargo test --workspace");
     h.get_by_label("Jev: Schadenspotenzial gering (32 %)");
+    // The buttons take clicks a second after the cards last changed.
+    h.run_steps(4);
     h.get_by_label("Im Chat erlauben, bis das Modell etwas schreibt")
         .click();
     h.run_steps(2);
@@ -179,6 +181,35 @@ fn a_question_is_answered_from_the_window() {
     assert_eq!(inbox::take(&root, "W7KD3P"), Some(Decision::Chat));
     // Hidden until the service drops it.
     assert!(h.query_by_label("cargo test --workspace").is_none());
+}
+
+#[test]
+fn clicks_wait_until_the_cards_hold_still() {
+    let _gpu = gpu();
+    let f = fixture();
+    let root = f.config.root().to_owned();
+    let mut h = harness(f.config.clone(), Page::Approvals, egui::Theme::Light);
+    let allow = |h: &Harness<'static, HearthApp>| {
+        h.get_all_by_label("Einmal erlauben")
+            .next()
+            .unwrap()
+            .click();
+    };
+    // Well after the cards appeared, the first button answers.
+    h.run_steps(5);
+    allow(&h);
+    h.run_steps(2);
+    assert_eq!(inbox::take(&root, "W7KD3P"), Some(Decision::Once));
+    // The next card moved under the pointer: a click right away (hover,
+    // press and release take three frames, 0.75 s) lands nowhere.
+    allow(&h);
+    h.run_steps(1);
+    assert_eq!(inbox::take(&root, "H2NB5R"), None);
+    // A second later the same button answers.
+    h.run_steps(4);
+    allow(&h);
+    h.run_steps(2);
+    assert_eq!(inbox::take(&root, "H2NB5R"), Some(Decision::Once));
 }
 
 #[test]

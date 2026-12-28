@@ -492,7 +492,7 @@ mod tests {
     }
 
     fn allows(policy: &Policy, domain: &str) -> bool {
-        policy.allow.iter().any(|p| p.matches(domain))
+        policy.allow.iter().any(|p| p.allows(domain, 443))
     }
 
     #[test]

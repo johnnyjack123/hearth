@@ -294,7 +294,8 @@ pub fn install_harness(
 ) -> Result<()> {
     let name = &project.name;
     let policy = gateway::policy(project);
-    let allowed = policy.mode == Mode::Open || policy.allow.iter().any(|p| p.matches(INSTALL_HOST));
+    let allowed =
+        policy.mode == Mode::Open || policy.allow.iter().any(|p| p.allows(INSTALL_HOST, 443));
     let control = GatewayControl::new(provider, name);
     let pattern = INSTALL_HOST.parse().expect("valid built-in domain");
     if !allowed {
