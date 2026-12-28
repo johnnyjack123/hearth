@@ -138,3 +138,59 @@ fn the_branch_to_bring_back_is_named_or_obvious() {
     assert!(pick_branch(&header(&["main"]), Some("other")).is_err());
     assert!(pick_branch(&header(&[]), None).is_err());
 }
+
+/// Security review of 28.12., finding 1: the names in a bundle come from
+/// the agent. One that git reads as a refspec must not move any branch of
+/// the user's before the review.
+#[test]
+fn names_in_a_bundle_move_no_branch_of_the_user() {
+    let dir = tempfile::tempdir().unwrap();
+    files::allow(dir.path(), files::ALL).unwrap();
+    crate::files::allow_data_dir();
+    let config = ConfigDir::new(dir.path().join("home"));
+    let (repo, bundle) = project_and_bundle(dir.path(), "notes.txt", "agent\n");
+    // git refuses to move a checked-out branch; `main` is not.
+    git(&repo, &["switch", "--quiet", "-c", "feature"]);
+    let refs_before = git(&repo, &["for-each-ref"]);
+    let main_before = git(&repo, &["rev-parse", "refs/heads/main"]);
+
+    // The same objects under names that make a refspec of the branch.
+    let data = std::fs::read(&bundle).unwrap();
+    let end = data.windows(2).position(|w| w == b"\n\n").unwrap() + 2;
+    let header = String::from_utf8(data[..end].to_vec()).unwrap();
+    let agent = header
+        .lines()
+        .find_map(|line| line.strip_suffix(" refs/heads/agent/demo"))
+        .unwrap()
+        .to_owned();
+    let mut forged = format!(
+        "# v2 git bundle\n{agent} refs/heads/agent/demo:refs/heads/main\n\
+         {agent} refs/refs/heads/agent/demo\n\n"
+    )
+    .into_bytes();
+    forged.extend_from_slice(&data[end..]);
+    let forged_bundle = dir.path().join("forged.bundle");
+    std::fs::write(&forged_bundle, forged).unwrap();
+
+    for wanted in [None, Some("agent/demo:refs/heads/main")] {
+        let request = Restore {
+            branch: wanted,
+            ..request(&forged_bundle)
+        };
+        assert!(restore_in(&config, &repo, &request, false).is_err());
+        assert_eq!(git(&repo, &["rev-parse", "refs/heads/main"]), main_before);
+        assert_eq!(git(&repo, &["for-each-ref"]), refs_before);
+    }
+
+    // The genuine bundle still comes back, beside `main`.
+    let look = Restore {
+        merge: false,
+        ..request(&bundle)
+    };
+    assert!(restore_in(&config, &repo, &look, false).unwrap());
+    assert_eq!(git(&repo, &["rev-parse", "refs/heads/main"]), main_before);
+    assert_eq!(
+        git(&repo, &["rev-parse", "refs/heads/gesichert/agent/demo"]),
+        agent
+    );
+}
