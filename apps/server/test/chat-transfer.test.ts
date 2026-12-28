@@ -15,6 +15,7 @@ import { condensedPages } from '../src/condense.ts';
 import { transcript } from '../src/routes/agent.ts';
 import { localDate } from '../src/routes/chat.ts';
 import { FILES_MISSING_TEXT, IMPORTED_HASH } from '../src/services/chat-transfer.ts';
+import { ImportQuota } from '../src/services/import-quota.ts';
 import { type ChatMessage, loadMessages } from '../src/services/conversations.ts';
 import { grantedHosts, mentionedUrls } from '../src/webfetch/target.ts';
 import { KnownUrls } from '../src/websearch/known-urls.ts';
@@ -72,12 +73,16 @@ describe.each(DIALECTS)('chat export and import into %s', (kind) => {
   let bob: string;
   let bobCredential: ProviderCredential;
   let llm: ReturnType<typeof createScriptedLlm>;
+  let clock: number;
+  let importQuota: ImportQuota;
 
   beforeEach(async () => {
     source = await createTestServer('sqlite', { llm: createScriptedLlm(() => [{ text: 'Gesehen.' }]), converter: { convert: async () => MARKDOWN } });
     llm = createScriptedLlm(() => [{ text: 'Weiter geht’s.' }]);
+    clock = Date.now();
+    importQuota = new ImportQuota(undefined, () => clock);
     // No converter: imported documents bring their text along.
-    target = await createTestServer(kind, { llm, converter: null });
+    target = await createTestServer(kind, { llm, converter: null, importQuota });
     alice = await source.signUp('alice@example.com');
     aliceCredential = (await (
       await source.request('POST', '/api/providers', { cookie: alice, body: { kind: 'openai', label: 'Arbeit', apiKey: 'sk-test-0123456789abcdef' } })
@@ -349,6 +354,43 @@ describe.each(DIALECTS)('chat export and import into %s', (kind) => {
     const history = await loadMessages(target.database.db, id);
     expect(JSON.stringify(history)).toContain('planted.example');
     expect(transcript(history)).not.toContain('planted.example');
+  });
+
+  it('imports one chat of an account at a time and so many bytes a day (security review 28.12., finding 7)', async () => {
+    const id = await sourceChat();
+    const chat = (await exported(source, alice, [id])).chats[0] as ExportedChat;
+    const bobId = (await target.database.db.selectFrom('user').select('id').where('email', '=', 'bob@example.com').executeTakeFirstOrThrow()).id;
+    const code = async (response: Response) => ((await response.json()) as { error: { code: string } }).error.code;
+
+    // While an import of the account runs, the next one waits.
+    const running = importQuota.begin(bobId);
+    const busy = await bringIn(chat);
+    expect(busy.status).toBe(429);
+    expect(await code(busy)).toBe('import_busy');
+    running();
+    // So does one of anybody while two run on the server.
+    const others = [importQuota.begin('someone'), importQuota.begin('someone else')];
+    const full = await bringIn(chat);
+    expect(full.status).toBe(429);
+    expect(await code(full)).toBe('import_busy');
+    for (const end of others) {
+      end();
+    }
+    expect((await bringIn(chat)).status).toBe(201);
+    // A failed import ends too.
+    expect((await target.request('POST', '/api/transfer/chats', { cookie: bob, raw: '{"chat": 1' })).status).toBe(400);
+    expect((await bringIn(chat)).status).toBe(201);
+
+    // Over the day's bytes the chat stays out, until the next day.
+    clock += 24 * 60 * 60_000;
+    importQuota.take(bobId, importQuota.bytesPerDay - 1000);
+    const over = await bringIn(chat);
+    expect(over.status).toBe(413);
+    expect(await code(over)).toBe('import_quota');
+    clock += 24 * 60 * 60_000;
+    expect((await bringIn(chat)).status).toBe(201);
+    const list = (await (await target.request('GET', '/api/conversations', { cookie: bob })).json()) as ConversationSummary[];
+    expect(list).toHaveLength(3);
   });
 
   it('marks imported messages, so nothing in them grants a right here', async () => {
