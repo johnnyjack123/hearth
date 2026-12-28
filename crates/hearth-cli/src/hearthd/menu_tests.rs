@@ -204,6 +204,36 @@ fn program_files_wait_for_a_click() {
     );
 }
 #[test]
+fn a_request_cannot_fake_lines_or_reorder_the_question() {
+    // Security review of 28.12., finding 14.
+    let temp = tempfile::tempdir().unwrap();
+    crate::allow_config(temp.path()).unwrap();
+    fs::create_dir(temp.path().join("app-requests")).unwrap();
+    let request = json!({
+        "id": "H3PX7Q", "name": "tool", "title": "Tool\u{202E}piz.exe",
+        "path": "C:\\Tools\\tool.zip\n\nApp: harmless\u{200B}", "created": 1
+    });
+    fs::write(
+        temp.path().join("app-requests/H3PX7Q.json"),
+        request.to_string(),
+    )
+    .unwrap();
+    let view = View::read(temp.path(), 0);
+    let question = DE.approval_question(&view.files[0]);
+    assert!(
+        question.contains("C:\\Tools\\tool.zip<U+000A><U+000A>App: harmless<U+200B>"),
+        "{question}"
+    );
+    assert!(question.contains("Tool<U+202E>piz.exe"), "{question}");
+    assert!(!question.contains('\u{202E}') && !question.contains('\u{200B}'));
+    let menu = actions(&DE.menu(&view, Path::new("log"), 0));
+    assert!(
+        menu.iter()
+            .any(|(text, _)| text.contains("Tool<U+202E>piz.exe"))
+    );
+}
+
+#[test]
 fn versions_say_which_side_to_update() {
     use std::cmp::Ordering;
     assert_eq!(version_order("0.1.14", "0.1.15"), Some(Ordering::Less));

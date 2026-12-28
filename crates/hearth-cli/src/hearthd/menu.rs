@@ -66,6 +66,32 @@ pub struct FileRequest {
     pub size: Option<u64>,
 }
 
+/// `text` from a request file as the tray shows it: control characters,
+/// direction marks and invisible characters as `<U+…>`, so a path or name
+/// from the browser cannot fake lines or reorder what a dialog says
+/// (security review of 28.12., finding 14). The same characters as
+/// `hearth_core::sync::sanitize`, which hearthd does not link.
+fn visible(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for c in text.chars() {
+        let hidden = c.is_control()
+            || matches!(
+                c,
+                '\u{061C}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{2028}'..='\u{202E}'
+                    | '\u{2060}'..='\u{2069}'
+                    | '\u{FEFF}'
+            );
+        if hidden {
+            shown.push_str(&format!("<U+{:04X}>", c as u32));
+        } else {
+            shown.push(c);
+        }
+    }
+    shown
+}
+
 /// What the tray read last.
 #[derive(Debug, Default, Clone)]
 pub struct View {
@@ -113,7 +139,9 @@ impl View {
             .filter_map(|entry| guard.read_to_string(entry.path).ok())
             .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
             .filter_map(|r| {
-                let text = |key: &str| Some(r.get(key)?.as_str()?.to_owned());
+                // Shown in the menu, notifications and the question before
+                // approving: nothing in it may fake lines or reorder text.
+                let text = |key: &str| Some(visible(r.get(key)?.as_str()?));
                 Some(FileRequest {
                     id: text("id")?,
                     name: text("name")?,

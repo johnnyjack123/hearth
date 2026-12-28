@@ -170,3 +170,65 @@ fn the_browser_hears_the_same_whether_a_file_exists_or_not() {
     let (ok, message, _) = ask(&real, "one-more");
     assert!(!ok && message.contains("je Stunde"), "{message}");
 }
+
+/// Security review of 28.12., finding 14: a path from the browser names
+/// its file plainly, or it is not asked for.
+#[test]
+fn paths_from_the_browser_name_their_file_plainly() {
+    for plain in [
+        r"C:\Tools\rg.zip",
+        r"D:\Programme\Mein Tool\tool-1.2.AppImage",
+        r"C:\Users\me\.local\bin\tool",
+        "C:/Tools/rg",
+    ] {
+        assert!(plain_path(plain), "{plain:?}");
+    }
+    for unclear in [
+        r"C:\Tools\..\Users\me\.ssh\id_ed25519",
+        r"C:\Tools\.\rg.zip",
+        r"C:\Tools\...\rg.zip",
+        r"C:\Tools\rg.zip.",
+        r"C:\Tools\rg.zip ",
+        r"C:\Tools\rg.zip:hidden",
+        r"C:\Tools\\rg.zip",
+        "C:\\Tools\\rg\u{202E}piz.exe",
+        "C:\\Tools\\rg\u{200B}.zip",
+        "C:\\Tools\\rg.zip\n\nApp: harmless",
+        "C:\\Tools\\rg\u{2028}.zip",
+        "C:\\Tools\\rg\0.zip",
+    ] {
+        assert!(!plain_path(unclear), "{unclear:?}");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    hearth_core::files::allow(dir.path(), hearth_core::files::ALL).unwrap();
+    let config = ConfigDir::new(dir.path().join("home"));
+    config.init().unwrap();
+    let limit = app_request::RequestLimit::default();
+    let logged = std::cell::RefCell::new(Vec::<String>::new());
+    let (ok, message, id) = request_from_browser(
+        &config,
+        &limit,
+        r"C:\Tools\..\Users\me\.ssh\id_ed25519",
+        "key",
+        "Tool",
+        &|line| logged.borrow_mut().push(line.to_owned()),
+    );
+    assert!(!ok && id.is_none(), "{message}");
+    assert!(app_request::list(&config).is_empty());
+    // Only Windows reads `C:\…` as a full path; elsewhere the form fails
+    // first, without a line in the log.
+    #[cfg(windows)]
+    assert!(
+        logged
+            .borrow()
+            .iter()
+            .any(|line| line.contains("abgelehnt"))
+    );
+
+    // A request from before the check goes on approval, unseen.
+    let old = app_request::create(&config, "key", "Tool", r"C:\Tools\..\secret.zip").unwrap();
+    let error = approve(&config, &old.id, true).unwrap_err();
+    assert!(error.to_string().contains("nicht eindeutig"), "{error}");
+    assert!(app_request::load(&config, &old.id).is_none());
+}
