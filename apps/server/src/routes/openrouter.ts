@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { HttpError, notFound } from '../http/errors.ts';
 import type { AppDeps, AppEnv } from '../http/context.ts';
 import { routableModel } from '../openrouter.ts';
+import { costGuard } from '../services/costs.ts';
 import { findCredential } from '../services/credentials.ts';
 import {
   checkHosts,
@@ -75,6 +76,9 @@ export function openRouterRoutes(deps: AppDeps) {
       if (!(await hostCheckEnabled(db, userId))) {
         throw new HttpError(409, 'conflict', 'Host checks are switched off');
       }
+      // The probes cost a little; at the daily limit the button says why
+      // nothing happens (security review 1.12., finding 30).
+      await costGuard(db).assert(userId);
       for (const entry of await recentOpenRouterModels(db, userId)) {
         await checkHosts(db, checkDeps, userId, entry.credentialId, entry.modelId);
       }

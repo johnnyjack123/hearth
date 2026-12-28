@@ -9,8 +9,27 @@
 /** Whether an account may use a host. */
 export type HostAccessState = 'allowed' | 'blocked' | 'unknown';
 
+/** What one probe found out, and what OpenRouter billed for it. */
+export interface ProbeResult {
+  /** The host's state for the account. */
+  state: HostAccessState;
+  /** US dollars; 0 when OpenRouter refused before a host saw the request. */
+  cost: number;
+}
+
 /** Asks OpenRouter whether a key may use one host for a model. */
-export type HostProbe = (request: { apiKey: string; baseUrl: string; model: string; host: string }) => Promise<HostAccessState>;
+export type HostProbe = (request: { apiKey: string; baseUrl: string; model: string; host: string }) => Promise<ProbeResult>;
+
+/** What checking all hosts of a model found, and what the probes cost together. */
+export interface HostCheck {
+  /** State per host slug. */
+  states: Map<string, HostAccessState>;
+  /**
+   * US dollars of the probes. Only the caller that started the check gets
+   * it; one waiting for the same check gets 0, so it is booked once.
+   */
+  cost: number;
+}
 
 /** Probes at a time; a model has up to some forty hosts. */
 const CONCURRENCY = 6;
@@ -24,7 +43,7 @@ const PROBE_TIMEOUT_MS = 20_000;
  * refused by OpenRouter and cost nothing.
  *
  * @param request - Key, OpenRouter's API URL, model and host slug.
- * @returns What the answer says about the host.
+ * @returns What the answer says about the host, and what it cost.
  */
 export const probeHost: HostProbe = async ({ apiKey, baseUrl, model, host }) => {
   let response: Response;
@@ -43,10 +62,25 @@ export const probeHost: HostProbe = async ({ apiKey, baseUrl, model, host }) => 
       redirect: 'error',
     });
   } catch {
-    return 'unknown';
+    return { state: 'unknown', cost: 0 };
   }
-  return accessFromAnswer(response.status, await response.json().catch(() => null));
+  const body: unknown = await response.json().catch(() => null);
+  return { state: accessFromAnswer(response.status, body), cost: probeCost(body) };
 };
+
+/**
+ * What OpenRouter billed for a probe: `usage.cost` of its answer, which
+ * OpenRouter sends with every completion. Probes count towards the user's
+ * daily cost limit like other helper calls (security review 1.12.,
+ * finding 30).
+ *
+ * @param body - The answer as JSON, null if it was none.
+ * @returns US dollars, 0 without a bill.
+ */
+export function probeCost(body: unknown): number {
+  const cost = (body as { usage?: { cost?: unknown } } | null)?.usage?.cost;
+  return typeof cost === 'number' && Number.isFinite(cost) && cost > 0 ? cost : 0;
+}
 
 /**
  * Reads a probe's answer. 404 is OpenRouter finding no endpoint the account
@@ -75,7 +109,7 @@ export function accessFromAnswer(status: number, body: unknown): HostAccessState
  * What the probes found is stored by the caller (`services/host-access.ts`).
  */
 export class HostProber {
-  readonly #running = new Map<string, Promise<Map<string, HostAccessState>>>();
+  readonly #running = new Map<string, Promise<HostCheck>>();
 
   /**
    * @param probe - Asks about one host; tests pass a stand-in.
@@ -88,27 +122,31 @@ export class HostProber {
    * @param credential - The OpenRouter credential: its id, key and API URL.
    * @param model - OpenRouter's model id.
    * @param hosts - Slugs of the model's hosts.
-   * @returns State per slug.
+   * @returns State per slug and the cost of the probes, see {@link HostCheck}.
    */
-  async check(credential: { id: string; apiKey: string; baseUrl: string }, model: string, hosts: string[]): Promise<Map<string, HostAccessState>> {
+  async check(credential: { id: string; apiKey: string; baseUrl: string }, model: string, hosts: string[]): Promise<HostCheck> {
     const key = `${credential.id}\n${model}`;
-    let running = this.#running.get(key);
-    if (!running) {
-      running = this.#probeAll(credential, model, hosts).finally(() => this.#running.delete(key));
-      this.#running.set(key, running);
+    const running = this.#running.get(key);
+    if (running) {
+      return { states: (await running).states, cost: 0 };
     }
-    return running;
+    const started = this.#probeAll(credential, model, hosts).finally(() => this.#running.delete(key));
+    this.#running.set(key, started);
+    return started;
   }
 
-  async #probeAll(credential: { apiKey: string; baseUrl: string }, model: string, hosts: string[]): Promise<Map<string, HostAccessState>> {
+  async #probeAll(credential: { apiKey: string; baseUrl: string }, model: string, hosts: string[]): Promise<HostCheck> {
     const states = new Map<string, HostAccessState>();
+    let cost = 0;
     const queue = [...hosts];
     const worker = async () => {
       for (let host = queue.shift(); host !== undefined; host = queue.shift()) {
-        states.set(host, await this.probe({ apiKey: credential.apiKey, baseUrl: credential.baseUrl, model, host }).catch(() => 'unknown' as const));
+        const result = await this.probe({ apiKey: credential.apiKey, baseUrl: credential.baseUrl, model, host }).catch(() => ({ state: 'unknown' as const, cost: 0 }));
+        states.set(host, result.state);
+        cost += result.cost;
       }
     };
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, hosts.length) }, worker));
-    return states;
+    return { states, cost };
   }
 }

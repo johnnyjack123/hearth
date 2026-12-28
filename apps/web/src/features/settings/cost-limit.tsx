@@ -65,8 +65,11 @@ export function CostLimitSection() {
     }
     setSaving(true);
     try {
-      queryClient.setQueryData<CostStatus>(queryKeys.costs, await api.costs.setLimit(daily));
-      toast.success(t('costs.saved'));
+      const saved = await api.costs.setLimit(daily);
+      queryClient.setQueryData<CostStatus>(queryKeys.costs, saved);
+      // A higher limit counts from tomorrow; the toast says so instead of
+      // leaving the user to wonder why "left" did not grow.
+      toast.success(t(saved.ownToday === undefined ? 'costs.saved' : 'costs.savedTomorrow'));
     } catch (error) {
       toast.error(errorMessage(t, error));
     } finally {
@@ -86,6 +89,11 @@ export function CostLimitSection() {
                 ? t('costs.noLimit')
                 : t('costs.limit', { limit: formatDollars(locale, status.limit), left: formatDollars(locale, Math.max(0, status.limit - status.spent)) })}
             </span>
+            {status.ownToday !== undefined ? (
+              <span className="text-xs text-muted-foreground" data-own-today>
+                {t('costs.ownToday', { limit: formatDollars(locale, status.ownToday) })}
+              </span>
+            ) : null}
             {status.server !== null ? (
               <span className="text-xs text-muted-foreground">{t('costs.serverLimit', { limit: formatDollars(locale, status.server) })}</span>
             ) : null}

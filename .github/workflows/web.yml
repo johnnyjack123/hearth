@@ -12,6 +12,7 @@ on:
       - package.json
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
+      - docker-compose.yml
       - .github/workflows/web.yml
   workflow_dispatch:
 
@@ -109,3 +110,34 @@ jobs:
           path: apps/web/e2e/.output
           retention-days: 14
           if-no-files-found: ignore
+
+  # How docker-compose.yml publishes the server's port: the interpolation
+  # of HEARTH_BIND and HEARTH_PORT is easy to get wrong and nothing else
+  # reads the file before a user does.
+  compose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Port binding
+        run: |
+          binding() {
+            env -i PATH="$PATH" HOME="$HOME" "$@" docker compose -f docker-compose.yml config --format json \
+              | jq -r '.services.server.ports[0] | "\(.host_ip // "")|\(.published)|\(.target)"'
+          }
+          expect() {
+            local want="$1"
+            shift
+            local got
+            got="$(binding "$@")"
+            echo "$* -> $got"
+            [ "$got" = "$want" ] || { echo "expected $want"; exit 1; }
+          }
+          docker compose version
+          expect '|8080|8080'
+          expect '127.0.0.1|8080|8080' HEARTH_BIND=127.0.0.1
+          expect '127.0.0.1|9090|8080' HEARTH_BIND=127.0.0.1 HEARTH_PORT=9090
+          # The form documented before HEARTH_BIND keeps working.
+          expect '127.0.0.1|8080|8080' HEARTH_PORT=127.0.0.1:8080
+          expect '|7070|8080' HARNESS_PORT=7070

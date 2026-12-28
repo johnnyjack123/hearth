@@ -54,7 +54,8 @@ export const en: Messages = {
     skill_unknown: 'There is no such skill, or it is switched off.',
     skill_template_gone: 'This skill has no template any more.',
     artifact_limit: 'Too many artifacts. Delete some first.',
-    cost_limit: 'The daily cost limit is reached. It resets tomorrow; your own limit can be changed under Settings → Account.',
+    cost_limit: 'The daily cost limit is reached. It resets tomorrow; a higher own limit (Settings → Account) also applies only from tomorrow.',
+    search_limit: 'Too many searches in a short time. Wait a minute, then search again.',
     storage_unavailable:
       'The server cannot store files: its data directory is not writable. An admin hands it to the server user (uid 1000), see docs/deploy.md.',
     converter_unavailable: 'Documents cannot be converted right now: the converter (markitdown) is not running. An admin starts it with "docker compose up -d".',
@@ -293,6 +294,7 @@ export const en: Messages = {
       'This chat has grown long: from here on, the model gets older pages and search results only in short form. If it needs a page again, it loads it anew.',
     reasoning: 'Reasoning',
     copyMessage: 'Copy response',
+    copyOwnMessage: 'Copy message',
     regenerate: 'Regenerate response',
     quote: 'Quote',
     replyingTo: 'Replying to this passage',
@@ -749,6 +751,7 @@ export const en: Messages = {
       timeout: 'The search provider did not answer in time.',
       network: 'The search provider could not be reached.',
       aborted: 'Stopped before the search finished.',
+      quota: 'The web searches for today are used up (at most {detail} per account and day). They reset tomorrow.',
     },
   },
   markdown: {
@@ -802,6 +805,9 @@ export const en: Messages = {
     progress: 'Progress list',
     progressHint:
       'For tasks with several steps the model shows its plan in ordinary chats as a list above the message box and checks off what is done. Switch it off if a model cannot use tools.',
+    keepReasoning: 'Send earlier reasoning along',
+    keepReasoningHint:
+      'The model gets its reasoning from earlier replies in the same chat back. The provider then reads the start of each new message from its cache, but the context grows faster. Off: only the answers. After a change, the model reads the chat once at full price. Does not apply to agents in an environment, which keep their own history.',
     suggestions: 'Suggestions on the start page',
     suggestionsHint:
       'New ideas for a chat every day, written by your default model (else the one of your latest chat) from the titles of your recent chats and your memories. Costs one small call a day. Off: the fixed suggestions.',
@@ -1234,9 +1240,12 @@ export const en: Messages = {
     limit: 'Daily limit {limit}, {left} left.',
     serverLimit: 'The admin set {limit} per user; the lower limit applies.',
     own: 'My daily limit in US$',
-    ownHint: 'Leave empty for no own limit. Chats, agents and helper calls count; hearth run in a terminal does not, but it stops at the limit.',
+    ownHint:
+      'Leave empty for no own limit. Lowering applies at once, raising from the next day. Chats, agents and helper calls count; hearth run in a terminal does not, but it stops at the limit.',
+    ownToday: 'Your previous limit of {limit} still applies today; the new one applies from tomorrow.',
     save: 'Save',
     saved: 'Daily limit saved.',
+    savedTomorrow: 'Saved. The higher limit applies from tomorrow.',
     invalid: 'Please enter an amount above 0, e.g. 1.50.',
   },
   account: {

@@ -607,6 +607,8 @@ export interface StreamChatOptions {
   skills?: Skill[] | null;
   /** The progress list for tasks with several steps; off when an admin switched it off. */
   progress?: boolean;
+  /** Whether the reasoning of earlier replies by the same model goes along (`withReasoning`); on unless the user switched it off. */
+  keepReasoning?: boolean;
   /** Whose flashcard decks the model saves; null when the user switched the tool off. */
   flashcards?: { userId: string } | null;
   /**
@@ -814,7 +816,10 @@ export async function streamChat(options: StreamChatOptions): Promise<Response> 
    */
   async function modelMessagesFor(latest: { through: string; summary: string } | null) {
     const history = agentToolsAsText(
-      serverToolsAsText(withReasoning(condenseHistory(withNotes(withCompaction(messages, latest))), { modelId, credentialId }), missing),
+      serverToolsAsText(
+        withReasoning(condenseHistory(withNotes(withCompaction(messages, latest))), { modelId, credentialId }, options.keepReasoning !== false),
+        missing,
+      ),
     );
     return pruneMessages({
       messages: await convertToModelMessages(

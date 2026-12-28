@@ -14,6 +14,7 @@ import type { PricingCatalog } from '../pricing.ts';
 import type { DeviceHub } from '../tunnel/hub.ts';
 import type { WebFetchConfig } from '../webfetch/tool.ts';
 import type { SearchEndpoints } from '../websearch/providers.ts';
+import type { SearchQuota } from '../websearch/quota.ts';
 import type { HelperOptions } from '../helpers/load.ts';
 import type { ActiveStreams } from '../streams.ts';
 import type { LiveEvents } from '../events.ts';
@@ -64,6 +65,11 @@ export interface AppDeps {
   activity?: ActivityTracker;
   /** Changes sent to the users' open pages; one for the whole app when unset. */
   events?: LiveEvents;
+  /**
+   * Web searches per account and day, shared by chats and agents; one with
+   * `config.searchesPerDay` when unset. Tests pass a small one.
+   */
+  searchQuota?: SearchQuota;
   /**
    * Turns documents into Markdown; by default markitdown at
    * `config.markitdownUrl`, null for none. Tests pass a stand-in.

@@ -1,6 +1,7 @@
 import type { ConversationSearchResult, ConversationSummary } from '@hearth/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type ChatMessage, saveMessage } from '../src/services/conversations.ts';
+import { CHAT_SEARCHES_PER_MINUTE } from '../src/routes/conversations.ts';
 import { fillSearchText, snippet } from '../src/services/search-text.ts';
 import { createTestServer, DIALECTS, type TestServer } from './helpers.ts';
 
@@ -78,6 +79,18 @@ describe.each(DIALECTS)('chat search on %s', (kind) => {
     expect(await search('Sauerteig')).toEqual([]);
     await fillSearchText(server.database.db);
     expect(await search('sauerteig')).toHaveLength(1);
+  });
+
+  it('allows each account a few searches a minute (security review 1.12., finding 37)', async () => {
+    const ask = (as = cookie) => server.request('GET', '/api/conversations/search?q=kaffee', { cookie: as });
+    for (let index = 0; index < CHAT_SEARCHES_PER_MINUTE; index += 1) {
+      expect((await ask()).status).toBe(200);
+    }
+    const refused = await ask();
+    expect(refused.status).toBe(429);
+    expect(((await refused.json()) as { error: { code: string } }).error.code).toBe('search_limit');
+    // Another account searches on.
+    expect((await ask(await server.signUp('other@example.com'))).status).toBe(200);
   });
 });
 

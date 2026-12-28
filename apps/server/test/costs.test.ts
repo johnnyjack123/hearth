@@ -29,6 +29,12 @@ describe.each(DIALECTS)('daily cost limit on %s', (kind) => {
   });
 
   const costs = async () => (await (await server.request('GET', '/api/costs', { cookie })).json()) as CostStatus;
+  /** Lets the limit held after a raise belong to yesterday, as if the day had passed. */
+  const nextDay = async () => {
+    const held = await server.database.db.selectFrom('userSetting').select('value').where('key', '=', 'costLimitHeld').executeTakeFirstOrThrow();
+    const value = { ...(JSON.parse(held.value) as object), day: '2000-01-01' };
+    await server.database.db.updateTable('userSetting').set({ value: JSON.stringify(value) }).where('key', '=', 'costLimitHeld').execute();
+  };
   const newChat = async () => ((await (await server.request('POST', '/api/conversations', { cookie, body: {} })).json()) as ConversationSummary).id;
   const messages = async (id: string) =>
     ((await (await server.request('GET', `/api/conversations/${id}`, { cookie })).json()) as ConversationDetail<ChatMessage>).messages;
@@ -55,8 +61,35 @@ describe.each(DIALECTS)('daily cost limit on %s', (kind) => {
     // Nothing stored for the refused message.
     expect(await messages(id)).toHaveLength(2);
 
-    await server.request('PUT', '/api/costs/limit', { cookie, body: { daily: null } });
+    // Removing the limit counts from the next day (security review 1.12.,
+    // finding 30): until then the old one holds.
+    const removed = (await (await server.request('PUT', '/api/costs/limit', { cookie, body: { daily: null } })).json()) as CostStatus;
+    expect(removed).toMatchObject({ limit: 0.0001, own: null, ownToday: 0.0001 });
+    expect((await chat(id, 'Jetzt?')).status).toBe(429);
+    await nextDay();
+    expect(await costs()).toMatchObject({ limit: null, own: null });
+    expect((await costs()).ownToday).toBeUndefined();
     expect((await chat(id, 'Jetzt?')).status).toBe(200);
+  });
+
+  it('lowers the own limit at once and raises it only from the next day (security review 1.12., finding 30)', async () => {
+    await server.request('PUT', '/api/costs/limit', { cookie, body: { daily: 0.2 } });
+    // Raised: 1 $ from tomorrow, 0.2 $ still today.
+    const raised = (await (await server.request('PUT', '/api/costs/limit', { cookie, body: { daily: 1 } })).json()) as CostStatus;
+    expect(raised).toMatchObject({ limit: 0.2, own: 1, ownToday: 0.2 });
+    // Raising again the same day does not lift today's limit either.
+    expect(await (await server.request('PUT', '/api/costs/limit', { cookie, body: { daily: 5 } })).json()).toMatchObject({ limit: 0.2, own: 5, ownToday: 0.2 });
+    // Lowering applies at once, also below today's.
+    const lowered = (await (await server.request('PUT', '/api/costs/limit', { cookie, body: { daily: 0.1 } })).json()) as CostStatus;
+    expect(lowered).toMatchObject({ limit: 0.1, own: 0.1 });
+    expect(lowered.ownToday).toBeUndefined();
+    // A raise between today's and the old one still waits for tomorrow.
+    expect(await (await server.request('PUT', '/api/costs/limit', { cookie, body: { daily: 0.15 } })).json()).toMatchObject({ limit: 0.1, own: 0.15, ownToday: 0.1 });
+    await nextDay();
+    expect(await costs()).toMatchObject({ limit: 0.15, own: 0.15 });
+    // The admin's limit for everyone still applies at once, either way.
+    expect((await server.request('PATCH', '/api/admin/settings', { cookie, body: { dailyCostLimit: 0.12 } })).status).toBe(200);
+    expect(await costs()).toMatchObject({ limit: 0.12, own: 0.15, server: 0.12 });
   });
 
   it('takes the lower of the admin limit for everyone and the own one', async () => {

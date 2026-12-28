@@ -27,6 +27,7 @@ import {
   tavilyBackend,
   WebSearchError,
 } from '../src/websearch/providers.ts';
+import { SearchQuota } from '../src/websearch/quota.ts';
 import { searchModelText } from '../src/websearch/tool.ts';
 import { createScriptedLlm, createTestServer, eventually, ORIGIN, readChunks, type Step, type TestServer } from './helpers.ts';
 
@@ -889,6 +890,24 @@ describe('research mode', () => {
     expect((await load(conversationId)).messages[4]?.metadata?.condensed).toBeUndefined();
   });
 
+  it('stops at the daily quota of web searches of the account (security review 1.12., finding 37)', async () => {
+    await server.close();
+    server = await createTestServer('sqlite', { llm, webFetch: webFetch(), searchQuota: new SearchQuota(1) });
+    cookie = await server.signUp('alice@example.com');
+    credential = (await (
+      await server.request('POST', '/api/providers', { cookie, body: { kind: 'openai', label: 'Work', apiKey: 'sk-test-0123456789abcdef' } })
+    ).json()) as ProviderCredential;
+    await enableSearxng();
+    script = [{ tool: 'web_search', input: { query: 'Kaffee rösten' } }, { tool: 'web_search', input: { query: 'Kaffee mahlen' } }, { text: 'Fertig.' }];
+    const asked = providers.provider.requests.length;
+    const chunks = await readChunks(await chat(await newConversation(), 'Wie röstet man Kaffee?', true));
+    expect(chunks.filter((chunk) => chunk.type === 'tool-output-available')).toHaveLength(1);
+    // The model learns why and is told not to try again today.
+    expect(chunks.find((chunk) => chunk.type === 'tool-output-error')).toMatchObject({ errorText: expect.stringMatching(/^\[quota:1\] .*Do not search again today/) });
+    // Only the first search went out.
+    expect(providers.provider.requests.length - asked).toBe(1);
+  });
+
   it('does not exist without a provider', async () => {
     script = [{ tool: 'web_search', input: { query: 'x' } }];
     const conversationId = await newConversation();
@@ -900,6 +919,43 @@ describe('research mode', () => {
     expect(chunks.find((chunk) => chunk.type === 'tool-output-error' || chunk.type === 'tool-input-error')).toBeDefined();
     await eventually(async () => (await load(conversationId)).messages.length === 2);
     expect((await load(conversationId)).messages[0]?.metadata?.research).toBeUndefined();
+  });
+});
+
+describe('search quota', () => {
+  it('counts the searches of each account per day (security review 1.12., finding 37)', async () => {
+    let now = Date.parse('2026-12-28T10:00:00Z');
+    const quota = new SearchQuota(2, () => now);
+    quota.take('alice');
+    quota.take('alice');
+    expect(() => quota.take('alice')).toThrow(/^\[quota:2\]/);
+    // Another account has its own.
+    quota.take('bob');
+    // The next day starts anew.
+    now += 24 * 60 * 60_000;
+    quota.take('alice');
+    // 0 is no quota.
+    const open = new SearchQuota(0);
+    for (let index = 0; index < 1_000; index += 1) {
+      open.take('alice');
+    }
+
+    // A refused search never reaches the provider.
+    let searched = 0;
+    const backend = new SearchQuota(1).backend(
+      {
+        provider: 'searxng',
+        search: async () => {
+          searched += 1;
+          return [];
+        },
+      },
+      'alice',
+    );
+    expect(backend.provider).toBe('searxng');
+    await backend.search({ query: 'eins', count: 10 });
+    await expect(backend.search({ query: 'zwei', count: 10 })).rejects.toBeInstanceOf(WebSearchError);
+    expect(searched).toBe(1);
   });
 });
 

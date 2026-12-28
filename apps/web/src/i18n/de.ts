@@ -52,7 +52,8 @@ export const de = {
     skill_unknown: 'Diesen Skill gibt es nicht, oder er ist ausgeschaltet.',
     skill_template_gone: 'Dieser Skill hat keine Vorlage mehr.',
     artifact_limit: 'Zu viele Artefakte. Lösche zuerst ein paar.',
-    cost_limit: 'Das Tageslimit für Kosten ist erreicht. Morgen geht es weiter; das eigene Limit lässt sich unter Einstellungen → Konto ändern.',
+    cost_limit: 'Das Tageslimit für Kosten ist erreicht. Morgen geht es weiter; ein höheres eigenes Limit (Einstellungen → Konto) gilt auch erst ab morgen.',
+    search_limit: 'Zu viele Suchen in kurzer Zeit. Warte eine Minute und such dann weiter.',
     storage_unavailable:
       'Der Server kann keine Dateien speichern: Sein Datenordner ist nicht beschreibbar. Ein Admin gibt ihn dem Server-Nutzer (uid 1000), siehe docs/deploy.md.',
     converter_unavailable: 'Dokumente umwandeln geht gerade nicht: Der Umwandler (markitdown) läuft nicht. Ein Admin startet ihn mit „docker compose up -d“.',
@@ -291,6 +292,7 @@ export const de = {
       'Der Chat ist lang geworden: Ältere Seiten und Suchtreffer bekommt das Modell ab hier nur noch gekürzt. Braucht es eine Seite wieder, lädt es sie neu.',
     reasoning: 'Gedankengang',
     copyMessage: 'Antwort kopieren',
+    copyOwnMessage: 'Nachricht kopieren',
     regenerate: 'Antwort neu erzeugen',
     quote: 'Zitieren',
     replyingTo: 'Antwort auf diese Stelle',
@@ -750,6 +752,7 @@ export const de = {
       timeout: 'Der Suchanbieter hat nicht rechtzeitig geantwortet.',
       network: 'Der Suchanbieter war nicht erreichbar.',
       aborted: 'Abgebrochen, bevor die Suche fertig war.',
+      quota: 'Die Websuchen für heute sind aufgebraucht (höchstens {detail} je Konto und Tag). Morgen geht es weiter.',
     },
   },
   markdown: {
@@ -803,6 +806,9 @@ export const de = {
     progress: 'Fortschrittsliste',
     progressHint:
       'Bei Aufgaben mit mehreren Schritten zeigt das Modell in normalen Chats seinen Plan als Liste über dem Eingabefeld und hakt ab, was erledigt ist. Ausschalten, falls ein Modell keine Werkzeuge kann.',
+    keepReasoning: 'Frühere Gedankengänge mitschicken',
+    keepReasoningHint:
+      'Das Modell bekommt seine Gedankengänge aus früheren Antworten im selben Chat wieder mit. Der Anbieter liest den Anfang jeder neuen Nachricht dann aus dem Cache, der Kontext wächst aber schneller. Aus: nur die Antworten. Nach einem Wechsel liest das Modell den Chat einmal zum vollen Preis. Gilt nicht für Agents in einer Umgebung, die ihren Verlauf selbst führen.',
     suggestions: 'Vorschläge auf der Startseite',
     suggestionsHint:
       'Jeden Tag neue Ideen für einen Chat, geschrieben von deinem Standardmodell (sonst dem deines letzten Chats) aus den Titeln deiner letzten Chats und deinen Erinnerungen. Kostet einmal am Tag einen kleinen Aufruf. Aus: die festen Vorschläge.',
@@ -1235,9 +1241,12 @@ export const de = {
     limit: 'Tageslimit {limit}, noch {left} übrig.',
     serverLimit: 'Der Admin hat {limit} je Nutzer festgelegt; es gilt das niedrigere Limit.',
     own: 'Mein Tageslimit in US-$',
-    ownHint: 'Leer lassen für kein eigenes Limit. Gezählt werden Chats, Agents und Hilfsaufrufe; hearth run im Terminal nicht, es stoppt aber am Limit.',
+    ownHint:
+      'Leer lassen für kein eigenes Limit. Senken gilt sofort, Erhöhen erst ab dem nächsten Tag. Gezählt werden Chats, Agents und Hilfsaufrufe; hearth run im Terminal nicht, es stoppt aber am Limit.',
+    ownToday: 'Heute gilt noch dein bisheriges Limit von {limit}; das neue gilt ab morgen.',
     save: 'Speichern',
     saved: 'Tageslimit gespeichert.',
+    savedTomorrow: 'Gespeichert. Das höhere Limit gilt ab morgen.',
     invalid: 'Bitte einen Betrag über 0 eingeben, z. B. 1,50.',
   },
   account: {
