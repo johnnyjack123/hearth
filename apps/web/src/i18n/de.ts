@@ -291,6 +291,7 @@ export const de = {
       'Der Chat ist lang geworden: Ältere Seiten und Suchtreffer bekommt das Modell ab hier nur noch gekürzt. Braucht es eine Seite wieder, lädt es sie neu.',
     reasoning: 'Gedankengang',
     copyMessage: 'Antwort kopieren',
+    copyOwnMessage: 'Nachricht kopieren',
     regenerate: 'Antwort neu erzeugen',
     quote: 'Zitieren',
     replyingTo: 'Antwort auf diese Stelle',
@@ -803,6 +804,9 @@ export const de = {
     progress: 'Fortschrittsliste',
     progressHint:
       'Bei Aufgaben mit mehreren Schritten zeigt das Modell in normalen Chats seinen Plan als Liste über dem Eingabefeld und hakt ab, was erledigt ist. Ausschalten, falls ein Modell keine Werkzeuge kann.',
+    keepReasoning: 'Frühere Gedankengänge mitschicken',
+    keepReasoningHint:
+      'Das Modell bekommt seine Gedankengänge aus früheren Antworten im selben Chat wieder mit. Der Anbieter liest den Anfang jeder neuen Nachricht dann aus dem Cache, der Kontext wächst aber schneller. Aus: nur die Antworten. Nach einem Wechsel liest das Modell den Chat einmal zum vollen Preis. Gilt nicht für Agents in einer Umgebung, die ihren Verlauf selbst führen.',
     suggestions: 'Vorschläge auf der Startseite',
     suggestionsHint:
       'Jeden Tag neue Ideen für einen Chat, geschrieben von deinem Standardmodell (sonst dem deines letzten Chats) aus den Titeln deiner letzten Chats und deinen Erinnerungen. Kostet einmal am Tag einen kleinen Aufruf. Aus: die festen Vorschläge.',

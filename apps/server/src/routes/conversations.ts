@@ -818,6 +818,7 @@ export function conversationRoutes(deps: AppDeps) {
           memory: features.memory ? { userId: user.id } : null,
           skills: skills.skills.length > 0 ? skills.skills : null,
           progress: features.progress,
+          keepReasoning: features.keepReasoning,
           flashcards: features.flashcards ? { userId: user.id } : null,
           host:
             hostLink && hostInfo

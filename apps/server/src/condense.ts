@@ -109,18 +109,22 @@ export function condenseHistory(messages: ChatMessage[]): ChatMessage[] {
  * signatures the current provider may reject, and of replies before the
  * last condensing mark, where the chat is long or its cache cold anyway.
  *
+ * The user can switch this off (`ChatFeatures.keepReasoning`) to compare
+ * the costs: then no earlier reasoning goes, as before 0.1.21.
+ *
  * @param messages - The conversation, after the latest summary.
  * @param current - Model and credential of the request.
+ * @param keep - Whether reasoning may go along at all.
  * @returns Copies of the messages without the reasoning that goes.
  */
-export function withReasoning(messages: ChatMessage[], current: { modelId: string; credentialId: string }): ChatMessage[] {
+export function withReasoning(messages: ChatMessage[], current: { modelId: string; credentialId: string }, keep = true): ChatMessage[] {
   const mark = lastMark(messages);
   return messages.map((message, index) => {
     if (message.role !== 'assistant' || !message.parts.some((part) => part.type === 'reasoning')) {
       return message;
     }
     const own = message.metadata?.modelId === current.modelId && message.metadata.credentialId === current.credentialId;
-    return own && index > mark ? message : { ...message, parts: message.parts.filter((part) => part.type !== 'reasoning') };
+    return keep && own && index > mark ? message : { ...message, parts: message.parts.filter((part) => part.type !== 'reasoning') };
   });
 }
 

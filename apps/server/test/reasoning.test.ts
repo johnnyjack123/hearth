@@ -41,6 +41,13 @@ describe('reasoning of earlier replies', () => {
     const messages = [ask('u1'), reply('a1', current.modelId), ask('u2', true), reply('a2', current.modelId), ask('u3')];
     expect(reasoningOf(withReasoning(messages, current))).toEqual([false, false, false, true, false]);
   });
+
+  it('goes entirely when the user switched it off, the answers stay', () => {
+    const messages = [ask('u1'), reply('a1', current.modelId), ask('u2'), reply('a2', current.modelId), ask('u3')];
+    const kept = withReasoning(messages, current, false);
+    expect(reasoningOf(kept)).toEqual([false, false, false, false, false]);
+    expect(kept[3]?.parts.some((part) => part.type === 'text')).toBe(true);
+  });
 });
 
 describe('reasoning in a chat', () => {
@@ -91,5 +98,23 @@ describe('reasoning in a chat', () => {
     });
     expect(await send(id, 'mock-1')).toContain('Erst nachdenken.');
     expect(await send(id, 'mock-2')).not.toContain('Erst nachdenken.');
+  });
+
+  it('stays out when the user switched earlier reasoning off', async () => {
+    const { id } = (await (await server.request('POST', '/api/conversations', { cookie, body: {} })).json()) as ConversationSummary;
+    await saveMessage(server.database.db, id, { id: 'u0', role: 'user', parts: [{ type: 'text', text: 'Frage' }], metadata: { createdAt: 1 } });
+    await saveMessage(server.database.db, id, {
+      id: 'a0',
+      role: 'assistant',
+      parts: [
+        { type: 'reasoning', text: 'Erst nachdenken.' },
+        { type: 'text', text: 'Antwort.' },
+      ],
+      metadata: { createdAt: 2, modelId: 'mock-1', credentialId: credential.id },
+    });
+    expect((await server.request('PATCH', '/api/features', { cookie, body: { keepReasoning: false } })).status).toBe(200);
+    const prompt = await send(id, 'mock-1');
+    expect(prompt).not.toContain('Erst nachdenken.');
+    expect(prompt).toContain('Antwort.');
   });
 });
