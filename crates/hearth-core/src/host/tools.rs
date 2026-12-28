@@ -300,11 +300,38 @@ pub fn edit(
     }
     let original = String::from_utf8(bytes)
         .map_err(|_| ToolError::new(format!("{shown} is not UTF-8 text.")))?;
+    let (result, summary) = apply(&original, edits, shown)?;
+    if result.len() > WRITE_BYTES {
+        return Err(ToolError::new(format!(
+            "The result would be larger than {WRITE_BYTES} bytes."
+        )));
+    }
+    guard
+        .write(path, &result)
+        .map_err(|error| ToolError::guard(shown, &error))?;
+    Ok(format!("Edited {shown}:\n{summary}"))
+}
+
+/// The text of a file after `edits`, and one line per replacement for the
+/// model: the work of [`edit`] without the file, so the rules can judge
+/// the result before it is written (`package.json`).
+///
+/// # Errors
+///
+/// No edits, a passage missing or ambiguous, overlaps.
+pub fn apply(
+    original: &str,
+    edits: &[Replacement],
+    shown: &str,
+) -> Result<(String, String), ToolError> {
+    if edits.is_empty() {
+        return Err(ToolError::new("No edits given."));
+    }
     let crlf = original.contains("\r\n");
     let text = if crlf {
         original.replace("\r\n", "\n")
     } else {
-        original.clone()
+        original.to_owned()
     };
 
     let mut spans: Vec<(usize, usize, &str)> = Vec::new();
@@ -358,15 +385,7 @@ pub fn edit(
     } else {
         result
     };
-    if result.len() > WRITE_BYTES {
-        return Err(ToolError::new(format!(
-            "The result would be larger than {WRITE_BYTES} bytes."
-        )));
-    }
-    guard
-        .write(path, &result)
-        .map_err(|error| ToolError::guard(shown, &error))?;
-    Ok(format!("Edited {shown}:\n{summary}"))
+    Ok((result, summary))
 }
 
 /// Lists a folder: folders with `/`, files with their size.

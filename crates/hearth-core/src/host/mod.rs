@@ -418,24 +418,40 @@ fn reach(
 }
 
 /// Whether `call` writes install scripts or git hook settings into the
-/// `package.json` at `path`.
-fn package_hooks(guard: Option<&FileGuard>, call: &ToolCall, path: &Path) -> bool {
+/// `package.json` at `path`; the error is the answer to the model for edits
+/// that do not apply to the file.
+fn package_hooks(
+    guard: Option<&FileGuard>,
+    call: &ToolCall,
+    path: &Path,
+    shown: &str,
+) -> Result<bool, String> {
     let is_package = path
         .file_name()
         .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("package.json"));
     if !is_package {
-        return false;
+        return Ok(false);
     }
+    // Unreadable counts as new: any install script then asks.
+    let old = guard.and_then(|guard| guard.read_to_string(path).ok());
     match call {
-        ToolCall::Write { content, .. } => {
-            // Unreadable counts as new: any install script then asks.
-            let old = guard.and_then(|guard| guard.read_to_string(path).ok());
-            crate::review::package_json_runs_code(old.as_deref(), content)
+        ToolCall::Write { content, .. } => Ok(crate::review::package_json_runs_code(
+            old.as_deref(),
+            content,
+        )),
+        // Judged by what the file becomes, not by the new text: `husky`
+        // to `husky && …` changes `prepare` without naming it, and so does
+        // a key renamed by a few letters (security review 28.12., finding
+        // 4). An unreadable file asks; edits that do not apply fail now as
+        // they would when run.
+        ToolCall::Edit { edits, .. } => {
+            let Some(old) = old else {
+                return Ok(true);
+            };
+            let (new, _) = tools::apply(&old, edits, shown).map_err(|error| error.0)?;
+            Ok(crate::review::package_json_runs_code(Some(&old), &new))
         }
-        ToolCall::Edit { edits, .. } => edits
-            .iter()
-            .any(|edit| crate::review::mentions_package_hooks(&edit.new_text)),
-        _ => false,
+        _ => Ok(false),
     }
 }
 
@@ -676,14 +692,16 @@ impl Session {
             // `package.json` is the model's to write, but not its scripts
             // that npm runs by itself or its git hook settings (review of
             // 3.12., finding 11).
-            Verdict::Free
-                if access == Access::Write
-                    && package_hooks(self.files.as_ref().ok(), call, &resolved.path) =>
-            {
-                Plan::Ask(Request::Write {
-                    path: resolved.path.display().to_string(),
-                    reason: "protected".to_owned(),
-                })
+            Verdict::Free if access == Access::Write => {
+                let files = self.files.as_ref().ok();
+                match package_hooks(files, call, &resolved.path, &resolved.display()) {
+                    Ok(true) => Plan::Ask(Request::Write {
+                        path: resolved.path.display().to_string(),
+                        reason: "protected".to_owned(),
+                    }),
+                    Ok(false) => Plan::Run,
+                    Err(text) => Plan::Refuse(text),
+                }
             }
             Verdict::Free => Plan::Run,
             Verdict::Deny(reason) => Plan::Refuse(refusal(&resolved.display(), &reason)),

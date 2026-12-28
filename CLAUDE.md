@@ -256,6 +256,7 @@ VM-Befehle für den Nutzer: nach `hearth vmd install` einfach `hearth vmd start|
   - Startdateien außerhalb des Projekts schreiben (`STARTUP_PATHS` unter dem Home-Ordner).
   - Ein `.env` im Projekt schreiben fragt (aus der Vorlage anlegen ist normal).
   - `Session::plan` lehnt Befehle ab, deren Wörter ein Geheimnis nennen (`secret_mentions`; in Befehlen zählen `*.env` und Endungen hinter einem Punkt im Stamm nicht, sonst träfe es `process.env` und `jq .data.key`).
+  - `edit` an `package.json` fragt nach dem Ergebnis der Ersetzungen, nicht nach dem Text von `newText` (Prüfung 28.12., Fund 4, `tools::apply`); passen die Ersetzungen nicht, lehnt schon `plan` ab.
   - Neue Regeln brauchen einen Test in `host/tests.rs`, auch gegen Fehlalarme.
 - **Jev bewertet Befehle** (`helpers/command.ts`, Zweck `command` in `usage.helpers`). `createHostTools` fragt Jev vor dem Senden, nur wenn `device.jevReview` an ist und der Nutzer Hilfsmodelle hat. Die Bewertung geht als `assessment` an `host.call`, nur an Geräte ab Protokoll 12: Ältere packen unbekannte Felder in den Werkzeugaufruf. Der Server hängt sie selbst an die Rückfrage-Karte und speichert sie als `commandAssessment` am Werkzeugteil. Nicht `assessment`, das ist Jevs Meinung zu Prompt-Injection-Warnungen. Auf dem Rechner `host::Assessment` (Prozent), ab `HIGH_DANGER_PERCENT` = 75 ohne „für diesen Chat“; sie nimmt nur Möglichkeiten weg.
 - **Freigaben „für diesen Chat“** haben IDs (`host::Grant`, Art `command`/`folder`/`file`).

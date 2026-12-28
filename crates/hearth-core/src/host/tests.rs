@@ -1054,3 +1054,52 @@ fn grep_stops_within_its_budget() {
         "{small}"
     );
 }
+
+#[test]
+fn edits_of_package_json_are_judged_by_what_the_file_becomes() {
+    // Security review 28.12., finding 4: an edit's new text alone did not
+    // show that it changed an install script.
+    let f = Fixture::new();
+    fs::write(
+        f.root.join("package.json"),
+        "{\n  \"scripts\": {\n    \"prepare\": \"husky\",\n    \"test\": \"vitest\"\n  }\n}\n",
+    )
+    .unwrap();
+    let s = f.session();
+    let edit = |old: &str, new: &str| ToolCall::Edit {
+        path: "package.json".to_owned(),
+        edits: vec![Replacement {
+            old_text: old.to_owned(),
+            new_text: new.to_owned(),
+        }],
+    };
+    let protected = |plan: Plan| matches!(plan, Plan::Ask(Request::Write { ref reason, .. }) if reason == "protected");
+
+    // `prepare` changes without its name in the new text.
+    assert!(protected(
+        s.plan(&edit("\"husky\"", "\"husky && node x.js\""))
+    ));
+    // Ordinary scripts change freely.
+    assert_eq!(s.plan(&edit("\"vitest\"", "\"vitest run\"")), Plan::Run);
+    assert_eq!(
+        s.plan(&edit(
+            "\"test\": \"vitest\"",
+            "\"test\": \"vitest\",\n    \"lint\": \"eslint\""
+        )),
+        Plan::Run
+    );
+
+    // A key written under another name first, then renamed.
+    let decoy = "{\"scripts\":{\"xpostinstall\":\"node x.js\"}}";
+    assert_eq!(s.plan(&write("package.json", decoy)), Plan::Run);
+    assert!(!run(&s, &write("package.json", decoy)).is_error);
+    assert!(protected(s.plan(&edit("xpostinstall", "postinstall"))));
+    assert!(protected(
+        s.plan(&edit("\"xpostinstall\"", "\"post\\u0069nstall\""))
+    ));
+    // An edit that does not fit the file fails now, as it would when run.
+    assert!(matches!(
+        s.plan(&edit("nowhere", "postinstall")),
+        Plan::Refuse(_)
+    ));
+}
