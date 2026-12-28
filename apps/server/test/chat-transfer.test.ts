@@ -464,6 +464,64 @@ describe.each(DIALECTS)('chat export and import into %s', (kind) => {
     expect(list).toHaveLength(3);
   });
 
+  it('takes no import slot while a chat is still on its way (re-check of the security review 28.12., hint 5)', async () => {
+    const id = await sourceChat();
+    const chat = (await exported(source, alice, [id])).chats[0] as ExportedChat;
+    const code = async (response: Response) => ((await response.json()) as { error: { code: string } }).error.code;
+    // Chats whose bytes stop coming after the first few; `reached` once the route reads them.
+    const stalled: { reached: boolean; controller?: ReadableStreamDefaultController<Uint8Array>; response?: Promise<Response> }[] = [];
+    const sendSlowly = (cookie: string) => {
+      const entry: (typeof stalled)[number] = { reached: false };
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            if (!entry.reached) {
+              entry.reached = true;
+              entry.controller = controller;
+              controller.enqueue(new TextEncoder().encode('{"chat":'));
+            }
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      // With its length, so the body limit hands the request on unread.
+      entry.response = Promise.resolve(
+        target.app.request(
+          new Request(`${ORIGIN}/api/transfer/chats`, {
+            method: 'POST',
+            headers: { origin: ORIGIN, cookie, 'content-type': 'application/json', 'content-length': '100000' },
+            body,
+            duplex: 'half',
+          } as RequestInit),
+        ),
+      );
+      stalled.push(entry);
+    };
+
+    // Two other accounts start sending and stop: Bob's import still goes in.
+    sendSlowly(await target.signUp('carol@example.com'));
+    sendSlowly(await target.signUp('dave@example.com'));
+    await eventually(async () => stalled.every((entry) => entry.reached));
+    expect((await bringIn(chat)).status).toBe(201);
+
+    // An account sends two chats at a time at most.
+    sendSlowly(bob);
+    sendSlowly(bob);
+    await eventually(async () => stalled.every((entry) => entry.reached));
+    const third = await bringIn(chat);
+    expect(third.status).toBe(429);
+    expect(await code(third)).toBe('import_busy');
+
+    // Bodies that end broken fail and free their places.
+    for (const entry of stalled) {
+      entry.controller?.close();
+    }
+    for (const entry of stalled) {
+      expect((await entry.response)?.status).toBe(400);
+    }
+    expect((await bringIn(chat)).status).toBe(201);
+  });
+
   it('marks imported messages, so nothing in them grants a right here', async () => {
     const id = await sourceChat();
     const chat = (await exported(source, alice, [id])).chats[0] as ExportedChat;

@@ -22,6 +22,13 @@ export const DEFAULT_IMPORT_MB_PER_DAY = 512;
  */
 export const MAX_PARALLEL_IMPORTS = 2;
 
+/**
+ * Chats an account may send at the same time. Each is read into memory
+ * (up to `MAX_IMPORT_CHAT_BYTES`) before it waits for a slot of
+ * {@link MAX_PARALLEL_IMPORTS}; the browser sends one at a time.
+ */
+export const MAX_SENDS_PER_ACCOUNT = 2;
+
 /** Accounts kept at most; beyond this, counts of earlier days go first. */
 const MAX_ACCOUNTS = 10_000;
 
@@ -31,6 +38,7 @@ const MAX_ACCOUNTS = 10_000;
  */
 export class ImportQuota {
   readonly #running = new Set<string>();
+  readonly #sending = new Map<string, number>();
   readonly #used = new Map<string, { day: string; bytes: number }>();
 
   /**
@@ -43,7 +51,40 @@ export class ImportQuota {
   ) {}
 
   /**
-   * Starts an import of an account, before its body is read: one at a time
+   * Starts receiving a chat of an account, before its body is read: at
+   * most {@link MAX_SENDS_PER_ACCOUNT} per account. It takes none of the
+   * server's slots, so a client that sends slowly holds up only its own
+   * account (re-check of the security review 28.12., hint 5); reading
+   * ends at the body limit or at the Node server's request timeout.
+   *
+   * @param userId - The account.
+   * @returns Ends the request; calling it again does nothing.
+   * @throws {HttpError} 429 `import_busy` while the account sends as many
+   *   chats as it may.
+   */
+  receive(userId: string): () => void {
+    const sending = this.#sending.get(userId) ?? 0;
+    if (sending >= MAX_SENDS_PER_ACCOUNT) {
+      throw new HttpError(429, 'import_busy', 'Another import is running; try again in a moment');
+    }
+    this.#sending.set(userId, sending + 1);
+    let ended = false;
+    return () => {
+      if (ended) {
+        return;
+      }
+      ended = true;
+      const left = (this.#sending.get(userId) ?? 1) - 1;
+      if (left > 0) {
+        this.#sending.set(userId, left);
+      } else {
+        this.#sending.delete(userId);
+      }
+    };
+  }
+
+  /**
+   * Starts an import of an account, once its body is read: one at a time
    * per account, {@link MAX_PARALLEL_IMPORTS} on the server.
    *
    * @param userId - The account.
