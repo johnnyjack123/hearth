@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { callDollars, type CallTokens, countsTokensOnly, googleModel, meterUsage, OutputMeter, type UsageProtocol } from '../src/llm-usage.ts';
+import {
+  boundDollars,
+  callBound,
+  callDollars,
+  type CallTokens,
+  countsTokensOnly,
+  FALLBACK_OUTPUT_TOKENS,
+  googleModel,
+  meterUsage,
+  OutputMeter,
+  type UsageProtocol,
+} from '../src/llm-usage.ts';
 
 /** Runs `parts` through the meter, as the provider sends them, and returns what it reported. */
 async function metered(protocol: UsageProtocol, stream: boolean, parts: string[]): Promise<{ tokens: CallTokens | null; text: string }> {
@@ -116,5 +127,56 @@ describe('what the model wrote in an answer without usage (security review 28.12
     expect(written(false, [JSON.stringify({ choices: [{ message: { content: 'x'.repeat(30) } }], usage: null })])).toBe(10);
     expect(written(false, ['{"candidates":[{"content":{"parts":[{"text":"abc'])).toBe(48 / 3);
     expect(written(true, [])).toBe(0);
+  });
+});
+
+describe('the most a call through the pass-through can cost (re-check of the security review 28.12., finding 1)', () => {
+  const plain = { contextWindow: 10_000, maxOutput: 4_000, reasoning: false, input: 2, output: 8 };
+  const bound = (path: string, request: Record<string, unknown>, pricing: Parameters<typeof callBound>[4] = plain, protocol: Parameters<typeof callBound>[0] = 'openai') =>
+    callBound(protocol, path, request, JSON.stringify(request), pricing);
+
+  it('counts the input from the request, in bytes, at most the context window', () => {
+    const request = { model: 'm', messages: [{ role: 'user', content: 'x'.repeat(3_000) }] };
+    expect(bound('chat/completions', request).input).toBe(Math.ceil(JSON.stringify(request).length / 3));
+    // A character of Chinese is about a token.
+    const chinese = { model: 'm', messages: [{ role: 'user', content: '\u{4F60}'.repeat(3_000) }] };
+    expect(bound('chat/completions', chinese).input).toBeGreaterThanOrEqual(3_000);
+    expect(bound('chat/completions', { messages: 'x'.repeat(90_000) }).input).toBe(10_000);
+    // What the provider kept from earlier calls counts as a full window.
+    expect(bound('responses', { model: 'm', input: 'Hallo', previous_response_id: 'resp_1' }).input).toBe(10_000);
+    expect(bound('responses', { model: 'm', input: 'Hallo', previous_response_id: 'resp_1' }, null).input).toBe(200_000);
+  });
+
+  it('trusts the longest answer a call asks for only for models that do not think', () => {
+    expect(bound('chat/completions', { max_tokens: 500 }).output).toBe(500);
+    expect(bound('chat/completions', { max_tokens: 500, max_completion_tokens: 900 }).output).toBe(900);
+    expect(bound('responses', { max_output_tokens: 300 }).output).toBe(300);
+    expect(bound('messages', { max_tokens: 700 }, plain, 'anthropic').output).toBe(700);
+    expect(bound('models/m:generateContent', { generationConfig: { maxOutputTokens: 600 } }, plain, 'google').output).toBe(600);
+    // Never more than the model writes.
+    expect(bound('chat/completions', { max_tokens: 50_000 }).output).toBe(4_000);
+    // Asked for in a way not every provider reads, or not at all: the longest the model writes.
+    expect(bound('chat/completions', {}).output).toBe(4_000);
+    expect(bound('chat/completions', { max_completion_tokens: 500 }).output).toBe(4_000);
+    expect(bound('chat/completions', { MAX_TOKENS: 500 }).output).toBe(4_000);
+    expect(bound('chat/completions', { max_tokens: '500' }).output).toBe(4_000);
+    // A model that thinks may think past what was asked for.
+    expect(bound('chat/completions', { max_tokens: 500 }, { ...plain, reasoning: true }).output).toBe(4_000);
+    expect(bound('chat/completions', { max_tokens: 500 }, { input: 2, output: 8 }).output).toBe(FALLBACK_OUTPUT_TOKENS);
+    expect(bound('chat/completions', { max_tokens: 50_000 }, null).output).toBe(50_000);
+    expect(bound('embeddings', { input: 'Hallo' }).output).toBe(0);
+  });
+
+  it('counts every answer a call asks for', () => {
+    expect(bound('chat/completions', { max_tokens: 500, n: 3 }).output).toBe(1_500);
+    expect(bound('completions', { max_tokens: 500, Best_Of: 4 }).output).toBe(2_000);
+    expect(bound('models/m:generateContent', { generationConfig: { maxOutputTokens: 600, candidateCount: 2 } }, plain, 'google').output).toBe(1_200);
+  });
+
+  it('prices the bound, and what passed by if that was more', () => {
+    const call = { input: 1_000, output: 500 };
+    expect(boundDollars(plain, call)).toBeCloseTo((1_000 * 2 + 500 * 8) / 1_000_000, 12);
+    expect(boundDollars(plain, call, 2_000)).toBeCloseTo((1_000 * 2 + 2_000 * 8) / 1_000_000, 12);
+    expect(boundDollars(null, call)).toBe(0);
   });
 });
