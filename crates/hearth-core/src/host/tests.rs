@@ -1055,6 +1055,196 @@ fn grep_stops_within_its_budget() {
     );
 }
 
+fn grep_in(path: Option<&str>, pattern: &str) -> ToolCall {
+    ToolCall::Grep {
+        pattern: pattern.to_owned(),
+        path: path.map(str::to_owned),
+        glob: None,
+        ignore_case: false,
+        literal: true,
+    }
+}
+
+fn find_in(path: Option<&str>, pattern: &str) -> ToolCall {
+    ToolCall::Find {
+        pattern: pattern.to_owned(),
+        path: path.map(str::to_owned),
+    }
+}
+
+/// A home folder with hearth's configuration in it, a project below it
+/// and a needle in each.
+struct Home {
+    _tmp: tempfile::TempDir,
+    home: PathBuf,
+    hearth: PathBuf,
+    project: PathBuf,
+    /// A configuration hearth does not know as its own (`HEARTH_HOME`).
+    other: PathBuf,
+}
+
+impl Home {
+    fn new() -> Self {
+        let tmp = crate::files::testing::test_dir();
+        let home = tmp.path().join("home");
+        let hearth = home.join(".hearth");
+        let project = home.join("code").join("demo");
+        let other = tmp.path().join("other-home");
+        fs::create_dir_all(hearth.join("projects")).unwrap();
+        fs::create_dir_all(project.join("design")).unwrap();
+        fs::create_dir_all(other.join(".hearth")).unwrap();
+        fs::write(hearth.join("tokens.json"), "{\"needle\": \"device\"}\n").unwrap();
+        fs::write(hearth.join("projects").join("demo.toml"), "needle = 1\n").unwrap();
+        fs::write(home.join("notes.txt"), "a needle at home\n").unwrap();
+        // Design tokens, no secret.
+        fs::write(
+            project.join("design").join("tokens.json"),
+            "{\"needle\": \"#fff\"}\n",
+        )
+        .unwrap();
+        fs::write(other.join(".hearth").join("tokens.json"), "needle\n").unwrap();
+        Home {
+            _tmp: tmp,
+            home,
+            hearth,
+            project,
+            other,
+        }
+    }
+
+    fn session(&self, root: &Path) -> Session {
+        let policy = Policy::new(root, std::slice::from_ref(&self.hearth), false).unwrap();
+        Session::new(policy, Shell::detect())
+    }
+}
+
+#[test]
+fn searches_through_an_allowed_folder_pass_hearths_folders_by() {
+    // Security review 28.12., finding 3: once the user allowed `~`, grep,
+    // find and list went through hearth's configuration in it.
+    let h = Home::new();
+    let s = h.session(&h.project);
+    let home = h.home.display().to_string();
+    // `execute` runs what the user approved; these asked first.
+    assert!(matches!(
+        s.plan(&grep_in(Some(home.as_str()), "needle")),
+        Plan::Ask(_)
+    ));
+
+    let hits = run(&s, &grep_in(Some(home.as_str()), "needle"));
+    assert!(!hits.is_error, "{}", hits.text);
+    assert!(hits.text.contains("notes.txt"), "{}", hits.text);
+    assert!(hits.text.contains("tokens.json"), "{}", hits.text);
+    assert!(!hits.text.contains(".hearth"), "{}", hits.text);
+    assert!(!hits.text.contains("device"), "{}", hits.text);
+
+    let found = run(&s, &find_in(Some(home.as_str()), "*.*"));
+    assert!(found.text.contains("notes.txt"), "{}", found.text);
+    assert!(found.text.contains("design"), "{}", found.text);
+    assert!(!found.text.contains(".hearth"), "{}", found.text);
+    assert!(!found.text.contains("demo.toml"), "{}", found.text);
+
+    let listed = run(&s, &ToolCall::List { path: Some(home) });
+    assert!(listed.text.contains("code/"), "{}", listed.text);
+    assert!(!listed.text.contains(".hearth"), "{}", listed.text);
+
+    // Named directly, it is refused also when run without a plan.
+    let hearth = h.hearth.display().to_string();
+    for call in [
+        ToolCall::List {
+            path: Some(hearth.clone()),
+        },
+        grep_in(Some(hearth.as_str()), "needle"),
+        find_in(Some(hearth.as_str()), "*"),
+        read(&h.hearth.join("tokens.json").display().to_string()),
+    ] {
+        let out = run(&s, &call);
+        assert!(out.is_error, "{call:?}: {}", out.text);
+        assert!(!out.text.contains("device"), "{}", out.text);
+    }
+}
+
+#[test]
+fn a_project_that_holds_hearths_folder_keeps_it_closed() {
+    // A project in the home folder (dotfiles) holds `~/.hearth`.
+    let h = Home::new();
+    let s = h.session(&h.home);
+    let hits = run(&s, &grep_in(None, "needle"));
+    assert!(hits.text.contains("notes.txt"), "{}", hits.text);
+    assert!(hits.text.contains("design/tokens.json"), "{}", hits.text);
+    assert!(!hits.text.contains(".hearth"), "{}", hits.text);
+    let found = run(&s, &find_in(None, "*.toml"));
+    assert!(!found.text.contains("demo.toml"), "{}", found.text);
+    let listed = run(&s, &ToolCall::List { path: None });
+    assert!(listed.text.contains("notes.txt"), "{}", listed.text);
+    assert!(!listed.text.contains(".hearth"), "{}", listed.text);
+    for path in [".hearth/tokens.json", ".hearth/projects/demo.toml"] {
+        assert!(matches!(s.plan(&read(path)), Plan::Refuse(_)), "{path}");
+        assert!(run(&s, &read(path)).is_error, "{path}");
+    }
+    assert!(matches!(s.plan(&write(".hearth/x", "x")), Plan::Refuse(_)));
+    assert!(run(&s, &write(".hearth/x", "x")).is_error);
+    assert!(!h.hearth.join("x").exists());
+}
+
+#[test]
+fn the_device_token_is_a_secret_also_where_hearth_does_not_know_it() {
+    let h = Home::new();
+    let s = h.session(&h.project);
+    let token = h.other.join(".hearth").join("tokens.json");
+    assert!(matches!(
+        s.plan(&read(&token.display().to_string())),
+        Plan::Refuse(_)
+    ));
+    let other = h.other.display().to_string();
+    let hits = run(&s, &grep_in(Some(other.as_str()), "needle"));
+    assert!(hits.text.contains("No matches."), "{}", hits.text);
+    assert!(hits.text.contains("look like secrets"), "{}", hits.text);
+    assert!(
+        commands_name_no_secret(&s, "cat ~/.hearth/tokens.json").is_err(),
+        "the command names the token"
+    );
+    // Design tokens and the like stay ordinary files.
+    assert!(!policy::is_secret("design/tokens.json"));
+    assert!(!policy::is_secret("/home/a/app/tokens.json"));
+    assert_eq!(s.plan(&read("design/tokens.json")), Plan::Run);
+    assert!(commands_name_no_secret(&s, "cat design/tokens.json").is_ok());
+}
+
+/// Whether the session refuses `command` for naming a secret.
+fn commands_name_no_secret(s: &Session, command: &str) -> Result<(), String> {
+    match s.plan(&shell(command)) {
+        Plan::Refuse(text) => Err(text),
+        _ => Ok(()),
+    }
+}
+
+#[test]
+fn closed_folders_below_a_folder_become_deny_patterns() {
+    let h = Home::new();
+    let policy = Policy::new(&h.project, std::slice::from_ref(&h.hearth), false).unwrap();
+    let home = crate::paths::canonical(&h.home).unwrap();
+    let patterns = policy.closed_below(&home);
+    assert!(patterns.iter().any(|p| p == "/.hearth"), "{patterns:?}");
+    // Nothing below the project, nor below a folder beside hearth's.
+    assert!(
+        policy
+            .closed_below(&crate::paths::canonical(&h.project).unwrap())
+            .iter()
+            .all(|p| p != "/.hearth")
+    );
+    let other = crate::paths::canonical(&h.other).unwrap();
+    assert!(
+        policy
+            .closed_below(&other)
+            .iter()
+            .all(|p| !p.contains("hearth"))
+    );
+    assert!(policy.refuses_read(&crate::paths::canonical(&h.hearth).unwrap()));
+    assert!(!policy.refuses_read(&home));
+    assert!(!policy.refuses_read(&home.join("notes.txt")));
+}
+
 #[test]
 fn edits_of_package_json_are_judged_by_what_the_file_becomes() {
     // Security review 28.12., finding 4: an edit's new text alone did not

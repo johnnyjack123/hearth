@@ -68,7 +68,7 @@ impl ToolError {
                 "is outside what this call may touch".to_owned()
             }
             Code::DeniedByPattern => {
-                "is version control (.git); use git commands instead".to_owned()
+                "is closed to the tools (version control, hearth's or the system's folders); use git commands for .git".to_owned()
             }
             Code::LinkInPath => "is a link, which the tools do not follow".to_owned(),
             _ => format!("failed: {error}"),
@@ -357,13 +357,18 @@ impl Request {
     }
 }
 
-/// The tools' guard of a session in `root`: reading, creating and changing
-/// files in the project. No tool deletes or moves anything (commands do,
-/// with the user's approval), and `.git` stays out: the model has git for
-/// that, and a hook written there would run on the next commit.
-fn project_guard(root: &Path) -> std::result::Result<FileGuard, String> {
+/// The tools' guard for the project of `policy`: reading, creating and
+/// changing files in the project. No tool deletes or moves anything
+/// (commands do, with the user's approval), and `.git` stays out: the model
+/// has git for that, and a hook written there would run on the next
+/// commit. hearth's own folders and the system's stay out too, where the
+/// project holds them (a project in the home folder holds `~/.hearth`).
+fn project_guard(policy: &Policy) -> std::result::Result<FileGuard, String> {
+    let root = policy.root();
     let guard = FileGuard::new();
-    let options = RootOptions::new(Perms::READ | Perms::CREATE | Perms::MODIFY).deny([".git"]);
+    let options = RootOptions::new(Perms::READ | Perms::CREATE | Perms::MODIFY)
+        .deny([".git".to_owned()])
+        .deny(policy.closed_below(root));
     guard
         .add_root_with(root, options)
         .map(|_| guard)
@@ -375,16 +380,36 @@ fn project_guard(root: &Path) -> std::result::Result<FileGuard, String> {
         })
 }
 
+/// A path outside the project the tools' guard reaches for one call;
+/// taken out of the guard again when dropped.
+struct Reach {
+    guard: FileGuard,
+    name: String,
+}
+
+impl Drop for Reach {
+    fn drop(&mut self) {
+        let _ = self.guard.remove_root(&self.name);
+    }
+}
+
 /// Lets the tools' guard reach `resolved` for one call. The project folder
 /// is in it already; a path outside it, which the rules allowed or the user
-/// approved before `execute` runs, is added until the returned grant drops:
-/// the file or folder itself to read, an existing file to change, else its
-/// nearest existing folder to create it (with missing folders) in.
+/// approved before `execute` runs, is added until the returned [`Reach`]
+/// drops: the file or folder itself to read, an existing file to change,
+/// else its nearest existing folder to create it (with missing folders) in.
+///
+/// hearth's own folders and the system's below that path stay out (deny
+/// patterns): allowing `~` once let `grep` and `find` walk into
+/// `~/.hearth` (security review 28.12., finding 3). The guard resolves the
+/// path itself; if a link swapped in meanwhile put it where the rules say
+/// no, or where other folders would need closing, the call fails.
 fn reach(
     guard: &FileGuard,
+    policy: &Policy,
     resolved: &Resolved,
     access: Access,
-) -> Result<Option<fsguard::Grant>, ToolError> {
+) -> Result<Option<Reach>, ToolError> {
     let path = &resolved.path;
     let op = match access {
         Access::Read => Op::Read,
@@ -411,10 +436,28 @@ fn reach(
         Access::Write if &target == path => Perms::READ | Perms::MODIFY,
         Access::Write => Perms::READ | Perms::CREATE,
     };
-    guard
-        .grant(&target, perms)
-        .map(Some)
-        .map_err(|error| ToolError::guard(&shown, &error))
+    let closed = policy.closed_below(&target);
+    let options = RootOptions::new(perms).deny(closed.clone());
+    let name = guard
+        .add_root_with(&target, options)
+        .map_err(|error| ToolError::guard(&shown, &error))?;
+    let reach = Reach {
+        guard: guard.clone(),
+        name,
+    };
+    let root = guard
+        .roots()
+        .into_iter()
+        .find(|(name, ..)| *name == reach.name)
+        .map(|(_, root, _)| root);
+    match root {
+        Some(root) if !policy.refuses_read(&root) && policy.closed_below(&root) == closed => {
+            Ok(Some(reach))
+        }
+        _ => Err(ToolError::new(format!(
+            "{shown} changed while hearth checked it; call again."
+        ))),
+    }
 }
 
 /// Whether `call` writes install scripts or git hook settings into the
@@ -588,18 +631,21 @@ pub struct Session {
     policy: Policy,
     shell: Shell,
     grants: Vec<Grant>,
-    /// The file guard of the tools, apart from the program's own: the
-    /// project folder, and for one call at a time a path outside it that
-    /// the rules allow or the user approved. hearth's own folders are never
-    /// in it, also when the program around it may reach them; so the rules
-    /// are not the only thing between the model and those files.
+    /// A file guard for the project folder alone, apart from the
+    /// program's own, for [`Session::plan`] to read with. Calls get a
+    /// guard of their own ([`project_guard`]), with a path outside the
+    /// project for that call alone ([`reach`]): a guard shared by the calls
+    /// of a chat let one call use what another was allowed. hearth's own
+    /// folders and the system's are never in any of them, also when the
+    /// program around them may reach those; so the rules are not the only
+    /// thing between the model and those files.
     files: std::result::Result<FileGuard, String>,
 }
 
 impl Session {
     /// A session with these rules and this shell.
     pub fn new(policy: Policy, shell: Shell) -> Self {
-        let files = project_guard(policy.root());
+        let files = project_guard(&policy);
         Session {
             policy,
             shell,
@@ -771,10 +817,11 @@ impl Session {
         if let ToolCall::Shell { command, timeout } = call {
             return self.run_command(command, *timeout, cancel);
         }
-        let guard = match &self.files {
+        let guard = match project_guard(&self.policy) {
             Ok(guard) => guard,
-            Err(error) => return Output::error(error.clone()),
+            Err(error) => return Output::error(error),
         };
+        let guard = &guard;
         let result = match call {
             ToolCall::Shell { .. } => unreachable!("handled above"),
             ToolCall::Read {
@@ -782,23 +829,23 @@ impl Session {
                 offset,
                 limit,
             } => self.resolved(path).and_then(|r| {
-                let _call = reach(guard, &r, Access::Read)?;
+                let _call = reach(guard, &self.policy, &r, Access::Read)?;
                 tools::read(guard, &r.path, &r.display(), *offset, *limit)
             }),
             ToolCall::Write { path, content } => self.checked(path, Access::Write).and_then(|r| {
-                let _call = reach(guard, &r, Access::Write)?;
+                let _call = reach(guard, &self.policy, &r, Access::Write)?;
                 tools::write(guard, &r.path, &r.display(), content)
             }),
             ToolCall::Edit { path, edits } => self.checked(path, Access::Write).and_then(|r| {
-                let _call = reach(guard, &r, Access::Write)?;
+                let _call = reach(guard, &self.policy, &r, Access::Write)?;
                 tools::edit(guard, &r.path, &r.display(), edits)
             }),
             ToolCall::List { path } => self.folder(path.as_deref()).and_then(|r| {
-                let _call = reach(guard, &r, Access::Read)?;
+                let _call = reach(guard, &self.policy, &r, Access::Read)?;
                 tools::list(guard, &r.path, &r.display())
             }),
             ToolCall::Find { pattern, path } => self.folder(path.as_deref()).and_then(|r| {
-                let _call = reach(guard, &r, Access::Read)?;
+                let _call = reach(guard, &self.policy, &r, Access::Read)?;
                 tools::find(guard, &self.policy, &r.path, pattern)
             }),
             ToolCall::Grep {
@@ -808,7 +855,7 @@ impl Session {
                 ignore_case,
                 literal,
             } => self.folder(path.as_deref()).and_then(|r| {
-                let _call = reach(guard, &r, Access::Read)?;
+                let _call = reach(guard, &self.policy, &r, Access::Read)?;
                 let options = tools::GrepOptions {
                     glob: glob.clone(),
                     ignore_case: *ignore_case,
@@ -838,9 +885,11 @@ impl Session {
         }
     }
 
+    /// The folder of `list`, `find` and `grep`, checked again like
+    /// [`Session::checked`].
     fn folder(&self, path: Option<&str>) -> Result<Resolved, ToolError> {
         match path {
-            Some(path) => self.policy.resolve(path),
+            Some(path) => self.checked(path, Access::Read),
             None => Ok(Resolved {
                 path: self.policy.root().to_owned(),
                 relative: Some(String::new()),
