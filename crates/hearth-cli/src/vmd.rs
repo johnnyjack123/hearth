@@ -1169,37 +1169,20 @@ fn install_elevated(
     // nothing is created, changed or written while it holds links or
     // belongs to someone else.
     vmd::check_service_root(&root, Some(sid), true)?;
-    // Registered only after that check, which looks before anything is
-    // made: folders and files of the service are created there, and
-    // vmd.toml, containers.conf and the machine's JSON replaced on an
-    // update. Nothing is deleted or moved.
+    // The folder itself first, so nobody adds anything while the rest runs:
+    // created locked, or locked through a handle that refuses a link put
+    // there since the check (security review 28.12., finding 11).
+    vmd::lock_service_root(&root, sid)?;
+    log.line(tr(
+        "✓ Datenordner gesperrt: nur Administratoren schreiben hinein",
+        "✓ Data folder locked: only administrators write into it",
+    ));
+    // Registered only after the lock: folders and files of the service
+    // are created there, and vmd.toml, containers.conf and the machine's
+    // JSON replaced on an update. Nothing is deleted or moved.
     files::allow_created(&root, Perms::CREATE | Perms::MODIFY)?;
     files::ensure_dir(&vmd::service_dir())?;
     let icacls = system32("icacls.exe");
-    // The folder itself first, so nobody adds anything while the rest runs.
-    step(
-        log,
-        tr("Datenordner gesperrt", "Data folder locked"),
-        Command::new(&icacls)
-            .arg(&root)
-            .args(["/setowner", "*S-1-5-32-544", "/C", "/Q"]),
-    )?;
-    step(
-        log,
-        tr(
-            "Nur Administratoren schreiben in den Datenordner",
-            "Only administrators write into the data folder",
-        ),
-        Command::new(&icacls).arg(&root).args([
-            "/inheritance:r",
-            "/grant:r",
-            "*S-1-5-18:(OI)(CI)F",
-            "*S-1-5-32-544:(OI)(CI)F",
-            &format!("*{sid}:(OI)(CI)RX"),
-            "/C",
-            "/Q",
-        ]),
-    )?;
     // What arrived before the lock is checked before anything goes deeper.
     vmd::check_service_root(&root, Some(sid), true)?;
     step(
@@ -1212,6 +1195,9 @@ fn install_elevated(
             .arg(&root)
             .args(["/setowner", "*S-1-5-32-544", "/T", "/C", "/Q"]),
     )?;
+    // What is inside inherits from the locked folder; the folder itself
+    // keeps its rights, a reset would let it inherit ProgramData's, which
+    // let any user add files, until the grant below.
     step(
         log,
         tr(
@@ -1219,7 +1205,7 @@ fn install_elevated(
             "Permissions in the data folder reset",
         ),
         Command::new(&icacls)
-            .arg(&root)
+            .arg(root.join("*"))
             .args(["/reset", "/T", "/C", "/Q"]),
     )?;
     step(
@@ -1238,6 +1224,9 @@ fn install_elevated(
             "/Q",
         ]),
     )?;
+    // Links that a process of the user put into a folder it still owned
+    // while icacls ran.
+    vmd::check_service_root(&root, Some(sid), true)?;
     for dir in ["home", "appdata", "localappdata", "programdata", "tmp"] {
         files::ensure_dir(&vmd::service_dir().join(dir))?;
     }

@@ -203,3 +203,158 @@ fn system_folders_are_where_windows_keeps_them() {
     assert!(system32.starts_with(&drive), "{}", drive.display());
     assert!(service_dir().starts_with(&drive));
 }
+
+/// Owner and access list of `path` as SDDL text.
+#[cfg(windows)]
+fn security_text(path: &Path) -> String {
+    use std::os::windows::ffi::OsStrExt as _;
+
+    use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
+        SDDL_REVISION_1, SE_FILE_OBJECT,
+    };
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    };
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let info = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    let status = unsafe {
+        GetNamedSecurityInfoW(
+            wide.as_ptr(),
+            SE_FILE_OBJECT,
+            info,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    assert_eq!(status, ERROR_SUCCESS, "{}", path.display());
+    let mut text: windows_sys::core::PWSTR = std::ptr::null_mut();
+    let converted = unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor,
+            SDDL_REVISION_1,
+            info,
+            &mut text,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_ne!(converted, 0, "{}", path.display());
+    let len = (0..).take_while(|&i| unsafe { *text.add(i) } != 0).count();
+    let result = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, len) });
+    unsafe {
+        LocalFree(text.cast());
+        LocalFree(descriptor.cast());
+    }
+    result
+}
+
+/// Whether this test runs with administrator rights.
+#[cfg(windows)]
+fn elevated() -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut token: HANDLE = std::ptr::null_mut();
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut size = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            (&raw mut elevation).cast(),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut size,
+        );
+        CloseHandle(token);
+        ok != 0 && elevation.TokenIsElevated != 0
+    }
+}
+
+/// A junction at `link` to the folder `target`, as `mklink /J` makes it
+/// without admin rights.
+#[cfg(windows)]
+fn junction(link: &Path, target: &Path) {
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+}
+
+// Security review 28.12., finding 11: between the installer's check and
+// its lock, a junction could take the place of the folder; locking by path
+// would then change the rights of where it leads.
+#[cfg(windows)]
+#[test]
+fn the_service_root_is_never_locked_through_a_link() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = crate::paths::canonical(tmp.path()).unwrap();
+    let me = current_user_sid().unwrap();
+    let target = base.join("elsewhere");
+    std::fs::create_dir(&target).unwrap();
+    let before = security_text(&target);
+    let root = base.join("hearth");
+    junction(&root, &target);
+    let error = lock_service_root(&root, &me).unwrap_err().to_string();
+    assert!(error.contains("Verknüpfung"), "{error}");
+    assert_eq!(security_text(&target), before);
+    // A file in its place is no folder either.
+    let file = base.join("file");
+    std::fs::write(&file, "").unwrap();
+    assert!(lock_service_root(&file, &me).is_err());
+    // Only a user's SID goes into the rights.
+    let new = base.join("new");
+    assert!(lock_service_root(&new, "S-1-5-18").is_err());
+    assert!(lock_service_root(&new, "S-1-5-21-1-2-3-4)(A;;GA;;;WD").is_err());
+    assert!(!new.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn the_service_root_is_created_or_changed_locked() {
+    if !elevated() {
+        // Administrators as owner needs an elevated process. The runners of
+        // the CI run elevated; a developer's terminal often does not.
+        assert!(std::env::var_os("CI").is_none(), "the CI runs elevated");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let base = crate::paths::canonical(tmp.path()).unwrap();
+    let me = current_user_sid().unwrap();
+    let locked = |path: &Path| {
+        let text = security_text(path);
+        assert!(text.starts_with("O:BAD:P"), "{text}");
+        assert_eq!(text.matches("(A;").count(), 3, "{text}");
+        let user = format!(";;;{me})");
+        for trustee in [";;;SY)", ";;;BA)", user.as_str()] {
+            assert!(text.contains(trustee), "{trustee} in {text}");
+        }
+        assert_eq!(owner_sid(path).unwrap(), "S-1-5-32-544");
+    };
+    // New: created with its rights.
+    let root = base.join("hearth");
+    lock_service_root(&root, &me).unwrap();
+    locked(&root);
+    // There already, as after an earlier install: the same.
+    lock_service_root(&root, &me).unwrap();
+    locked(&root);
+    // Made by the user before, with the rights of its parent: locked.
+    let made = base.join("made");
+    std::fs::create_dir(&made).unwrap();
+    lock_service_root(&made, &me).unwrap();
+    locked(&made);
+}
