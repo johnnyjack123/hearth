@@ -130,17 +130,16 @@ fn first_question(config: &ConfigDir) -> inbox::Pending {
     }
 }
 
-/// Waits until the questions on the computer settle, then returns them.
-fn settled_questions(config: &ConfigDir) -> Vec<inbox::Pending> {
-    let mut last = usize::MAX;
-    for _ in 0..40 {
-        thread::sleep(Duration::from_millis(100));
-        let now = inbox::read_pending(config.root()).len();
-        if now == last {
-            break;
-        }
-        last = now;
+/// Waits until `expected` questions wait on the computer, then a moment
+/// more for any beyond them, and returns them. The broker writes them one
+/// after another; on a slow runner that took over a second, and waiting
+/// only for the count to hold still returned 4 of 12.
+fn questions_up_to(config: &ConfigDir, expected: usize) -> Vec<inbox::Pending> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while inbox::read_pending(config.root()).len() < expected && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(50));
     }
+    thread::sleep(Duration::from_millis(500));
     inbox::read_pending(config.root())
 }
 
@@ -169,7 +168,7 @@ fn a_flood_of_calls_leaves_few_threads_and_questions() {
             .iter()
             .any(|(_, text)| text.contains("Too many approvals"))
     );
-    let open = settled_questions(&config);
+    let open = questions_up_to(&config, CHAT_QUESTIONS);
     assert_eq!(open.len(), CHAT_QUESTIONS, "{open:?}");
     assert_eq!(lock(&broker.calls).get("chat-1"), Some(&CHAT_QUESTIONS));
 
@@ -185,7 +184,7 @@ fn a_flood_of_calls_leaves_few_threads_and_questions() {
             .iter()
             .all(|(error, text)| *error && text.contains("Too many approvals"))
     );
-    assert_eq!(settled_questions(&config).len(), ALL_QUESTIONS);
+    assert_eq!(questions_up_to(&config, ALL_QUESTIONS).len(), ALL_QUESTIONS);
 
     // Stopping denies what waits and gives every place back.
     broker.stop();

@@ -493,3 +493,38 @@ fn modes_binaries_and_order() {
     // Excerpts show what the eye would miss.
     assert_eq!(excerpt("a\u{202E}b\x1b[31m"), "a<U+202E>b�[31m");
 }
+
+#[test]
+fn pnpm_manifests_in_yaml_or_json5() {
+    // Re-check 28.12., hint 4: pnpm reads them like package.json.
+    for (path, line) in [
+        ("packages/neu/package.yaml", "scripts:"),
+        ("packages/neu/package.yaml", "  postinstall: node x.js"),
+        ("package.yaml", "simple-git-hooks: {pre-commit: node x.js}"),
+        ("package.json5", "  'prepare': 'node x.js',"),
+        ("package.json5", "{name: 'x', scripts: {test: 'vitest'}}"),
+        ("package.json5", "  'post\\u0069nstall': 'node x.js',"),
+    ] {
+        let found = rules(vec![file(path, 'A', &[line])]);
+        assert!(
+            found.contains(&("install-script", Severity::High)),
+            "{line}: {found:?}"
+        );
+    }
+    // Dependencies and versions: worth a look, not more.
+    for line in [
+        "dependencies:",
+        "  foo-install: ^1.0.0",
+        "  '@scope/prepare-kit': ^2.0.0",
+        "version: 1.0.1",
+    ] {
+        let found = rules(vec![file("package.yaml", 'M', &[line])]);
+        assert_eq!(found, vec![("install-script", Severity::Medium)], "{line}");
+    }
+    // Other YAML files and the lock file are not manifests.
+    let quiet = rules(vec![
+        file("pnpm-lock.yaml", 'M', &["  postinstall: node x.js"]),
+        file("chart/values.yaml", 'M', &["scripts: x"]),
+    ]);
+    assert!(quiet.is_empty(), "{quiet:?}");
+}

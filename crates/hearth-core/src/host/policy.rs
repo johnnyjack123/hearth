@@ -121,6 +121,12 @@ const PROTECTED_NAMES: &[&str] = &[
     ".pnpmfile.js",
     ".pnpmfile.mjs",
     "pnpm-workspace.yaml",
+    // pnpm reads a package's manifest from these as well, scripts
+    // included. hearth cannot read YAML or JSON5 the way pnpm does
+    // (escapes, anchors, tags), so unlike `package.json` every write asks
+    // (re-check 28.12., hint 4).
+    "package.yaml",
+    "package.json5",
     ".yarnrc",
     ".yarnrc.yml",
     "pip.conf",

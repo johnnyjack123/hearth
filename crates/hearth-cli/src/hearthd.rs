@@ -15,6 +15,12 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+// Which characters hide or reorder text: the same file as
+// `hearth_core::hidden`, which `sanitize` uses, so the tray shows paths and
+// names from the browser with the same list (re-check 28.12., hint 6).
+#[cfg(windows)]
+#[path = "../../hearth-core/src/hidden.rs"]
+mod hidden;
 #[cfg(windows)]
 #[path = "hearthd/icon.rs"]
 mod icon;
