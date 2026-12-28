@@ -18,6 +18,7 @@ const envSchema = z.object({
   MARKITDOWN_URL: z.url().optional(),
   TRUSTED_PROXIES: z.string().optional(),
   HEARTH_SETUP_CODE: z.string().min(8, 'HEARTH_SETUP_CODE must be at least 8 characters').optional(),
+  SEARCHES_PER_DAY: z.coerce.number().int().min(0).max(1_000_000).optional(),
 });
 
 /**
@@ -61,6 +62,11 @@ export interface ServerConfig {
    * the server has no account; none needed when unset (tests).
    */
   setupCode?: string;
+  /**
+   * Web searches each account may run per day (`SEARCHES_PER_DAY`), 0 for
+   * no quota; the default of `websearch/quota.ts` when unset.
+   */
+  searchesPerDay?: number;
 }
 
 const SECRET_FILE = 'server-secret';
@@ -230,6 +236,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     markitdownUrl: parsed.MARKITDOWN_URL?.replace(/\/+$/, '') ?? null,
     trustedProxies: parseTrustedProxies(parsed.TRUSTED_PROXIES),
     setupCode: parsed.HEARTH_SETUP_CODE ?? newSetupCode(),
+    ...(parsed.SEARCHES_PER_DAY !== undefined ? { searchesPerDay: parsed.SEARCHES_PER_DAY } : {}),
   };
 }
 

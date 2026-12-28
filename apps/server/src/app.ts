@@ -30,6 +30,7 @@ import { providerRoutes } from './routes/providers.ts';
 import { adminSettingsRoutes, publicSettingsRoutes } from './routes/settings.ts';
 import { OpenRouterRouting } from './openrouter.ts';
 import { HostProber } from './openrouter-access.ts';
+import { SearchQuota } from './websearch/quota.ts';
 import { ActivityTracker } from './http/activity.ts';
 import { adminActivityRoutes } from './routes/activity.ts';
 import { ActiveStreams } from './streams.ts';
@@ -76,6 +77,7 @@ export function createApp(given: AppDeps, options: CreateAppOptions = {}) {
     streams: given.streams ?? new ActiveStreams(),
     activity: given.activity ?? new ActivityTracker(),
     events: given.events ?? new LiveEvents(),
+    searchQuota: given.searchQuota ?? new SearchQuota(given.config.searchesPerDay),
   };
   const app = new Hono<AppEnv>();
   app.onError(handleError);

@@ -1,13 +1,15 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { ConversationSummary, HostCheckStatus, OpenRouterHostAccess, ProviderCredential } from '@hearth/shared';
+import type { ConversationSummary, CostStatus, HostCheckStatus, OpenRouterHostAccess, ProviderCredential } from '@hearth/shared';
 import { describe, expect, it } from 'vitest';
 import { OpenRouterRouting } from '../src/openrouter.ts';
-import { accessFromAnswer, HostProber, type HostAccessState, probeHost } from '../src/openrouter-access.ts';
+import { accessFromAnswer, HostProber, probeCost, probeHost, type ProbeResult } from '../src/openrouter-access.ts';
 import { blockedHosts } from '../src/services/host-access.ts';
 import { createTestServer } from './helpers.ts';
 
 const MODEL = 'deepseek/deepseek-v4.1-flash';
+/** What the stand-in bills for a probe of an allowed host. */
+const PROBE_COST = 0.000_5;
 const KEY = { id: 'cred-1', apiKey: 'sk-or-test', baseUrl: 'https://openrouter.test/api/v1' };
 
 /** A routing that lists two hosts for every model, without going online. */
@@ -36,6 +38,14 @@ describe('host probes', () => {
     expect(accessFromAnswer(500, null)).toBe('unknown');
   });
 
+  it('read what OpenRouter billed for a probe', () => {
+    expect(probeCost({ choices: [], usage: { prompt_tokens: 8, completion_tokens: 1, cost: 0.000_012 } })).toBe(0.000_012);
+    expect(probeCost({ error: { message: 'No allowed providers', code: 404 } })).toBe(0);
+    expect(probeCost({ usage: { cost: 'a lot' } })).toBe(0);
+    expect(probeCost({ usage: { cost: -1 } })).toBe(0);
+    expect(probeCost(null)).toBe(0);
+  });
+
   it('ask each host once, a few at a time, and share a check that runs', async () => {
     let running = 0;
     let most = 0;
@@ -46,14 +56,18 @@ describe('host probes', () => {
       most = Math.max(most, running);
       await new Promise((resolve) => setTimeout(resolve, 5));
       running -= 1;
-      return host.startsWith('ok') ? 'allowed' : 'blocked';
+      return host.startsWith('ok') ? { state: 'allowed', cost: 0.001 } : { state: 'blocked', cost: 0 };
     });
     const hosts = Array.from({ length: 10 }, (_, index) => (index < 3 ? `ok-${index}` : `no-${index}`));
-    const [states] = await Promise.all([prober.check(KEY, MODEL, hosts), prober.check(KEY, MODEL, hosts)]);
-    expect(states.get('ok-0')).toBe('allowed');
-    expect(states.get('no-5')).toBe('blocked');
+    const [started, joined] = await Promise.all([prober.check(KEY, MODEL, hosts), prober.check(KEY, MODEL, hosts)]);
+    expect(started.states.get('ok-0')).toBe('allowed');
+    expect(started.states.get('no-5')).toBe('blocked');
+    expect(joined.states).toBe(started.states);
     expect(asked).toHaveLength(10);
     expect(most).toBeLessThanOrEqual(6);
+    // The cost of the probes goes to the caller that started them, once.
+    expect(started.cost).toBeCloseTo(0.003, 9);
+    expect(joined.cost).toBe(0);
   });
 
   it('send a one-token request only the host may serve', async () => {
@@ -66,17 +80,21 @@ describe('host probes', () => {
         bodies.push({ ...parsed, authorization: request.headers.authorization, path: request.url });
         const host = parsed.provider.only[0];
         response.writeHead(host === 'open' ? 200 : host === 'ignored' ? 404 : 503, { 'content-type': 'application/json' });
-        response.end(JSON.stringify(host === 'open' ? { choices: [] } : { error: { message: 'x', code: 404 } }));
+        response.end(JSON.stringify(host === 'open' ? { choices: [], usage: { cost: 0.000_02 } } : { error: { message: 'x', code: 404 } }));
       });
     });
     await new Promise<void>((resolve) => standIn.listen(0, '127.0.0.1', resolve));
     try {
       const baseUrl = `http://127.0.0.1:${(standIn.address() as AddressInfo).port}/api/v1`;
-      const results: HostAccessState[] = [];
+      const results: ProbeResult[] = [];
       for (const host of ['open', 'ignored', 'busy']) {
         results.push(await probeHost({ apiKey: 'sk-or-test', baseUrl, model: MODEL, host }));
       }
-      expect(results).toEqual(['allowed', 'blocked', 'unknown']);
+      expect(results).toEqual([
+        { state: 'allowed', cost: 0.000_02 },
+        { state: 'blocked', cost: 0 },
+        { state: 'unknown', cost: 0 },
+      ]);
       expect(bodies[0]).toMatchObject({
         path: '/api/v1/chat/completions',
         authorization: 'Bearer sk-or-test',
@@ -103,7 +121,8 @@ describe('host checks of an account', () => {
       openRouter: twoHosts(),
       hostProber: new HostProber(async ({ host, model }) => {
         asked.push(`${model} ${host}`);
-        return host === 'deepinfra' ? 'allowed' : 'blocked';
+        // A host the account allows answers, and the token costs a little.
+        return host === 'deepinfra' ? { state: 'allowed', cost: PROBE_COST } : { state: 'blocked', cost: 0 };
       }),
     });
     const cookie = await server.signUp('owner@example.com');
@@ -148,6 +167,31 @@ describe('host checks of an account', () => {
       const refreshed = await server.request('POST', '/api/openrouter/access/refresh', { cookie });
       expect(refreshed.status).toBe(200);
       expect(asked).toHaveLength(6);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('books what the probes cost and probes nothing at the daily limit (security review 1.12., finding 30)', async () => {
+    const { server, cookie, chatOn, access, asked } = await setUp();
+    try {
+      const costs = async () => (await (await server.request('GET', '/api/costs', { cookie })).json()) as CostStatus;
+      await chatOn(MODEL);
+      await access(MODEL);
+      expect(asked).toHaveLength(2);
+      // One of the two hosts answered and billed its token.
+      expect((await costs()).spent).toBeCloseTo(PROBE_COST, 9);
+
+      // At the limit: the button says why, and nothing is asked.
+      await server.request('PUT', '/api/costs/limit', { cookie, body: { daily: PROBE_COST } });
+      const refused = await server.request('POST', '/api/openrouter/access/refresh', { cookie });
+      expect(refused.status).toBe(429);
+      expect(((await refused.json()) as { error: { code: string } }).error.code).toBe('cost_limit');
+      // Nor when the result is due again: the old one stays.
+      await server.database.db.updateTable('openRouterAccess').set({ checkedAt: Date.now() - 8 * 24 * 60 * 60_000 }).execute();
+      expect(await (await access(MODEL)).json()).toMatchObject({ checked: true, blocked: ['deepseek'] });
+      expect(asked).toHaveLength(2);
+      expect((await costs()).spent).toBeCloseTo(PROBE_COST, 9);
     } finally {
       await server.close();
     }

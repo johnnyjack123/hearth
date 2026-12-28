@@ -21,6 +21,7 @@ import { createDeviceHub } from '../src/server.ts';
 import { updateServerSettings } from '../src/services/settings.ts';
 import { OpenRouterRouting } from '../src/openrouter.ts';
 import { HostProber } from '../src/openrouter-access.ts';
+import type { SearchQuota } from '../src/websearch/quota.ts';
 import { LiveEvents } from '../src/events.ts';
 import type { ActiveStreams } from '../src/streams.ts';
 import type { DeviceHub } from '../src/tunnel/hub.ts';
@@ -173,6 +174,7 @@ export async function createTestServer(
     events?: LiveEvents;
     streams?: ActiveStreams;
     webDist?: string;
+    searchQuota?: SearchQuota;
   } = {},
 ): Promise<TestServer> {
   const dataDir = mkdtempSync(path.join(tmpdir(), 'hearth-test-'));
@@ -233,9 +235,10 @@ export async function createTestServer(
     // No endpoint lists unless a test brings some: tests never go online.
     openRouter: options.openRouter ?? new OpenRouterRouting(async () => null, Date.now, async () => null),
     // Nor probes OpenRouter for the account's hosts.
-    hostProber: options.hostProber ?? new HostProber(async () => 'unknown'),
+    hostProber: options.hostProber ?? new HostProber(async () => ({ state: 'unknown', cost: 0 })),
     events,
     ...(options.streams ? { streams: options.streams } : {}),
+    ...(options.searchQuota ? { searchQuota: options.searchQuota } : {}),
   });
 
   const request: TestServer['request'] = (method, url, options = {}) => {

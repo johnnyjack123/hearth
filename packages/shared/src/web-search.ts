@@ -154,6 +154,7 @@ export const WEB_SEARCH_ERRORS = [
   'timeout',
   'network',
   'aborted',
+  'quota',
 ] as const;
 
 /** See {@link WEB_SEARCH_ERRORS}. */
