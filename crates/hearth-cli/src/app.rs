@@ -13,6 +13,7 @@ use hearth_core::app_file;
 use hearth_core::apps::{self, Install, Inventory, ReadyApp};
 use hearth_core::config::{AppConfig, AppSource, AppTemplate, ConfigDir, Project};
 use hearth_core::gateway;
+use hearth_core::hidden;
 use hearth_core::lang::{self, Lang, tr};
 use hearth_core::podman::PodmanProvider;
 use hearth_core::project::ProjectName;
@@ -283,7 +284,7 @@ pub(crate) fn request_from_browser(
         }
         // The title shows up in the approval dialog; it must not fake lines
         // or reorder text there.
-        if title.chars().any(invisible_or_control) {
+        if has_hidden(title) {
             return Err("Der Name darf keine Steuer- oder Formatzeichen enthalten.".to_owned());
         }
         file_app_name_free(config, name, Lang::De)?;
@@ -324,17 +325,16 @@ pub(crate) fn request_from_browser(
     }
 }
 
-/// Control characters and the invisible ones that hide or reorder text.
-fn invisible_or_control(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{061C}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{2028}'..='\u{202E}'
-                | '\u{2060}'..='\u{2069}'
-                | '\u{FEFF}'
-        )
+/// Whether `text` has control characters or invisible ones that hide or
+/// reorder text: the list of `sanitize`, which shows the path elsewhere
+/// (re-check 28.12., hint 6).
+fn has_hidden(text: &str) -> bool {
+    let mut previous = None;
+    text.chars().any(|c| {
+        let hides = hidden::hides(c, previous);
+        previous = Some(c);
+        hides
+    })
 }
 
 /// Whether `path`, a full path the browser named, says plainly which file
@@ -343,7 +343,7 @@ fn invisible_or_control(c: char) -> bool {
 /// no control or invisible characters. The approval then shows the file it
 /// copies (security review of 28.12., finding 14).
 fn plain_path(path: &str) -> bool {
-    !path.chars().any(invisible_or_control)
+    !has_hidden(path)
         && path
             .split(['\\', '/'])
             // The drive, `C:`.

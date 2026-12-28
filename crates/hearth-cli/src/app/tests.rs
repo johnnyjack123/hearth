@@ -232,3 +232,33 @@ fn paths_from_the_browser_name_their_file_plainly() {
     assert!(error.to_string().contains("nicht eindeutig"), "{error}");
     assert!(app_request::load(&config, &old.id).is_none());
 }
+
+/// Re-check of 28.12., hint 6: the path and title checks had a shorter
+/// list than `sanitize`, which shows the path at approval.
+#[test]
+fn paths_and_titles_hide_nothing_sanitize_would_show() {
+    for hidden in [
+        "\u{E0041}",
+        "\u{00AD}",
+        "\u{180E}",
+        "\u{3164}",
+        "\u{FFA0}",
+        "\u{034F}",
+        "\u{FE0F}",
+        "\u{E0100}",
+    ] {
+        assert!(
+            !plain_path(&format!("C:\\Tools\\rg{hidden}.zip")),
+            "{hidden:?}"
+        );
+        assert!(has_hidden(&format!("Tool{hidden}")), "{hidden:?}");
+    }
+    for plain in [
+        "C:\\Tools\\K\u{F6}ln\\gr\u{FC}\u{DF}e.zip",
+        "C:\\Tools\\\u{65E5}\u{672C}\u{8A9E}\\tool.AppImage",
+        "C:\\Tools\\\u{2764}\u{FE0F}\\tool",
+    ] {
+        assert!(plain_path(plain), "{plain:?}");
+        assert!(!has_hidden(plain), "{plain:?}");
+    }
+}

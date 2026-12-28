@@ -234,6 +234,46 @@ fn a_request_cannot_fake_lines_or_reorder_the_question() {
 }
 
 #[test]
+fn the_tray_hides_what_sanitize_hides() {
+    // Re-check 28.12., hint 6: the tray had a shorter list than
+    // `sanitize`, and tags, U+00AD, U+180E, U+3164 or U+FFA0 in a path
+    // from the browser went unseen into the approval dialog.
+    for (hidden, shown) in [
+        ("\u{E0041}\u{E0042}", "<U+E0041><U+E0042>"),
+        ("\u{00AD}", "<U+00AD>"),
+        ("\u{180E}", "<U+180E>"),
+        ("\u{3164}", "<U+3164>"),
+        ("\u{FFA0}", "<U+FFA0>"),
+        ("\u{FC}\u{FE0F}", "\u{FC}<U+FE0F>"),
+    ] {
+        assert_eq!(
+            visible(&format!("C:\\Tools\\a{hidden}.zip")),
+            format!("C:\\Tools\\a{shown}.zip")
+        );
+    }
+    let plain = "C:\\Tools\\K\u{F6}ln \u{65E5}\u{672C} \u{2764}\u{FE0F} 1\u{FE0F}\u{20E3}.zip";
+    assert_eq!(visible(plain), plain);
+
+    // Every character, alone and after a letter or a symbol with an emoji
+    // look. Line breaks and tabs are the exception: `sanitize` keeps
+    // them for the terminal, a dialog must not get lines it did not have.
+    for c in (0..=0x10_FFFF).filter_map(char::from_u32) {
+        if matches!(c, '\n' | '\t') {
+            continue;
+        }
+        for previous in [None, Some('a'), Some('\u{2764}')] {
+            let text: String = previous.into_iter().chain([c]).collect();
+            assert_eq!(
+                visible(&text) != text,
+                hearth_core::sync::sanitize(&text) != text,
+                "U+{:04X} after {previous:?}",
+                u32::from(c)
+            );
+        }
+    }
+}
+
+#[test]
 fn versions_say_which_side_to_update() {
     use std::cmp::Ordering;
     assert_eq!(version_order("0.1.14", "0.1.15"), Some(Ordering::Less));

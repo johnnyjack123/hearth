@@ -67,27 +67,20 @@ pub struct FileRequest {
 }
 
 /// `text` from a request file as the tray shows it: control characters,
-/// direction marks and invisible characters as `<U+…>`, so a path or name
-/// from the browser cannot fake lines or reorder what a dialog says
-/// (security review of 28.12., finding 14). The same characters as
-/// `hearth_core::sync::sanitize`, which hearthd does not link.
+/// tags and characters that hide or reorder text as `<U+…>`, so a path or
+/// name from the browser cannot fake lines or reorder what a dialog says
+/// (security review of 28.12., finding 14). The list is the one of
+/// `hearth_core::sync::sanitize` (`hidden.rs`, included by path).
 fn visible(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
+    let mut previous = None;
     for c in text.chars() {
-        let hidden = c.is_control()
-            || matches!(
-                c,
-                '\u{061C}'
-                    | '\u{200B}'..='\u{200F}'
-                    | '\u{2028}'..='\u{202E}'
-                    | '\u{2060}'..='\u{2069}'
-                    | '\u{FEFF}'
-            );
-        if hidden {
+        if crate::hidden::hides(c, previous) {
             shown.push_str(&format!("<U+{:04X}>", c as u32));
         } else {
             shown.push(c);
         }
+        previous = Some(c);
     }
     shown
 }

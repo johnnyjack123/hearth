@@ -602,6 +602,11 @@ fn sanitize_shows_what_is_invisible() {
         ('\u{1D173}', "<U+1D173>"),
         ('\u{E0100}', "<U+E0100>"),
         ('\u{FE0F}', "<U+FE0F>"),
+        ('\u{17B4}', "<U+17B4>"),
+        ('\u{180B}', "<U+180B>"),
+        ('\u{FFF0}', "<U+FFF0>"),
+        ('\u{E0080}', "<U+E0080>"),
+        ('\u{E01F0}', "<U+E01F0>"),
     ] {
         assert_eq!(
             sanitize(&format!("a{hidden}b")),
@@ -628,15 +633,101 @@ fn sanitize_shows_what_is_invisible() {
         "\u{2764}\u{FE0F}<U+FE01>"
     );
     assert_eq!(sanitize("a\u{FE0F}"), "a<U+FE0F>");
+    // Ideographic selectors carry hidden bytes after anything (re-check
+    // 28.12., hint 6).
     assert_eq!(
         sanitize("\u{1F600}\u{E0101}\u{E0102}"),
-        "\u{1F600}\u{E0101}<U+E0102>"
+        "\u{1F600}<U+E0101><U+E0102>"
     );
     // A keycap: digit, U+FE0F, combining enclosing keycap.
     assert_eq!(sanitize("1\u{FE0F}\u{20E3}"), "1\u{FE0F}\u{20E3}");
     // Ordinary text, also beyond ASCII, stays as it is.
     let plain = "Grüße, 日本語, emoji \u{1F600}, tab\tand\nlines";
     assert_eq!(sanitize(plain), plain);
+}
+
+#[test]
+fn variation_selectors_only_pick_the_look_of_symbols() {
+    // Re-check 28.12., hint 6: one selector after any character beyond
+    // ASCII stayed, so each letter of a German or Japanese text could
+    // carry a hidden byte.
+    for hidden in [
+        "Gr\u{FC}\u{FE0F}\u{DF}e",
+        "\u{65E5}\u{FE00}\u{672C}",
+        "\u{65E5}\u{E0100}\u{672C}",
+        "a\u{FE0E}",
+        "\u{1F600}\u{FE0F}",
+        "\u{2764}\u{FE01}",
+        "\u{2764}\u{E0100}",
+        "\u{2764}\u{FE0F}\u{FE0F}",
+        "\u{200B}\u{FE0F}",
+        "\u{E0041}\u{FE0F}",
+    ] {
+        let shown = sanitize(hidden);
+        assert!(
+            shown.contains("<U+FE0") || shown.contains("<U+E01"),
+            "{hidden:?} came out as {shown:?}"
+        );
+    }
+    // Emoji and symbols with the look they pick, keycaps, umlauts and CJK
+    // stay as they are.
+    for plain in [
+        "\u{2764}\u{FE0F} ok",
+        "\u{263A}\u{FE0E}",
+        "\u{1F44D}\u{FE0F}",
+        "\u{00A9}\u{FE0F} 2026",
+        "1\u{FE0F}\u{20E3} #\u{FE0F}\u{20E3} *\u{FE0E}",
+        "Gr\u{FC}\u{DF}e aus K\u{F6}ln",
+        "\u{65E5}\u{672C}\u{8A9E}\u{306E}\u{30C6}\u{30AD}\u{30B9}\u{30C8}, \u{D55C}\u{AD6D}\u{C5B4}, \u{4E2D}\u{6587}",
+    ] {
+        assert_eq!(sanitize(plain), plain);
+    }
+}
+
+#[test]
+fn the_hidden_lists_match_the_web_app() {
+    // Re-check 28.12., hint 6: one list wherever hearth shows text, also
+    // in the browser.
+    let web = include_str!("../../../../apps/web/src/features/chat/hidden-text.ts");
+    let in_web = |name: &str| -> Vec<String> {
+        let start = web
+            .find(&format!("const {name} = ["))
+            .unwrap_or_else(|| panic!("{name} missing in hidden-text.ts"));
+        let block = &web[start..];
+        let block = &block[..block.find("].join(").unwrap()];
+        block
+            .split('\'')
+            .skip(1)
+            .step_by(2)
+            .flat_map(str::split_whitespace)
+            .map(str::to_owned)
+            .collect()
+    };
+    let in_rust =
+        |list: &str| -> Vec<String> { list.split_whitespace().map(str::to_owned).collect() };
+    assert_eq!(in_web("INVISIBLE"), in_rust(hidden::INVISIBLE));
+    assert_eq!(in_web("VARIATION_BASES"), in_rust(hidden::VARIATION_BASES));
+
+    // Every entry reads, in order and without overlaps: the lookup
+    // searches them by halves.
+    for list in [hidden::INVISIBLE, hidden::VARIATION_BASES] {
+        let ranges = hidden::ranges(list);
+        assert_eq!(ranges.len(), list.split_whitespace().count(), "{list}");
+        assert!(ranges.iter().all(|(start, end)| start <= end), "{list}");
+        assert!(
+            ranges.windows(2).all(|pair| pair[0].1 < pair[1].0),
+            "{list}"
+        );
+    }
+    // The selectors are not in the list: what comes before them decides.
+    for selector in ['\u{FE00}', '\u{FE0F}', '\u{E0100}', '\u{E01EF}'] {
+        assert!(hidden::is_variation_selector(selector));
+        assert!(
+            !hidden::ranges(hidden::INVISIBLE)
+                .iter()
+                .any(|&(start, end)| (start..=end).contains(&u32::from(selector)))
+        );
+    }
 }
 
 #[test]
