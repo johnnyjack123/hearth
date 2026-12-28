@@ -1604,6 +1604,111 @@ try {
     await shot('49b-document-read');
   });
 
+  await step('a chat with files is exported from its menu and imported in the settings', async () => {
+    // The chat of the previous step, with a picture and two documents.
+    const original = await page.evaluate(() => location.pathname);
+    await page.evaluate(() => {
+      window.__downloads = [];
+      const click = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        if (this.download) {
+          window.__downloads.push(fetch(this.href).then(async (response) => ({ name: this.download, text: await response.text() })));
+          return;
+        }
+        return click.call(this);
+      };
+    });
+    // The chat's menu in the sidebar, the button next to the active entry;
+    // Radix opens menus on pointer down, which a DOM click() does not send.
+    await page.hover(`nav a[data-status="active"][href="${original}"]`);
+    await page.click(`nav a[data-status="active"][href="${original}"] + button`);
+    await page.waitForSelector('[role=menu] [data-export-chat]', { timeout: 5_000 });
+    await shot('59-chat-menu-export');
+    await page.click('[role=menu] [data-export-chat]');
+    await page.waitForFunction(() => window.__downloads.length > 0, { timeout: 15_000 });
+    const download = await page.evaluate(async () => window.__downloads.shift());
+    const exported = JSON.parse(download.text);
+    const chat = exported.chats?.[0];
+    if (
+      !/^hearth-chats-\d{4}-\d{2}-\d{2}\.json$/.test(download.name) ||
+      exported.format !== 'hearth-chats/1' ||
+      exported.chats.length !== 1 ||
+      chat.id !== original.split('/').at(-1) ||
+      chat.files.length !== 3 ||
+      chat.files.some((file) => !file.data) ||
+      download.text.includes('apiKey')
+    ) {
+      throw new Error(`unexpected export: ${download.name} ${download.text.slice(0, 300)}`);
+    }
+    const file = path.join(OUT, 'hearth-chats-e2e.json');
+    writeFileSync(file, download.text);
+    const bogus = path.join(OUT, 'keine-hearth-datei.json');
+    writeFileSync(bogus, JSON.stringify({ format: 'something-else/1', chats: [] }));
+
+    await page.goto(`${BASE}/settings?tab=chat`, { waitUntil: 'networkidle0' });
+    // The export side lists the chats with boxes.
+    await page.waitForSelector('[data-transfer-export-list] input[type=checkbox]', { timeout: 10_000 });
+    await page.click('[data-transfer-export-list] label');
+    await page.waitForSelector('[data-transfer-export]:not([disabled])', { timeout: 5_000 });
+    await page.waitForFunction(() => /\b1 von \d+ ausgewählt/.test(document.body.innerText), { timeout: 5_000 });
+    await page.evaluate(() => document.querySelector('[data-transfer-state]').scrollIntoView({ block: 'center' }));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await shot('60-transfer-settings');
+
+    // A file that is no export says so.
+    await (await page.$('[data-transfer-file]')).uploadFile(bogus);
+    await page.waitForSelector('[data-transfer-state="invalid"] [data-transfer-invalid]', { timeout: 5_000 });
+    await waitForText('Das ist keine Exportdatei von Hearth.', 5_000);
+    await shot('60b-transfer-invalid');
+
+    // The export: its chat is chosen, the credential maps to the same one.
+    await (await page.$('[data-transfer-file]')).uploadFile(file);
+    await page.waitForSelector('[data-transfer-preview]', { timeout: 10_000 });
+    await waitForText('Chats: 1, exportiert am', 5_000);
+    await page.waitForSelector('[data-transfer-credential]', { timeout: 5_000 });
+    const mapped = await page.$eval('[data-transfer-credential]', (button) => button.textContent);
+    if (mapped.includes('Keiner')) {
+      throw new Error(`the credential was not matched: ${mapped}`);
+    }
+    await page.evaluate(() => document.querySelector('[data-transfer-preview]').scrollIntoView({ block: 'center' }));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await shot('60c-transfer-preview');
+    await page.click('[data-transfer-import]');
+    await page.waitForSelector('[data-transfer-result]', { timeout: 30_000 });
+    await waitForText('Importiert: 1 von 1', 5_000);
+    // Same server: the id was taken, the chat came in as a copy.
+    await waitForText('Gab es schon, als Kopie importiert', 5_000);
+    if (await page.$('[data-transfer-result] .bg-warning')) {
+      throw new Error('files of the chat are missing after the import');
+    }
+    await page.evaluate(() => document.querySelector('[data-transfer-result]').scrollIntoView({ block: 'center' }));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await shot('60d-transfer-done');
+
+    // The copy is in the sidebar and shows the chat with its files.
+    const copy = await page.$eval('[data-transfer-result] a[href^="/c/"]', (anchor) => anchor.getAttribute('href'));
+    if (copy === original) {
+      throw new Error('the copy kept the id of the original');
+    }
+    const inSidebar = await page.$$eval(`a[href="${copy}"]`, (anchors) => anchors.filter((anchor) => !anchor.closest('[data-transfer-result]')).length);
+    if (inSidebar === 0) {
+      throw new Error('the imported chat is not in the sidebar');
+    }
+    await page.click('[data-transfer-result] a[href^="/c/"]');
+    await page.waitForFunction((href) => location.pathname === href, { timeout: 5_000 }, copy);
+    await waitForText('Laut Handbuch 14 Minuten.', 10_000);
+    await page.waitForFunction(() => [...document.querySelectorAll('img[alt="anhang-bild.png"]')].some((image) => image.naturalWidth > 0), {
+      timeout: 10_000,
+    });
+    await page.waitForSelector(`a[data-status="active"][href="${copy}"]`, { timeout: 5_000 });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await shot('60e-transfer-imported-chat');
+    // Later steps count on the chats they made themselves.
+    await page.evaluate(async (href) => {
+      await fetch(`/api/conversations/${href.split('/').at(-1)}`, { method: 'DELETE' });
+    }, copy);
+  });
+
   await step('pair a device that then uses the LLM through the server', async () => {
     // What `hearth login` does: start a pairing without any session.
     const json = { 'content-type': 'application/json' };
