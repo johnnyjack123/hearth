@@ -19,6 +19,7 @@ const envSchema = z.object({
   TRUSTED_PROXIES: z.string().optional(),
   HEARTH_SETUP_CODE: z.string().min(8, 'HEARTH_SETUP_CODE must be at least 8 characters').optional(),
   SEARCHES_PER_DAY: z.coerce.number().int().min(0).max(1_000_000).optional(),
+  IMPORT_MB_PER_DAY: z.coerce.number().int().min(0).max(1_000_000).optional(),
 });
 
 /**
@@ -67,6 +68,12 @@ export interface ServerConfig {
    * no quota; the default of `websearch/quota.ts` when unset.
    */
   searchesPerDay?: number;
+  /**
+   * Megabytes of chats each account may import per day
+   * (`IMPORT_MB_PER_DAY`), 0 for no quota; the default of
+   * `services/import-quota.ts` when unset.
+   */
+  importMbPerDay?: number;
 }
 
 const SECRET_FILE = 'server-secret';
@@ -237,6 +244,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     trustedProxies: parseTrustedProxies(parsed.TRUSTED_PROXIES),
     setupCode: parsed.HEARTH_SETUP_CODE ?? newSetupCode(),
     ...(parsed.SEARCHES_PER_DAY !== undefined ? { searchesPerDay: parsed.SEARCHES_PER_DAY } : {}),
+    ...(parsed.IMPORT_MB_PER_DAY !== undefined ? { importMbPerDay: parsed.IMPORT_MB_PER_DAY } : {}),
   };
 }
 

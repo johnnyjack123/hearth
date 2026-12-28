@@ -49,7 +49,16 @@ interface Outcome {
   failedUploads: number;
   /** Why the first of them failed. */
   uploadError?: string;
+  /** The day's import quota is used up: the chats after it are not tried. */
+  quota?: boolean;
 }
+
+/**
+ * How often a chat is sent again while other imports run on the server,
+ * and how long it waits in between: about a minute in all.
+ */
+const BUSY_TRIES = 20;
+const BUSY_WAIT_MS = 3_000;
 
 /** Where the import card stands. */
 type ImportState =
@@ -328,22 +337,34 @@ async function importOne(t: TranslateFn, chat: OutlineChat, credentials: Record<
     }
   }
   const { files: withBytes, ...rest } = chat;
-  try {
-    outcome.result = await api.transfer.importChat({
-      chat: { ...rest, files: withBytes.map(({ data: _data, ...entry }) => entry) },
-      files,
-      credentials: Object.entries(credentials).map(([from, to]) => ({ from, to })),
-    });
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 413) {
-      outcome.error = t('transfer.chatTooLarge');
-    } else if (error instanceof ApiError && error.code === 'conflict') {
-      outcome.error = t('transfer.chatConflict');
-    } else {
-      outcome.error = errorMessage(t, error);
+  const request = {
+    chat: { ...rest, files: withBytes.map(({ data: _data, ...entry }) => entry) },
+    files,
+    credentials: Object.entries(credentials).map(([from, to]) => ({ from, to })),
+  };
+  for (let tries = 1; ; tries += 1) {
+    try {
+      outcome.result = await api.transfer.importChat(request);
+      return outcome;
+    } catch (error) {
+      // The server reads one chat of an account at a time, and few at once.
+      if (error instanceof ApiError && error.code === 'import_busy' && tries < BUSY_TRIES) {
+        await new Promise((resolve) => setTimeout(resolve, BUSY_WAIT_MS));
+        continue;
+      }
+      if (error instanceof ApiError && error.code === 'import_quota') {
+        outcome.error = errorMessage(t, error);
+        outcome.quota = true;
+      } else if (error instanceof ApiError && error.status === 413) {
+        outcome.error = t('transfer.chatTooLarge');
+      } else if (error instanceof ApiError && error.code === 'conflict') {
+        outcome.error = t('transfer.chatConflict');
+      } else {
+        outcome.error = errorMessage(t, error);
+      }
+      return outcome;
     }
   }
-  return outcome;
 }
 
 /**
@@ -593,6 +614,11 @@ function ImportCard() {
   async function start(chats: OutlineChat[], credentials: Record<string, string | null>) {
     const outcomes: Outcome[] = [];
     for (const [index, chat] of chats.entries()) {
+      // Once the day's quota is used up, the rest would only upload files for nothing.
+      if (outcomes.some((outcome) => outcome.quota)) {
+        outcomes.push({ title: chat.title ?? t('nav.untitled'), failedUploads: 0, error: t('transfer.quotaSkipped') });
+        continue;
+      }
       setState({ step: 'importing', current: index + 1, total: chats.length, title: chat.title ?? t('nav.untitled') });
       outcomes.push(await importOne(t, chat, credentials));
     }

@@ -5,6 +5,7 @@ import { fileStore } from '../files/store.ts';
 import type { AppDeps, AppEnv } from '../http/context.ts';
 import { notFound } from '../http/errors.ts';
 import { importChat, planExport, writeExport } from '../services/chat-transfer.ts';
+import { DEFAULT_IMPORT_MB_PER_DAY, ImportQuota } from '../services/import-quota.ts';
 import { saveUpload, uploadLimit } from './files.ts';
 
 /**
@@ -20,6 +21,7 @@ export function transferRoutes(deps: AppDeps) {
   const { db } = deps.database;
   const store = fileStore(db, deps.config);
   const events = deps.events ?? new LiveEvents();
+  const imports = deps.importQuota ?? new ImportQuota((deps.config.importMbPerDay ?? DEFAULT_IMPORT_MB_PER_DAY) * 1024 * 1024);
   return (
     new Hono<AppEnv>()
       // The file comes out in pieces: files' bytes are read one at a time.
@@ -65,12 +67,21 @@ export function transferRoutes(deps: AppDeps) {
         const file = await saveUpload(deps, { userId: c.get('user').id, name: c.req.header('x-file-name'), bytes }, 'later');
         return c.json(file, 201);
       })
+      // One chat at a time per account, counted against its daily quota
+      // before it is parsed (security review 28.12., finding 7).
       .post('/chats', async (c) => {
         const user = c.get('user');
-        const request = importChatRequestSchema.parse(await c.req.json());
-        const result = await importChat(db, store, user.id, request);
-        events.list(user.id, clientSource(c));
-        return c.json(result, 201);
+        const end = imports.begin(user.id);
+        try {
+          const bytes = await c.req.arrayBuffer();
+          imports.take(user.id, bytes.byteLength);
+          const request = importChatRequestSchema.parse(JSON.parse(new TextDecoder().decode(bytes)));
+          const result = await importChat(db, store, user.id, request);
+          events.list(user.id, clientSource(c));
+          return c.json(result, 201);
+        } finally {
+          end();
+        }
       })
   );
 }

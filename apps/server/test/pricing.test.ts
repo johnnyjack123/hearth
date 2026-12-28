@@ -1,7 +1,7 @@
 import type { ConversationDetail, ConversationSummary, ProviderCredential } from '@hearth/shared';
 import type { LanguageModelUsage } from 'ai';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { callUsage, catalogProvider, parseCatalog, PricingCatalog, usageMetadata } from '../src/pricing.ts';
+import { callUsage, catalogProvider, parseCatalog, PricingCatalog, relatedPrices, usageMetadata } from '../src/pricing.ts';
 import type { ChatMessage } from '../src/services/conversations.ts';
 import { createTestServer, DIALECTS, eventually, type TestServer } from './helpers.ts';
 
@@ -98,6 +98,41 @@ describe('pricing', () => {
     expect(await catalog.lookup('openai', null, 'gpt-4o')).toBeNull();
     expect(calls).toBe(1);
     expect(await catalog.lookup('ollama', null, 'llama3')).toMatchObject({ input: 0, output: 0 });
+  });
+
+  it('prices model ids the catalog does not list like their dearest relatives (security review 28.12., finding 6)', async () => {
+    const models = new Map([
+      ['o3', { input: 2, output: 8 }],
+      ['o3-pro', { input: 20, output: 80 }],
+      ['o3-mini', { input: 1.1, output: 4.4 }],
+      ['gpt-5', { input: 1.25, output: 10, cacheRead: 0.125 }],
+      ['gpt-50', { input: 99, output: 99 }],
+      ['text-embedding-3-small', { input: 0.02 }],
+    ]);
+    // A snapshot shares `o3-` with all three: the dearest counts.
+    expect(relatedPrices(models, 'o3-2026-04-16')).toEqual({ input: 20, output: 80 });
+    expect(relatedPrices(models, 'O3-Deep-Research')).toEqual({ input: 20, output: 80 });
+    // `gpt-5` is no relative of `gpt-50`.
+    expect(relatedPrices(models, 'gpt-5-2026-08-07')).toEqual({ input: 1.25, output: 10, cacheRead: 0.125 });
+    // Nothing in common: the provider's highest prices.
+    expect(relatedPrices(models, 'davinci')).toEqual({ input: 99, output: 99, cacheRead: 0.125 });
+    expect(relatedPrices(new Map([['e', { input: 1 }]]), 'x')).toBeNull();
+
+    const catalog = new PricingCatalog(async () => ({
+      openai: { models: Object.fromEntries([...models].map(([id, cost]) => [id, { cost }])) },
+      deepseek: { models: { 'deepseek-chat': { cost: { input: 0.27, output: 1.1 } } } },
+    }));
+    expect(await catalog.limitPrices('openai', null, 'o3')).toMatchObject({ input: 2, output: 8 });
+    expect(await catalog.limitPrices('openai', null, 'o3-2026-04-16')).toMatchObject({ input: 20, output: 80 });
+    // Embeddings list no output price and write nothing.
+    expect(await catalog.limitPrices('openai', null, 'text-embedding-3-small')).toMatchObject({ input: 0.02, output: 0.02 });
+    // DeepSeek's peak hours hold for relatives too (Tuesday, 02:00 UTC).
+    expect(await catalog.limitPrices('openai-compatible', 'https://api.deepseek.com', 'deepseek-v9', new Date('2026-12-01T02:00:00Z'))).toMatchObject({
+      input: 0.54,
+      output: 2.2,
+    });
+    // Endpoints the catalog does not know count nothing, as before.
+    expect(await catalog.limitPrices('openai-compatible', 'https://llm.example.com/v1', 'o3')).toBeNull();
   });
 });
 

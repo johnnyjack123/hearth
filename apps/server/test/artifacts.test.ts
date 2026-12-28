@@ -12,6 +12,7 @@ import {
   toObsidianSr,
   withBackslashMath,
   withDollarMath,
+  withoutQueries,
 } from '@hearth/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ChatMessage } from '../src/services/conversations.ts';
@@ -62,6 +63,35 @@ describe('flashcard exports', () => {
       '---\ntitle: "Vektoren"\nformat: hearth-flashcards/1\ncards: 1\n---\n\n# Vektoren\n\n## Karte 1\n\nWas ist $\\vec v$?\n\n**Antwort:**\n\nEin Vektor mit Betrag $|\\vec v|$.\n',
     );
     expect(deckFileName('Mathe: Grundlagen', 'txt')).toBe('Mathe-Grundlagen.txt');
+  });
+
+  it('show Dataview queries in the Obsidian and Markdown exports instead of running them (security review 28.12., hint 21)', () => {
+    // Blocks the plugin runs by their language.
+    expect(withoutQueries('```dataviewjs\ndv.pages()\n```')).toBe('```text\ndv.pages()\n```');
+    expect(withoutQueries('~~~ DataView\nLIST\n~~~')).toBe('~~~ text\nLIST\n~~~');
+    // Code starting with = or $=: inline, across lines in a quote, fenced, indented, as HTML.
+    expect(withoutQueries('Name: `= this.file.name`, Zahl: `$= dv.pages().length`')).toBe('Name: `\\= this.file.name`, Zahl: `\\$= dv.pages().length`');
+    expect(withoutQueries('> `\n> = this.file.name`')).toBe('> `\n> \\= this.file.name`');
+    expect(withoutQueries('```js\n\n$= dv.pages()\n```')).toBe('```js\n\n\\$= dv.pages()\n```');
+    expect(withoutQueries('Text\n\n    = this.file.name')).toBe('Text\n\n    \\= this.file.name');
+    expect(withoutQueries('- Punkt\n\n      $= dv.pages()')).toBe('- Punkt\n\n      \\$= dv.pages()');
+    expect(withoutQueries('-     $= dv.pages()')).toBe('-     \\$= dv.pages()');
+    expect(withoutQueries('<code>= 1</code> und <CODE class="x"><b></b>$= 2</CODE>')).toBe('&lt;code>= 1</code> und &lt;CODE class="x"><b></b>$= 2</CODE>');
+    // Ordinary cards stay as they are.
+    for (const card of cards) {
+      expect(withoutQueries(card.front)).toBe(card.front);
+      expect(withoutQueries(card.back)).toBe(card.back);
+    }
+    expect(withoutQueries('Es gilt \\(a = b\\), `x == y` und ```js\nconst a = 1;\n```')).toBe('Es gilt \\(a = b\\), `x == y` und ```js\nconst a = 1;\n```');
+
+    // Both exports for Obsidian go through it, titles too.
+    const planted = [{ front: '`= this.file.name`', back: '```dataview\nLIST\n```' }];
+    expect(toObsidianSr('Abfragen `$= dv.pages()`', planted)).toBe(
+      '# Abfragen `\\$= dv.pages()`\n\n#flashcards/Abfragen-dvpages\n\n`\\= this.file.name`\n?\n```text\nLIST\n```\n',
+    );
+    expect(toMarkdownDeck('Abfragen', [{ front: '`$= dv.pages()`', back: 'Liste:\n\n    = this.file.name' }], { card: 'Karte', answer: 'Antwort' })).toBe(
+      '---\ntitle: "Abfragen"\nformat: hearth-flashcards/1\ncards: 1\n---\n\n# Abfragen\n\n## Karte 1\n\n`\\$= dv.pages()`\n\n**Antwort:**\n\nListe:\n\n    \\= this.file.name\n',
+    );
   });
 });
 

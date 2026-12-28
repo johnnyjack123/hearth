@@ -22,6 +22,7 @@ import { updateServerSettings } from '../src/services/settings.ts';
 import { OpenRouterRouting } from '../src/openrouter.ts';
 import { HostProber } from '../src/openrouter-access.ts';
 import type { SearchQuota } from '../src/websearch/quota.ts';
+import type { ImportQuota } from '../src/services/import-quota.ts';
 import { LiveEvents } from '../src/events.ts';
 import type { ActiveStreams } from '../src/streams.ts';
 import type { DeviceHub } from '../src/tunnel/hub.ts';
@@ -175,6 +176,7 @@ export async function createTestServer(
     streams?: ActiveStreams;
     webDist?: string;
     searchQuota?: SearchQuota;
+    importQuota?: ImportQuota;
   } = {},
 ): Promise<TestServer> {
   const dataDir = mkdtempSync(path.join(tmpdir(), 'hearth-test-'));
@@ -239,6 +241,7 @@ export async function createTestServer(
     events,
     ...(options.streams ? { streams: options.streams } : {}),
     ...(options.searchQuota ? { searchQuota: options.searchQuota } : {}),
+    ...(options.importQuota ? { importQuota: options.importQuota } : {}),
   });
 
   const request: TestServer['request'] = (method, url, options = {}) => {

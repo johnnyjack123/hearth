@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { callDollars, type CallTokens, countsTokensOnly, googleModel, meterUsage, type UsageProtocol } from '../src/llm-usage.ts';
+import { callDollars, type CallTokens, countsTokensOnly, googleModel, meterUsage, OutputMeter, type UsageProtocol } from '../src/llm-usage.ts';
 
 /** Runs `parts` through the meter, as the provider sends them, and returns what it reported. */
 async function metered(protocol: UsageProtocol, stream: boolean, parts: string[]): Promise<{ tokens: CallTokens | null; text: string }> {
@@ -74,5 +74,47 @@ describe('tokens of Anthropic and Google calls in the pass-through (security rev
     expect(countsTokensOnly('v1/messages/count_tokens')).toBe(true);
     expect(countsTokensOnly('v1beta/models/gemini-3.5-flash:countTokens')).toBe(true);
     expect(countsTokensOnly('v1/messages')).toBe(false);
+  });
+});
+
+describe('what the model wrote in an answer without usage (security review 28.12., finding 6)', () => {
+  const written = (stream: boolean, parts: string[]) => {
+    const meter = new OutputMeter(stream);
+    const encoder = new TextEncoder();
+    for (const part of parts) {
+      meter.push(encoder.encode(part));
+    }
+    return meter.tokens();
+  };
+
+  it('counts text, thinking and tool arguments of streams, at three characters a token', () => {
+    const chat = [
+      sse({ id: 'chatcmpl-1', model: 'some-model', choices: [{ index: 0, delta: { role: 'assistant', content: 'abc' } }] }),
+      // Split in the middle of an event, as networks do.
+      sse({ choices: [{ delta: { reasoning: 'def', reasoning_details: [{ type: 'reasoning.text', text: 'def' }] } }] }).slice(0, 20),
+      sse({ choices: [{ delta: { reasoning: 'def', reasoning_details: [{ type: 'reasoning.text', text: 'def' }] } }] }).slice(20),
+      sse({ choices: [{ delta: { tool_calls: [{ index: 0, function: { name: 'read', arguments: '{"path":"a"}' } }] } }] }),
+      'data: [DONE]\n\n',
+    ];
+    // abc, def and the twelve characters of the arguments.
+    expect(written(true, chat)).toBe(6);
+    const anthropic = [
+      'event: content_block_delta\n',
+      sse({ type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'hmmmmm' } }),
+      sse({ type: 'content_block_delta', delta: { type: 'signature_delta', signature: 'x'.repeat(300) } }),
+      sse({ type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: '{"a":1}' } }),
+    ];
+    expect(written(true, anthropic)).toBe(5);
+    // The Responses API repeats its deltas when a part is done.
+    const responses = [sse({ type: 'response.output_text.delta', delta: 'abcdef' }), sse({ type: 'response.output_text.done', text: 'abcdef' })];
+    expect(written(true, responses)).toBe(2);
+  });
+
+  it('counts an answer cut off in the middle with all its characters', () => {
+    // `abc`, then the 43 characters after `data:` of the event the stream stopped in.
+    expect(written(true, [sse({ choices: [{ delta: { content: 'abc' } }] }), 'data: {"choices":[{"delta":{"content":"abcdefghi'])).toBe(Math.ceil((3 + 43) / 3));
+    expect(written(false, [JSON.stringify({ choices: [{ message: { content: 'x'.repeat(30) } }], usage: null })])).toBe(10);
+    expect(written(false, ['{"candidates":[{"content":{"parts":[{"text":"abc'])).toBe(48 / 3);
+    expect(written(true, [])).toBe(0);
   });
 });

@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { ConversationDetail, ConversationSummary, CostStatus, ProviderCredential } from '@hearth/shared';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { addCost, CostGuard, costGuard, MAX_PARALLEL_REPLIES, setOwnLimit, spentOn } from '../src/services/costs.ts';
 import type { ChatMessage } from '../src/services/conversations.ts';
 import { createScriptedLlm, createTestServer, DIALECTS, eventually, readChunks, type Step, type TestServer } from './helpers.ts';
@@ -210,6 +210,75 @@ describe.each(DIALECTS)('daily cost limit on %s', (kind) => {
       expect((await server.request('POST', `/api/llm/proxy/${billed.id}/chat/completions`, { headers: device, body: { model: 'm', messages: [] } })).status).toBe(429);
     } finally {
       await new Promise((resolve) => upstream.close(resolve));
+    }
+  });
+
+  it('counts what the model wrote and models the catalog does not list (security review 28.12., finding 6)', async () => {
+    // A stand-in for OpenAI, whose models the test catalog prices.
+    const sent: { path: string; body: Record<string, unknown> }[] = [];
+    const original = globalThis.fetch;
+    const written = 'x'.repeat(3_000);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (!url.startsWith('https://api.openai.com/')) {
+        return original(input, init);
+      }
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      sent.push({ path: new URL(url).pathname, body });
+      if (body.stream === true) {
+        // Ten chunks of text and no usage at the end.
+        const chunk = `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: written } }] })}\n\n`;
+        return new Response(`${chunk.repeat(10)}data: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+      }
+      // Tokens without a bill, in the shape of the Responses API or Chat Completions.
+      const usage = url.endsWith('/responses') ? { input_tokens: 1000, output_tokens: 1000 } : { prompt_tokens: 1000, completion_tokens: 1000 };
+      return new Response(JSON.stringify({ usage }), { headers: { 'content-type': 'application/json' } });
+    });
+    try {
+      const pairing = (await (await server.request('POST', '/api/pairing', { body: { name: 'PC' }, headers: { origin: '' } })).json()) as {
+        userCode: string;
+        deviceCode: string;
+      };
+      await server.request('POST', `/api/devices/pairing/${pairing.userCode}`, { cookie, body: { approve: true } });
+      const { token } = (await (
+        await server.request('POST', '/api/pairing/token', { body: { deviceCode: pairing.deviceCode }, headers: { origin: '' } })
+      ).json()) as { token: string };
+      const device = { origin: '', authorization: `Bearer ${token}` };
+      const call = (path: string, body: Record<string, unknown>) => server.request('POST', `/api/llm/proxy/${credential.id}/${path}`, { headers: device, body });
+      const spentBy = async (step: () => Promise<unknown>) => {
+        const before = (await costs()).spent;
+        await step();
+        let added = 0;
+        await eventually(async () => {
+          added = (await costs()).spent - before;
+          return added > 0;
+        });
+        return added;
+      };
+      // 1000 tokens in, 1000 out at 2 and 8 $ per million.
+      const tokens = (1000 * 2 + 1000 * 8) / 1_000_000;
+
+      // A stream is asked for its usage; one that names none counts what
+      // the model wrote: 30 000 characters, some 10 000 tokens at 8 $.
+      const stream = await spentBy(async () => (await call('chat/completions', { model: 'mock-1', stream: true, messages: [{ role: 'user', content: 'Hallo' }] })).text());
+      expect(sent[0]?.body.stream_options).toEqual({ include_usage: true });
+      expect(stream).toBeGreaterThan((9_000 * 8) / 1_000_000);
+      // A model id the catalog does not list counts like the model it is
+      // a snapshot of.
+      const snapshot = await spentBy(async () => (await call('chat/completions', { model: 'mock-1-2026-12-01', messages: [] })).text());
+      expect(snapshot).toBeCloseTo(tokens, 9);
+      // The Responses API names its usage in other words.
+      const responses = await spentBy(async () => (await call('responses', { model: 'mock-1', input: 'Hallo' })).text());
+      expect(responses).toBeCloseTo(tokens, 9);
+      expect(sent.map((request) => request.path)).toEqual(['/v1/chat/completions', '/v1/chat/completions', '/v1/responses']);
+
+      // At the limit, the next call is refused.
+      const spent = (await costs()).spent;
+      await server.request('PUT', '/api/costs/limit', { cookie, body: { daily: Math.floor(spent * 1_000_000) / 1_000_000 } });
+      expect((await call('chat/completions', { model: 'mock-1', messages: [] })).status).toBe(429);
+      expect(sent).toHaveLength(3);
+    } finally {
+      vi.restoreAllMocks();
     }
   });
 });

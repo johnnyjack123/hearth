@@ -15,6 +15,7 @@ import type { DeviceHub } from '../tunnel/hub.ts';
 import type { WebFetchConfig } from '../webfetch/tool.ts';
 import type { SearchEndpoints } from '../websearch/providers.ts';
 import type { SearchQuota } from '../websearch/quota.ts';
+import type { ImportQuota } from '../services/import-quota.ts';
 import type { HelperOptions } from '../helpers/load.ts';
 import type { ActiveStreams } from '../streams.ts';
 import type { LiveEvents } from '../events.ts';
@@ -70,6 +71,11 @@ export interface AppDeps {
    * `config.searchesPerDay` when unset. Tests pass a small one.
    */
   searchQuota?: SearchQuota;
+  /**
+   * Chat imports running and bytes imported per account and day; one with
+   * `config.importMbPerDay` when unset. Tests pass their own.
+   */
+  importQuota?: ImportQuota;
   /**
    * Turns documents into Markdown; by default markitdown at
    * `config.markitdownUrl`, null for none. Tests pass a stand-in.

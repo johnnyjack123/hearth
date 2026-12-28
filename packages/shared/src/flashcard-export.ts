@@ -109,9 +109,45 @@ export function deckTag(title: string): string {
   return /\p{L}/u.test(tag) ? tag : `deck-${tag || 'hearth'}`;
 }
 
+/**
+ * Text of a card that Obsidian shows but does not run. With the Dataview
+ * plugin, code blocks marked `dataview` or `dataviewjs` run when the note
+ * opens, and so does any code whose text starts with `=` or `$=`: inline,
+ * fenced, indented or written as HTML. A model that wrote the cards could
+ * have been told to plant such code (security review 28.12., hint 21).
+ *
+ * Such blocks become `text` blocks, and a backslash goes before `=` or `$=`
+ * wherever code may start: after backticks, after a fence line, after
+ * four spaces or a tab (an indented block, also in a list, quote or
+ * footnote). In code it shows as it is; elsewhere Markdown reads `\=` as
+ * `=`. `<code` written as HTML becomes text. The rules look at the text,
+ * not at Markdown parsed by a second parser: one that saw a passage as
+ * code where Obsidian does not would let it through. So they change more
+ * than needed, never less: a formula with four spaces before an `=` gets
+ * a backslash there, `<code` in code shows as `&lt;code`.
+ *
+ * @param text - A side of a card, or the deck's title.
+ * @returns The text, defused.
+ */
+export function withoutQueries(text: string): string {
+  return (
+    text
+      // Blocks the plugin runs by their language.
+      .replace(/(`{3,}|~{3,})([ \t]*)dataview(?:js)?/gi, '$1$2text')
+      // Code after backticks, also across lines and the `>` of a quote.
+      .replace(/(`+)((?:\s|>)*)(?=\$?=)/g, '$1$2\\')
+      // The first line of a fenced block, after its language.
+      .replace(/((?:`{3,}|~{3,})[^\n]*\n)((?:\s|>)*)(?=\$?=)/g, '$1$2\\')
+      // An indented code block, wherever its container puts it.
+      .replace(/((?: {4}|\t)[^\S\n]*)(?=\$?=)/g, '$1\\')
+      // HTML code elements, which the plugin reads too.
+      .replace(/<(?=code[\s/>])/gi, '&lt;')
+  );
+}
+
 /** One side of a card for the Spaced Repetition plugin: no blank lines (they end a card), no lone `?`. */
 function srSide(text: string): string {
-  return withDollarMath(text.trim())
+  return withDollarMath(withoutQueries(text.trim()))
     .replace(/\r?\n(\s*\r?\n)+/g, '\n')
     .split('\n')
     .map((line) => (/^\s*\?{1,2}\s*$/.test(line) ? line.replace('?', '\\?') : line.replace(/::/g, ':\\:')))
@@ -133,13 +169,14 @@ export function toObsidianSr(title: string, cards: readonly ExportCard[]): strin
     const back = srSide(card.back);
     return front.includes('\n') || back.includes('\n') ? `${front}\n?\n${back}` : `${front}::${back}`;
   });
-  return `# ${oneLine(title)}\n\n#flashcards/${deckTag(title)}\n\n${blocks.join('\n\n')}\n`;
+  return `# ${withoutQueries(oneLine(title))}\n\n#flashcards/${deckTag(title)}\n\n${blocks.join('\n\n')}\n`;
 }
 
 /**
  * The deck as plain Markdown: frontmatter with the format's name, then each
  * card as a heading with its question and its answer below a label. Formulas
- * with dollar signs.
+ * with dollar signs; Dataview queries defused like for Obsidian, which may
+ * open the file too.
  *
  * @param title - The deck's title.
  * @param cards - The cards.
@@ -149,9 +186,10 @@ export function toObsidianSr(title: string, cards: readonly ExportCard[]): strin
 export function toMarkdownDeck(title: string, cards: readonly ExportCard[], labels: { card: string; answer: string }): string {
   const front = ['---', `title: ${JSON.stringify(oneLine(title))}`, 'format: hearth-flashcards/1', `cards: ${cards.length}`, '---'];
   const body = cards.map(
-    (card, index) => `## ${labels.card} ${index + 1}\n\n${withDollarMath(card.front.trim())}\n\n**${labels.answer}:**\n\n${withDollarMath(card.back.trim())}`,
+    (card, index) =>
+      `## ${labels.card} ${index + 1}\n\n${withDollarMath(withoutQueries(card.front.trim()))}\n\n**${labels.answer}:**\n\n${withDollarMath(withoutQueries(card.back.trim()))}`,
   );
-  return `${front.join('\n')}\n\n# ${oneLine(title)}\n\n${body.join('\n\n')}\n`;
+  return `${front.join('\n')}\n\n# ${withoutQueries(oneLine(title))}\n\n${body.join('\n\n')}\n`;
 }
 
 /**

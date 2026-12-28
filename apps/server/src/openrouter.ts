@@ -637,14 +637,11 @@ export interface BilledUsage {
 export function billedUsage(usage: unknown, host?: unknown): BilledUsage | null {
   const raw = (usage ?? {}) as {
     cost?: unknown;
-    prompt_tokens?: unknown;
-    completion_tokens?: unknown;
     cost_details?: Record<string, unknown> | null;
   };
   const total = price(raw.cost);
-  const promptTokens = price(raw.prompt_tokens);
-  const completionTokens = price(raw.completion_tokens);
-  if (total === undefined || promptTokens === undefined || completionTokens === undefined) {
+  const tokens = usageTokens(usage);
+  if (total === undefined || tokens === null) {
     return null;
   }
   const input = price(raw.cost_details?.upstream_inference_prompt_cost);
@@ -652,8 +649,8 @@ export function billedUsage(usage: unknown, host?: unknown): BilledUsage | null 
   const named = typeof host === 'string' && host ? host.slice(0, 100) : undefined;
   return {
     cost: { total, ...(input !== undefined ? { input } : {}), ...(output !== undefined ? { output } : {}), ...(named ? { host: named } : {}) },
-    promptTokens,
-    completionTokens,
+    promptTokens: tokens.promptTokens,
+    completionTokens: tokens.completionTokens,
   };
 }
 
@@ -675,10 +672,16 @@ export interface UsageTokens {
   completionTokens: number;
 }
 
+/**
+ * The tokens a `usage` object names: `prompt_tokens` and
+ * `completion_tokens` in Chat Completions, `input_tokens` and
+ * `output_tokens` in the Responses API, whose calls went uncounted
+ * (security review 28.12., finding 6).
+ */
 function usageTokens(usage: unknown): UsageTokens | null {
-  const raw = (usage ?? {}) as { prompt_tokens?: unknown; completion_tokens?: unknown };
-  const promptTokens = price(raw.prompt_tokens);
-  const completionTokens = price(raw.completion_tokens);
+  const raw = (usage ?? {}) as { prompt_tokens?: unknown; completion_tokens?: unknown; input_tokens?: unknown; output_tokens?: unknown };
+  const promptTokens = price(raw.prompt_tokens) ?? price(raw.input_tokens);
+  const completionTokens = price(raw.completion_tokens) ?? price(raw.output_tokens);
   return promptTokens === undefined || completionTokens === undefined ? null : { promptTokens, completionTokens };
 }
 
@@ -749,9 +752,12 @@ export function meterBill(
   let skipping = false;
   let bill: BilledUsage | null = null;
   let tokens: UsageTokens | null = null;
-  const read = (answer: { usage?: unknown; provider?: unknown }) => {
-    bill = billedUsage(answer.usage, answer.provider) ?? bill;
-    tokens = usageTokens(answer.usage) ?? tokens;
+  const read = (answer: { usage?: unknown; provider?: unknown; response?: { usage?: unknown; provider?: unknown } | null }) => {
+    // The Responses API streams it in `response.completed`, inside `response`.
+    const usage = answer.usage ?? answer.response?.usage;
+    const host = answer.provider ?? answer.response?.provider;
+    bill = billedUsage(usage, host) ?? bill;
+    tokens = usageTokens(usage) ?? tokens;
   };
   const readLine = (line: string) => {
     // Cheap test first: only the last chunk carries the usage.
