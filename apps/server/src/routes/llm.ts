@@ -319,9 +319,16 @@ export function llmRoutes(deps: AppDeps) {
       }
     })
     // `use_skill` of agents (`pi/skills.ts`): one of the skills the device's
-    // owner switched on, as the web chat's tool loads it.
+    // owner switched on, as the web chat's tool loads it. Only while a reply
+    // of a web chat runs on the device, in the agent's own project, like
+    // `_documents`: skills are the owner's own instructions, and an agent
+    // started in the terminal or in another project has no chat that
+    // offered them (security review 28.12., hint 16).
     .post('/proxy/_skills', async (c) => {
       const { name } = z.object({ name: z.string().trim().min(1).max(200) }).strict().parse(await c.req.json());
+      if (deps.hub.runningSessions(c.get('device').id, projectOf(c)).length === 0) {
+        return c.json({ error: 'Skills are available only while a reply of a web chat runs in this project.' }, 404);
+      }
       const { skills } = skillsContext(await listSkills(db, c.get('owner').id, skillLang(c.req.header('accept-language'))));
       const skill = findSkill(skills, name);
       if (!skill) {

@@ -976,12 +976,22 @@ data: [DONE]
       body: { name: 'Obsidian', description: 'Für Notizen in Obsidian.', instructions: 'Formeln in $$ auf eigenen Zeilen.' },
     });
     const { token, deviceId, userId } = await pair();
-    const run = async (version: number) => {
+    const headers = { origin: '', authorization: `Bearer ${token}` };
+    const load = (name: string, project?: string) =>
+      server.request('POST', '/api/llm/proxy/_skills', { headers: { ...headers, ...(project ? { 'x-hearth-project': project } : {}) }, body: { name } });
+    // What pi loads while it answers.
+    const loads: { status: number; body: unknown }[] = [];
+    const run = async (version: number, during?: () => Promise<Response>[]) => {
       const device = connect(server.hub, deviceId, userId);
       device.say({ type: 'hello', version, projects: [PROJECT] });
       const conversation = await newConversation();
       await server.request('PUT', `/api/conversations/${conversation.id}/link`, { cookie, body: { deviceId, project: 'demo', harness: 'pi' } });
-      device.onPrompt = (prompt) => device.emit(prompt.session, { type: 'done', aborted: false });
+      device.onPrompt = async (prompt) => {
+        for (const response of await Promise.all(during?.() ?? [])) {
+          loads.push({ status: response.status, body: await response.json() });
+        }
+        device.emit(prompt.session, { type: 'done', aborted: false });
+      };
       return async (text: string) => {
         const reply = await server.request('POST', `/api/conversations/${conversation.id}/chat`, {
           cookie,
@@ -994,23 +1004,26 @@ data: [DONE]
       };
     };
 
-    // pi with use_skill (protocol 14) reads names and loads the rest.
-    const send = await run(TUNNEL_VERSION);
+    // pi with use_skill (protocol 14) reads names and loads the rest while it answers.
+    const send = await run(TUNNEL_VERSION, () => [load('„obsidian“'), load('Haiku'), load('Obsidian', 'demo'), load('Obsidian', 'anderes')]);
     const first = await send('Notiz bitte');
     expect(first).toContain('\n- Obsidian: Für Notizen in Obsidian.');
     expect(first).not.toContain('Formeln in $$');
     expect(first.endsWith('Notiz bitte')).toBe(true);
+    const loaded = {
+      status: 200,
+      body: { name: 'Obsidian', modelText: 'Skill "Obsidian". Follow these instructions for this task:\n\nFormeln in $$ auf eigenen Zeilen.' },
+    };
+    expect(loads[0]).toEqual(loaded);
+    expect(loads[1]?.status).toBe(404);
+    expect((loads[1]?.body as { error: string }).error).toContain('"Obsidian"');
+    expect(loads[2]).toEqual(loaded);
+    // An agent in another project of the same computer has no chat that
+    // offered the skills (security review 28.12., hint 16).
+    expect(loads[3]?.status).toBe(404);
     expect(await send('Danke')).toBe('Danke');
-    const headers = { origin: '', authorization: `Bearer ${token}` };
-    const loaded = await server.request('POST', '/api/llm/proxy/_skills', { headers, body: { name: '„obsidian“' } });
-    expect(loaded.status).toBe(200);
-    expect(await loaded.json()).toEqual({
-      name: 'Obsidian',
-      modelText: 'Skill "Obsidian". Follow these instructions for this task:\n\nFormeln in $$ auf eigenen Zeilen.',
-    });
-    const unknown = await server.request('POST', '/api/llm/proxy/_skills', { headers, body: { name: 'Haiku' } });
-    expect(unknown.status).toBe(404);
-    expect(((await unknown.json()) as { error: string }).error).toContain('"Obsidian"');
+    // Nor has any agent once no reply runs: `hearth run` in the terminal.
+    expect((await load('Obsidian')).status).toBe(404);
     // Only the device token opens it, never the browser's session.
     expect((await server.request('POST', '/api/llm/proxy/_skills', { cookie, body: { name: 'Obsidian' } })).status).toBe(401);
 
