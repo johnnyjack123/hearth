@@ -136,6 +136,10 @@ export function condensedPages(messages: ChatMessage[]): Set<string> {
   const urls = new Set<string>();
   const mark = lastMark(messages);
   for (const message of messages.slice(0, Math.max(0, mark))) {
+    // Pages of imported messages were read on another server, if at all.
+    if (message.metadata?.imported !== undefined) {
+      continue;
+    }
     for (const part of message.parts) {
       const output = part.type === FETCH_PART ? outputOf(part) : null;
       if (!output) {

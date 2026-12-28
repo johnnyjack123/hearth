@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { MAX_IMPORT_CHAT_BYTES } from '@hearth/shared';
 import { FsGuardError, type Guard } from 'fsguard';
 import { type Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -26,6 +27,7 @@ import { adminSkillRoutes, skillRoutes } from './routes/skills.ts';
 import { suggestionRoutes } from './routes/suggestions.ts';
 import { openRouterRoutes } from './routes/openrouter.ts';
 import { tagRoutes } from './routes/tags.ts';
+import { transferRoutes } from './routes/transfer.ts';
 import { providerRoutes } from './routes/providers.ts';
 import { adminSettingsRoutes, publicSettingsRoutes } from './routes/settings.ts';
 import { OpenRouterRouting } from './openrouter.ts';
@@ -150,11 +152,16 @@ export function createApp(given: AppDeps, options: CreateAppOptions = {}) {
     passThrough: bodyLimit({ maxSize: 32 * 1024 * 1024, onError: tooLarge }),
     device: bodyLimit({ maxSize: 4 * 1024 * 1024, onError: tooLarge }),
     json: bodyLimit({ maxSize: 1024 * 1024, onError: tooLarge }),
+    importedChat: bodyLimit({ maxSize: MAX_IMPORT_CHAT_BYTES, onError: tooLarge }),
   };
   app.use('/api/*', (c, next) => {
     const path = c.req.path;
-    if (path === '/api/files' || path.startsWith('/api/files/')) {
+    if (path === '/api/files' || path.startsWith('/api/files/') || path === '/api/transfer/files') {
       return next();
+    }
+    // One chat of an import, without its files' bytes.
+    if (path === '/api/transfer/chats') {
+      return limits.importedChat(c, next);
     }
     // `_web/fetch`, `_memory` … below the pass-through: credential ids never start with `_`.
     if (path.startsWith('/api/llm/proxy/_')) {
@@ -199,6 +206,7 @@ export function createApp(given: AppDeps, options: CreateAppOptions = {}) {
   api.route('/admin/activity', adminActivityRoutes(deps));
   api.route('/admin/skills', adminSkillRoutes(deps));
   api.route('/artifacts', artifactRoutes(deps));
+  api.route('/transfer', transferRoutes(deps));
   app.route('/api', api);
 
   app.all('/api/*', () => {

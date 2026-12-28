@@ -166,7 +166,8 @@ function withoutPunctuation(text: string): string {
 export function mentionedUrls(messages: ChatMessage[]): KnownUrls {
   const urls = new KnownUrls();
   for (const message of messages) {
-    if (message.role !== 'user') {
+    // An imported message comes from a file, not from what the user typed here.
+    if (message.role !== 'user' || message.metadata?.imported !== undefined) {
       continue;
     }
     for (const part of message.parts) {
@@ -194,7 +195,8 @@ export function mentionedUrls(messages: ChatMessage[]): KnownUrls {
 
 /**
  * Hosts the user allowed for the rest of the chat in an earlier answer. The
- * answers are stored in assistant messages, which only the server writes.
+ * answers are stored in assistant messages, which only the server writes;
+ * imported ones came from a file and grant nothing.
  *
  * @param messages - The conversation.
  * @returns Host keys (see {@link hostKey}).
@@ -202,7 +204,7 @@ export function mentionedUrls(messages: ChatMessage[]): KnownUrls {
 export function grantedHosts(messages: ChatMessage[]): Set<string> {
   const hosts = new Set<string>();
   for (const message of messages) {
-    if (message.role !== 'assistant') {
+    if (message.role !== 'assistant' || message.metadata?.imported !== undefined) {
       continue;
     }
     for (const part of message.parts) {
