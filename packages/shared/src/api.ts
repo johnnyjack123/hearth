@@ -108,6 +108,13 @@ export interface ChatFeatures {
   /** The progress list in ordinary chats: the model shows its plan for tasks with several steps. */
   progress: boolean;
   /**
+   * Ordinary chats send the reasoning of earlier replies by the same model
+   * back with the history. The provider then reads the start of each new
+   * message from its cache, but the context grows faster; off sends only
+   * the answers. The user's wish (10.11.): compare both by their costs.
+   */
+  keepReasoning: boolean;
+  /**
    * Suggestions on the start page, written once a day from the titles of
    * the user's recent chats and their confirmed memories; off shows the
    * fixed ones. Costs one small call of the user's model a day.
@@ -131,6 +138,7 @@ export const DEFAULT_CHAT_FEATURES: ChatFeatures = {
   flashcards: true,
   memory: true,
   progress: true,
+  keepReasoning: true,
   suggestions: true,
   // The user's wish (1.11.): always the cheapest host. 4-bit hosts stay in,
   // they are often the cheapest.
@@ -147,6 +155,7 @@ export const updateChatFeaturesSchema = z
     flashcards: z.boolean(),
     memory: z.boolean(),
     progress: z.boolean(),
+    keepReasoning: z.boolean(),
     suggestions: z.boolean(),
     openRouterCheapest: z.boolean(),
     openRouterNoFourBit: z.boolean(),

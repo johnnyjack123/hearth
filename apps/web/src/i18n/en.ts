@@ -293,6 +293,7 @@ export const en: Messages = {
       'This chat has grown long: from here on, the model gets older pages and search results only in short form. If it needs a page again, it loads it anew.',
     reasoning: 'Reasoning',
     copyMessage: 'Copy response',
+    copyOwnMessage: 'Copy message',
     regenerate: 'Regenerate response',
     quote: 'Quote',
     replyingTo: 'Replying to this passage',
@@ -802,6 +803,9 @@ export const en: Messages = {
     progress: 'Progress list',
     progressHint:
       'For tasks with several steps the model shows its plan in ordinary chats as a list above the message box and checks off what is done. Switch it off if a model cannot use tools.',
+    keepReasoning: 'Send earlier reasoning along',
+    keepReasoningHint:
+      'The model gets its reasoning from earlier replies in the same chat back. The provider then reads the start of each new message from its cache, but the context grows faster. Off: only the answers. After a change, the model reads the chat once at full price. Does not apply to agents in an environment, which keep their own history.',
     suggestions: 'Suggestions on the start page',
     suggestionsHint:
       'New ideas for a chat every day, written by your default model (else the one of your latest chat) from the titles of your recent chats and your memories. Costs one small call a day. Off: the fixed suggestions.',
