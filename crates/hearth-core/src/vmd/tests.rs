@@ -174,7 +174,9 @@ fn system_folders_ignore_the_environment() {
     assert!(output.status.success(), "{output:?}");
     let child = stdout
         .lines()
-        .find_map(|line| line.strip_prefix("hearth-system-folders:"))
+        // libtest writes the test's name in front on the same line.
+        .find_map(|line| line.split_once("hearth-system-folders:"))
+        .map(|(_, folders)| folders)
         .unwrap_or_else(|| panic!("no folders from the child: {stdout}"));
     assert_eq!(child, system_folders());
     assert!(!child.to_lowercase().contains("z:"), "{child}");
@@ -184,7 +186,14 @@ fn system_folders_ignore_the_environment() {
 #[test]
 fn system_folders_are_where_windows_keeps_them() {
     let system32 = system32();
-    assert!(system32.ends_with("System32"), "{}", system32.display());
+    // Windows reports it in lower case (`system32`).
+    assert!(
+        system32
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("system32")),
+        "{}",
+        system32.display()
+    );
     assert!(crate::files::probe(&system32.join("icacls.exe")).is_some());
     let program_files = program_files();
     assert!(program_files.is_absolute(), "{}", program_files.display());
