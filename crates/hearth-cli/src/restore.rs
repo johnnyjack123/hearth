@@ -35,6 +35,7 @@ pub struct Restore<'a> {
 /// `hearth restore` in the repository of the current folder.
 pub fn restore(config: &ConfigDir, request: &Restore<'_>) -> anyhow::Result<bool> {
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    // fsguard: allow(only the path of the working folder; nothing is read there)
     let cwd = std::env::current_dir().context(tr("Aktueller Ordner", "Current folder"))?;
     let Some(root) = hearth_core::project::find_repo_root(&cwd) else {
         bail!(tr!(
