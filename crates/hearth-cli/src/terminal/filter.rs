@@ -32,6 +32,9 @@ enum FilterState {
 /// OSC numbers that never reach the terminal.
 const BLOCKED_OSC: &[&[u8]] = &[b"52", b"8", b"1337", b"5113"];
 
+/// Digits an OSC number may have, leading zeros aside.
+const MAX_OSC_DIGITS: usize = 6;
+
 /// Bytes a dropped sequence may have before the filter gives up on it and
 /// shows the rest as text (without its start it is harmless text then).
 const MAX_DROPPED: usize = 1 << 20;
@@ -106,18 +109,25 @@ impl OutputFilter {
                     Text
                 }
             },
-            OscNumber if byte.is_ascii_digit() && self.number.len() < 8 => {
+            OscNumber if byte.is_ascii_digit() => {
+                // `052` is 52 to the terminal (review of 3.12., note 22),
+                // however many zeros come first: they are never kept, so
+                // no run of them pushes the digits that count out of view
+                // (security review of 28.12., finding 2).
+                if self.number == b"0" {
+                    self.number.clear();
+                }
+                if self.number.len() >= MAX_OSC_DIGITS {
+                    // No terminal knows a number this long; it is no
+                    // sequence worth showing.
+                    self.dropped = 0;
+                    return Drop;
+                }
                 self.number.push(byte);
                 OscNumber
             }
             OscNumber => {
-                // `052` is 52 to the terminal (review of 3.12., note 22).
-                let start = self
-                    .number
-                    .iter()
-                    .position(|&d| d != b'0')
-                    .unwrap_or(self.number.len().saturating_sub(1));
-                if BLOCKED_OSC.contains(&&self.number[start..]) {
+                if BLOCKED_OSC.contains(&self.number.as_slice()) {
                     self.dropped = 0;
                     match byte {
                         BEL => Text,
@@ -207,6 +217,24 @@ mod tests {
         );
         assert_eq!(shown(&[b"1\x1bPq#0;2;0\x1b\\2"]), b"12".to_vec());
         assert_eq!(shown(&[b"a\x1b]052;c;eA==\x07b"]), b"ab".to_vec());
+    }
+
+    #[test]
+    fn leading_zeros_do_not_hide_the_number() {
+        // Security review of 28.12., finding 2.
+        let mut zeros = b"a\x1b]".to_vec();
+        zeros.extend_from_slice(&[b'0'; 100]);
+        zeros.extend_from_slice(b"52;c;eA==\x07b");
+        assert_eq!(shown(&[zeros.as_slice()]), b"ab".to_vec());
+        // The same, split across chunks.
+        let (first, second) = zeros.split_at(40);
+        assert_eq!(shown(&[first, second]), b"ab".to_vec());
+        assert_eq!(shown(&[b"\x1b]000000008;;x\x07"]), b"".to_vec());
+        assert_eq!(shown(&[b"\x1b]00000000052;c;eA==\x1b\\y"]), b"y".to_vec());
+        // Numbers no terminal knows go too.
+        assert_eq!(shown(&[b"\x1b]1234567;x\x07z"]), b"z".to_vec());
+        // A title keeps working with zeros in front.
+        assert_eq!(shown(&[b"\x1b]00;t\x07"]), b"\x1b]0;t\x07".to_vec());
     }
 
     #[test]
