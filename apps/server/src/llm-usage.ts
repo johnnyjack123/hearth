@@ -1,3 +1,4 @@
+import { field } from './llm-tools.ts';
 import type { ModelPricing } from './pricing.ts';
 
 /**
@@ -338,6 +339,145 @@ export class OutputMeter {
     }
     return length;
   }
+}
+
+/**
+ * Output a call counts at when neither the call nor the catalog says how
+ * long its answer may get.
+ */
+export const FALLBACK_OUTPUT_TOKENS = 32_768;
+
+/**
+ * Input a call counts at that reads what the provider kept from earlier
+ * calls (`previous_response_id`), when the catalog knows no context window.
+ */
+const STORED_INPUT_TOKENS = 200_000;
+
+/** Answers of one call counted at most (`n`); OpenAI allows 128. */
+const MAX_CHOICES = 128;
+
+/** The most a model call through the pass-through can cost, in tokens. */
+export interface CallBound {
+  /** Input tokens, estimated from the request. */
+  input: number;
+  /** Output tokens, thinking included, of all answers the call asks for. */
+  output: number;
+}
+
+/** Fields that limit the answer, by the path of an OpenAI-style call: the first must be there to count. */
+const OUTPUT_LIMITS: Record<string, string[]> = {
+  'chat/completions': ['max_tokens', 'max_completion_tokens', 'max_output_tokens'],
+  completions: ['max_tokens', 'max_completion_tokens', 'max_output_tokens'],
+  responses: ['max_output_tokens', 'max_tokens', 'max_completion_tokens'],
+};
+
+function positive(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.ceil(value) : null;
+}
+
+function objectOf(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+/**
+ * The longest answer a call asks for, read only where every provider of the
+ * protocol reads it: a field one provider ignores would let a call ask for
+ * little here and write much there. Several such fields count with the
+ * largest.
+ */
+function askedOutput(protocol: 'openai' | UsageProtocol, path: string, request: Record<string, unknown>): number | null {
+  const largest = (object: Record<string, unknown> | null, keys: string[]) =>
+    keys.reduce<number | null>((most, key) => {
+      const value = object ? positive(object[key]) : null;
+      return value === null ? most : Math.max(most ?? 0, value);
+    }, null);
+  switch (protocol) {
+    case 'anthropic':
+      return largest(request, ['max_tokens']);
+    case 'google':
+      return [request.generationConfig, request.generation_config].reduce<number | null>((most, config) => {
+        const value = largest(objectOf(config), ['maxOutputTokens', 'max_output_tokens']);
+        return value === null ? most : Math.max(most ?? 0, value);
+      }, null);
+    case 'openai': {
+      const keys = OUTPUT_LIMITS[path];
+      return keys && positive(request[keys[0] as string]) !== null ? largest(request, keys) : null;
+    }
+  }
+}
+
+/** How many answers a call asks for: `n` and `best_of` of OpenAI, `candidateCount` of Gemini. */
+function choices(request: Record<string, unknown>): number {
+  const config = objectOf(field(request, 'generationconfig')) ?? objectOf(field(request, 'generation_config'));
+  const asked = [field(request, 'n'), field(request, 'best_of'), config ? field(config, 'candidatecount') : undefined, config ? field(config, 'candidate_count') : undefined]
+    .map(positive)
+    .filter((value): value is number => value !== null);
+  return Math.min(MAX_CHOICES, Math.max(1, ...asked));
+}
+
+/**
+ * The most a model call through the pass-through can cost, for the daily
+ * cost limit: what it holds while it runs, and what it counts if its answer
+ * never says (cut off, or an agent that stops reading). Counting only what
+ * passed by left out thinking that providers keep hidden, and answers that
+ * providers go on writing and billing after the agent hung up (re-check of
+ * the security review 28.12., finding 1).
+ *
+ * The input is the request's size in UTF-8 bytes over {@link CHARS_PER_TOKEN},
+ * at most the context window, and the
+ * window itself for a call that reads what the provider kept from earlier
+ * calls. The output is the longest answer the call asks for, at most the
+ * model's; for a model that thinks, or one the catalog does not know, the
+ * model's longest answer (else {@link FALLBACK_OUTPUT_TOKENS}): thinking
+ * may not count towards what a call asks for, depending on the provider.
+ *
+ * @param protocol - The wire protocol of the credential.
+ * @param path - Path below the provider's root.
+ * @param request - The checked request body.
+ * @param text - The body as it goes out.
+ * @param pricing - The model's catalog entry, if known.
+ * @returns Tokens.
+ */
+export function callBound(
+  protocol: 'openai' | UsageProtocol,
+  path: string,
+  request: Record<string, unknown>,
+  text: string,
+  pricing: ModelPricing | null,
+): CallBound {
+  const context = pricing?.contextWindow;
+  // Bytes rather than characters: a character of Chinese is about a token.
+  let input = Math.ceil(Buffer.byteLength(text, 'utf8') / CHARS_PER_TOKEN);
+  if (context !== undefined) {
+    input = Math.min(input, context);
+  }
+  const stored = ['previous_response_id', 'conversation'].some((name) => {
+    const value = field(request, name);
+    return value !== undefined && value !== null;
+  });
+  if (protocol === 'openai' && path === 'responses' && stored) {
+    input = Math.max(input, context ?? STORED_INPUT_TOKENS);
+  }
+  if (path === 'embeddings') {
+    return { input, output: 0 };
+  }
+  const asked = askedOutput(protocol, path, request);
+  const most = pricing?.maxOutput;
+  const output = pricing?.reasoning === false && asked !== null ? Math.min(asked, most ?? asked) : (most ?? Math.max(asked ?? 0, FALLBACK_OUTPUT_TOKENS));
+  return { input, output: output * choices(request) };
+}
+
+/**
+ * What a call costs at its bound, by the catalog's prices.
+ *
+ * @param pricing - The model's prices per million tokens.
+ * @param bound - The call's bound ({@link callBound}).
+ * @param seen - Output tokens seen pass by; counted if more than the bound.
+ * @returns Dollars, 0 without prices.
+ */
+export function boundDollars(pricing: ModelPricing | null, bound: CallBound, seen = 0): number {
+  const dollars = pricing ? callDollars(pricing, { input: bound.input, cacheRead: 0, cacheWrite: 0, output: Math.max(bound.output, seen) }) : null;
+  return dollars !== null && Number.isFinite(dollars) && dollars > 0 ? dollars : 0;
 }
 
 /**

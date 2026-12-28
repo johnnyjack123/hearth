@@ -52,7 +52,12 @@ type LatestCompaction = Compaction & { through: string; summary: string; index: 
 
 /**
  * The latest finished summary of a chat. One whose last message is gone
- * (an earlier turn was regenerated) no longer counts.
+ * (an earlier turn was regenerated) no longer counts, nor one that came
+ * with an imported chat: its text is the file's, the model would read it
+ * as this server's in place of the messages the chat shows, and the chat
+ * shows it only folded (re-check of the security review 28.12., finding 2).
+ * The model reads those messages instead, and this server summarizes them
+ * itself when the chat runs full.
  *
  * @param messages - The conversation.
  * @returns The summary and where it ends, or null.
@@ -60,6 +65,9 @@ type LatestCompaction = Compaction & { through: string; summary: string; index: 
 export function latestCompaction(messages: ChatMessage[]): LatestCompaction | null {
   let latest: Compaction | null = null;
   for (const message of messages) {
+    if (message.metadata?.imported !== undefined) {
+      continue;
+    }
     for (const part of message.parts) {
       if (part.type === 'data-compaction' && part.data.state === 'done' && part.data.through && part.data.summary) {
         latest = part.data;

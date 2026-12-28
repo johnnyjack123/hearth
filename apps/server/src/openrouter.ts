@@ -825,6 +825,112 @@ export function meterBill(
   );
 }
 
+/**
+ * The id OpenRouter gives a call, as the first key of an event or of a JSON
+ * answer. Only at the start of a line: text the model wrote is escaped in
+ * a JSON string and never starts one.
+ */
+const GENERATION_ID = /(?:^|\n)[ \t\r]*(?:data:[ \t]*)?\{\s*"id"\s*:\s*"(gen-[\w-]{1,120})"/;
+
+/** How much of an answer is searched for its generation id; it comes first. */
+const GENERATION_ID_CHARS = 64 * 1024;
+
+/**
+ * Reads the id OpenRouter gives a call (`gen-…`) from the start of its
+ * answer. With it, what a call cut off before its usage cost can be asked
+ * for afterwards ({@link generationCost}).
+ */
+export class GenerationId {
+  readonly #decoder = new TextDecoder();
+  #text = '';
+  #id: string | null = null;
+  #done = false;
+
+  /**
+   * Reads the next bytes of the answer.
+   *
+   * @param chunk - Bytes as they passed.
+   */
+  push(chunk: Uint8Array): void {
+    if (this.#done) {
+      return;
+    }
+    // Searched again from the last line that began, not from the start.
+    const from = Math.max(0, this.#text.lastIndexOf('\n'));
+    this.#text += this.#decoder.decode(chunk, { stream: true });
+    const match = GENERATION_ID.exec(this.#text.slice(from));
+    if (match || this.#text.length > GENERATION_ID_CHARS) {
+      this.#id = match?.[1] ?? null;
+      this.#done = true;
+      this.#text = '';
+    }
+  }
+
+  /** @returns The id, or null until it passed (or if it never does). */
+  get id(): string | null {
+    return this.#id;
+  }
+}
+
+/**
+ * Waits before each question for a call's generation: OpenRouter lists it
+ * shortly after the call ended, or after the host finished an answer it
+ * went on writing when the agent hung up. Some two minutes in all.
+ */
+export const GENERATION_WAITS_MS = [500, 2_000, 5_000, 15_000, 30_000, 60_000];
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    // A pending question must not keep the process alive.
+    setTimeout(resolve, ms).unref();
+  });
+}
+
+/**
+ * What OpenRouter billed for a call, asked for by its generation id
+ * (`GET <api>/generation?id=…`): for a call whose answer was cut off before
+ * its usage, so the bill replaces the estimate the daily cost limit counted
+ * (re-check of the security review 28.12., finding 1). Asked again while
+ * OpenRouter does not know the generation yet.
+ *
+ * @param root - OpenRouter's API root, e.g. `https://openrouter.ai/api/v1`.
+ * @param apiKey - The credential's key.
+ * @param id - The generation id ({@link GenerationId}).
+ * @param waits - Waits before each question.
+ * @returns Dollars, or null if OpenRouter did not say.
+ */
+export async function generationCost(root: string, apiKey: string | null, id: string, waits: readonly number[] = GENERATION_WAITS_MS): Promise<number | null> {
+  for (const wait of waits) {
+    await sleep(wait);
+    let response: Response;
+    try {
+      response = await fetch(`${root}/generation?id=${encodeURIComponent(id)}`, {
+        headers: apiKey ? { authorization: `Bearer ${apiKey}` } : {},
+        redirect: 'error',
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
+    } catch {
+      continue;
+    }
+    // Not listed yet, or OpenRouter is busy: ask again.
+    if (response.status === 404 || response.status === 429 || response.status >= 500) {
+      await response.body?.cancel();
+      continue;
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      return null;
+    }
+    try {
+      const answer = (await response.json()) as { data?: { total_cost?: unknown } | null };
+      return price(answer.data?.total_cost) ?? null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 /** Bills wait this long for the agent's report of their call. */
 const BILL_TTL_MS = 15 * 60_000;
 

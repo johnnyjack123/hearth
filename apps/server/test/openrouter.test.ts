@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   AgentBills,
   cacheKey,
   cheapestProvider,
+  GenerationId,
+  generationCost,
   hostChoices,
   hostRates,
   meterBill,
@@ -422,3 +424,45 @@ describe('answers whose cost stays unknown', () => {
   });
 });
 
+
+describe('what OpenRouter billed for a call cut off before its usage (re-check of the security review 28.12., finding 1)', () => {
+  const read = (parts: string[]) => {
+    const id = new GenerationId();
+    for (const part of parts) {
+      id.push(new TextEncoder().encode(part));
+    }
+    return id.id;
+  };
+
+  it('reads the generation id at the start of a stream or a JSON answer', () => {
+    const newline = String.fromCharCode(10);
+    expect(read([`: OPENROUTER PROCESSING${newline}${newline}`, 'data: {"id":"gen-17', `66-abc","choices":[]}${newline}${newline}`])).toBe('gen-1766-abc');
+    expect(read([`${newline}   {"id":"gen-9","choices":[]}`])).toBe('gen-9');
+    // Text the model wrote is escaped in a JSON string and never starts a line.
+    expect(read([`data: {"choices":[{"delta":{"content":"{\\"id\\":\\"gen-x\\"}"}}]}${newline}`])).toBeNull();
+    expect(read(['data: {"choices":[],"id":"gen-late"}'])).toBeNull();
+  });
+
+  it('asks OpenRouter until it lists the call', async () => {
+    const asked: { url: string; authorization: string | null }[] = [];
+    let answers = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      asked.push({ url: String(input), authorization: new Headers(init?.headers).get('authorization') });
+      answers += 1;
+      return answers < 3 ? new Response('{}', { status: 404 }) : new Response(JSON.stringify({ data: { id: 'gen-1', total_cost: 0.0123 } }));
+    });
+    try {
+      expect(await generationCost('https://openrouter.ai/api/v1', 'sk-or-test', 'gen-1', [0, 0, 0, 0])).toBeCloseTo(0.0123, 9);
+      expect(asked).toHaveLength(3);
+      expect(asked[0]).toEqual({ url: 'https://openrouter.ai/api/v1/generation?id=gen-1', authorization: 'Bearer sk-or-test' });
+      // Never listed, or refused: no bill.
+      answers = -100;
+      expect(await generationCost('https://openrouter.ai/api/v1', 'sk-or-test', 'gen-1', [0, 0])).toBeNull();
+      answers = 0;
+      vi.mocked(globalThis.fetch).mockImplementation(async () => new Response('{}', { status: 401 }));
+      expect(await generationCost('https://openrouter.ai/api/v1', 'sk-or-test', 'gen-1', [0, 0, 0])).toBeNull();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+});

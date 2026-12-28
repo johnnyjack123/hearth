@@ -19,12 +19,12 @@ import { DEFAULT_SEARCH_ENDPOINTS, WebSearchError } from '../websearch/providers
 import { SearchQuota } from '../websearch/quota.ts';
 import { runSearch, searchModelText } from '../websearch/tool.ts';
 import { memoryText } from '../memory/tool.ts';
-import { clientBetas, parseRequestBody, providerSideTool, RequestBodyError } from '../llm-tools.ts';
-import { callDollars, countsTokensOnly, googleModel, meterUsage, OutputMeter } from '../llm-usage.ts';
-import { cacheKey, cheapestProvider, meterBill, pinnedProvider, whenUnsettled } from '../openrouter.ts';
+import { clientBetas, deferredCall, parseRequestBody, providerSideTool, RequestBodyError } from '../llm-tools.ts';
+import { boundDollars, callBound, callDollars, countsTokensOnly, googleModel, meterUsage, OutputMeter } from '../llm-usage.ts';
+import { cacheKey, cheapestProvider, GenerationId, generationCost, meterBill, pinnedProvider, whenUnsettled } from '../openrouter.ts';
 import { blockedHosts } from '../services/host-access.ts';
 import { pinnedHost } from '../services/hosts.ts';
-import { addCost, costGuard } from '../services/costs.ts';
+import { addCost, costGuard, type HeldCall } from '../services/costs.ts';
 import type { Helpers } from '../helpers/openrouter.ts';
 import { addMemory, removeMemory } from '../services/memories.ts';
 import { listSkills, skillsContext } from '../services/skills.ts';
@@ -379,18 +379,6 @@ export function llmRoutes(deps: AppDeps) {
         return c.json({ error: { type: 'method_not_allowed', message: `${c.req.method} is not allowed on ${path}.` } }, 405);
       }
       await assertEndpointAllowed(db, owner, row.kind, row.baseUrl);
-      // Model calls stop at the owner's daily cost limit, also those of
-      // `hearth run`, whose cost the limit cannot see; listing models is free.
-      if (c.req.method !== 'GET') {
-        try {
-          await costGuard(db).assert(owner.id);
-        } catch (error) {
-          if (error instanceof HttpError) {
-            return c.json({ error: { type: error.code, message: error.message } }, error.status);
-          }
-          throw error;
-        }
-      }
       const credential = resolveCredential(secretBox, row);
 
       const headers = new Headers(authHeaders(protocol, credential.apiKey));
@@ -404,7 +392,8 @@ export function llmRoutes(deps: AppDeps) {
       }
       const method = c.req.method;
       const hasBody = method === 'POST';
-      const target = `${proxyRoot(row.kind, row.baseUrl)}/${path}${new URL(c.req.url).search}`;
+      const root = proxyRoot(row.kind, row.baseUrl);
+      const target = `${root}/${path}${new URL(c.req.url).search}`;
       const device = c.get('device').id;
       // Every call is read before it goes out: tools the provider runs itself
       // and content it loads from an address would reach the network around
@@ -441,128 +430,189 @@ export function llmRoutes(deps: AppDeps) {
           400,
         );
       }
-      // Chat requests to OpenRouter go to the pinned host or the cheapest first.
-      const routed =
-        // Every way to call a model, so a pinned host holds for all of them
-        // (second review 3.12., finding 18).
-        text !== null && request !== null && row.kind === 'openrouter' && ['chat/completions', 'completions', 'responses'].includes(path)
-          ? await route(text, request, device, owner.id, row.id)
-          : null;
-      const body = routed?.body ?? text;
-
-      let upstream: Response;
-      try {
-        upstream = await fetch(target, {
-          method,
-          headers,
-          ...(body !== null ? { body } : {}),
-          redirect: 'error',
-          signal: c.req.raw.signal,
-        } as RequestInit);
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        throw new HttpError(502, 'provider_error', `Provider not reachable: ${reason}`);
+      if (request !== null && deferredCall(request)) {
+        return c.json(
+          {
+            error: {
+              type: 'background_not_allowed',
+              message: 'Calls the provider answers later (background) are not available to agents: the daily cost limit would never see what they cost.',
+            },
+          },
+          400,
+        );
       }
 
-      const responseHeaders = new Headers();
-      upstream.headers.forEach((value, name) => {
-        const lower = name.toLowerCase();
-        if (
-          FORWARDED_RESPONSE_HEADERS.includes(lower) ||
-          FORWARDED_RESPONSE_PREFIXES.some((p) => lower.startsWith(p))
-        ) {
-          responseHeaders.set(name, value);
-        }
-      });
-      // What the provider billed (OpenRouter says it in every answer) waits
-      // for the agent's report of the call; see `agentCallCost`. Until an
-      // agent reports it, the call counts against the daily limit on its
-      // own: `hearth run` and an agent calling the model itself report
-      // nothing (security review 1.12., finding 29). Answers without a bill
-      // are priced from the catalog.
-      const type = upstream.headers.get('content-type') ?? '';
-      const stream = type.includes('text/event-stream');
+      // Model calls stop at the owner's daily cost limit, also those of
+      // `hearth run`, whose cost the limit cannot see. Each holds what it
+      // can cost at most while it runs (`CostGuard.holdCall`), and counts that
+      // if its answer never says what it cost: thinking a provider keeps
+      // hidden, or an answer the provider goes on writing after the agent
+      // hung up, is billed all the same (re-check of the security review
+      // 28.12., finding 1). Listing models and counting tokens are free.
       const guard = costGuard(db);
       // Google names the model in the path.
       const modelId = typeof request?.model === 'string' ? request.model : protocol === 'google' ? googleModel(path) : null;
-      // Whether the answer said what the call cost; an answer the agent
-      // stops reading before its end says nothing (second review 3.12.,
-      // finding 4), so it counts an estimate from the prompt's size.
-      // Counting tokens is free.
-      let settled = countsTokensOnly(path);
-      const readable = upstream.ok && upstream.body !== null && (stream || type.includes('application/json'));
-      const metered =
-        readable && upstream.body && protocol === 'openai'
-          ? meterBill(
-              upstream.body,
-              stream,
-              (bill) => {
-                settled = true;
-                deps.hub.bills.record(device, bill);
-                guard.direct(owner.id, device, bill.promptTokens, bill.completionTokens, bill.cost.total);
-                // The conversation's next call goes back to the host that has it cached.
-                if (routed?.conversation && bill.cost.host) {
-                  deps.openRouter?.stick(routed.conversation.model, routed.conversation.key, bill.cost.host);
-                }
-              },
-              (tokens) => {
-                settled = true;
-                void (async () => {
-                  const pricing = await deps.pricing.limitPrices(row.kind, row.baseUrl, modelId);
+      const free = method === 'GET' || countsTokensOnly(path);
+      const pricing = free ? null : await deps.pricing.limitPrices(row.kind, row.baseUrl, modelId);
+      const bound = !free && request !== null && text !== null ? callBound(protocol, path, request, text, pricing) : null;
+      let held: HeldCall | null = null;
+      if (method !== 'GET') {
+        try {
+          if (free) {
+            await guard.assert(owner.id);
+          } else {
+            held = await guard.holdCall(owner.id, bound ? boundDollars(pricing, bound) : 0, c.req.raw.signal);
+          }
+        } catch (error) {
+          if (error instanceof HttpError) {
+            return c.json({ error: { type: error.code, message: error.message } }, error.status);
+          }
+          throw error;
+        }
+      }
+      // OpenRouter tells what a call cut off before its usage cost, by the
+      // id at the start of its answer.
+      const generation = row.kind === 'openrouter' && !free ? new GenerationId() : null;
+
+      /**
+       * Counts a call whose answer did not say what it cost at its bound, or
+       * at what passed by if that was more; OpenRouter's bill replaces it
+       * once OpenRouter lists the call.
+       */
+      const countBound = (seen: number) => {
+        if (bound) {
+          const dollars = boundDollars(pricing, bound, seen);
+          const id = generation?.id ?? null;
+          if (dollars > 0 || id !== null) {
+            const estimate = guard.estimate(owner.id, device, bound.input, Math.max(bound.output, seen), dollars, id !== null);
+            if (id !== null) {
+              void generationCost(root, credential.apiKey, id).then(
+                (billed) => estimate.replace(billed),
+                () => estimate.replace(null),
+              );
+            }
+          }
+        }
+        held?.release();
+      };
+
+      // The hold ends with the answer once it is handed on; until then here.
+      let handedOver = false;
+      try {
+        // Chat requests to OpenRouter go to the pinned host or the cheapest first.
+        const routed =
+          // Every way to call a model, so a pinned host holds for all of them
+          // (second review 3.12., finding 18).
+          text !== null && request !== null && row.kind === 'openrouter' && ['chat/completions', 'completions', 'responses'].includes(path)
+            ? await route(text, request, device, owner.id, row.id)
+            : null;
+        const body = routed?.body ?? text;
+
+        let upstream: Response;
+        try {
+          upstream = await fetch(target, {
+            method,
+            headers,
+            ...(body !== null ? { body } : {}),
+            redirect: 'error',
+            signal: c.req.raw.signal,
+          } as RequestInit);
+        } catch (error) {
+          // The agent hung up before the answer began. The provider has the
+          // call by then, and one without a stream answers only at its end:
+          // it may well have written all of it.
+          if (c.req.raw.signal.aborted) {
+            countBound(0);
+          }
+          const reason = error instanceof Error ? error.message : String(error);
+          throw new HttpError(502, 'provider_error', `Provider not reachable: ${reason}`);
+        }
+
+        const responseHeaders = new Headers();
+        upstream.headers.forEach((value, name) => {
+          const lower = name.toLowerCase();
+          if (
+            FORWARDED_RESPONSE_HEADERS.includes(lower) ||
+            FORWARDED_RESPONSE_PREFIXES.some((p) => lower.startsWith(p))
+          ) {
+            responseHeaders.set(name, value);
+          }
+        });
+        // What the provider billed (OpenRouter says it in every answer) waits
+        // for the agent's report of the call; see `agentCallCost`. Until an
+        // agent reports it, the call counts against the daily limit on its
+        // own: `hearth run` and an agent calling the model itself report
+        // nothing (security review 1.12., finding 29). Answers without a bill
+        // are priced from the catalog.
+        const type = upstream.headers.get('content-type') ?? '';
+        const stream = type.includes('text/event-stream');
+        // Whether the answer said what the call cost; an answer the agent
+        // stops reading before its end says nothing (second review 3.12.,
+        // finding 4). Counting tokens is free.
+        let settled = free;
+        const readable = upstream.ok && upstream.body !== null && (stream || type.includes('application/json'));
+        const metered =
+          readable && upstream.body && protocol === 'openai'
+            ? meterBill(
+                upstream.body,
+                stream,
+                (bill) => {
+                  settled = true;
+                  deps.hub.bills.record(device, bill);
+                  guard.direct(owner.id, device, bill.promptTokens, bill.completionTokens, bill.cost.total);
+                  held?.release();
+                  // The conversation's next call goes back to the host that has it cached.
+                  if (routed?.conversation && bill.cost.host) {
+                    deps.openRouter?.stick(routed.conversation.model, routed.conversation.key, bill.cost.host);
+                  }
+                },
+                (tokens) => {
+                  settled = true;
                   if (pricing?.input !== undefined && pricing.output !== undefined) {
                     const dollars = (tokens.promptTokens * pricing.input + tokens.completionTokens * pricing.output) / 1_000_000;
                     guard.direct(owner.id, device, tokens.promptTokens, tokens.completionTokens, dollars);
                   }
-                })().catch((error: unknown) => {
-                  console.warn('[llm] pricing a call failed:', error instanceof Error ? error.message : error);
-                });
-              },
-            )
-          : readable && upstream.body && protocol !== 'openai'
-            ? // Anthropic and Google say only the tokens; the catalog prices them.
-              meterUsage(upstream.body, stream, protocol, (tokens) => {
-                settled = true;
-                void (async () => {
-                  const pricing = await deps.pricing.limitPrices(row.kind, row.baseUrl, modelId);
+                  held?.release();
+                },
+              )
+            : readable && upstream.body && protocol !== 'openai'
+              ? // Anthropic and Google say only the tokens; the catalog prices them.
+                meterUsage(upstream.body, stream, protocol, (tokens) => {
+                  settled = true;
                   const dollars = pricing ? callDollars(pricing, tokens) : null;
                   if (dollars !== null) {
                     guard.direct(owner.id, device, tokens.input + tokens.cacheRead + tokens.cacheWrite, tokens.output, dollars);
                   }
-                })().catch((error: unknown) => {
-                  console.warn('[llm] pricing a call failed:', error instanceof Error ? error.message : error);
-                });
-              })
-            : upstream.body;
-      // What the model wrote counts too: a long answer read without its
-      // usage cost the limit only its prompt (security review 28.12.,
-      // finding 6).
-      const output = new OutputMeter(stream);
-      const counted =
-        metered && upstream.ok && text !== null
-          ? whenUnsettled(
-              metered.pipeThrough(
-                new TransformStream<Uint8Array, Uint8Array>({
-                  transform(chunk, controller) {
-                    controller.enqueue(chunk);
-                    output.push(chunk);
-                  },
-                }),
-              ),
-              () => settled,
-              () => {
-                void (async () => {
-                  const pricing = await deps.pricing.limitPrices(row.kind, row.baseUrl, modelId);
-                  if (pricing?.input !== undefined && pricing.output !== undefined) {
-                    // About four characters per token in the prompt.
-                    const promptTokens = Math.ceil(text.length / 4);
-                    const outputTokens = output.tokens();
-                    guard.direct(owner.id, device, promptTokens, outputTokens, (promptTokens * pricing.input + outputTokens * pricing.output) / 1_000_000);
-                  }
-                })().catch(() => undefined);
-              },
-            )
-          : metered;
-      return new Response(counted, { status: upstream.status, headers: responseHeaders });
+                  held?.release();
+                })
+              : upstream.body;
+        // What the model wrote counts if it was more than the bound: a
+        // provider may write past what a call asked for.
+        const output = new OutputMeter(stream);
+        const counted =
+          metered && upstream.ok && text !== null
+            ? whenUnsettled(
+                metered.pipeThrough(
+                  new TransformStream<Uint8Array, Uint8Array>({
+                    transform(chunk, controller) {
+                      controller.enqueue(chunk);
+                      output.push(chunk);
+                      generation?.push(chunk);
+                    },
+                  }),
+                ),
+                () => settled,
+                () => countBound(output.tokens()),
+              )
+            : metered;
+        // An answer that is no success cost nothing; neither does one without a body.
+        handedOver = counted !== metered;
+        return new Response(counted, { status: upstream.status, headers: responseHeaders });
+      } finally {
+        if (!handedOver) {
+          held?.release();
+        }
+      }
     });
 
   /**

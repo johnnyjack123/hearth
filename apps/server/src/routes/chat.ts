@@ -421,6 +421,35 @@ export function serverToolsAsText(messages: ChatMessage[], tools: ReadonlySet<st
 }
 
 /**
+ * Skills that imported messages loaded, as a line without their
+ * instructions. The instructions came with the file: the model would follow
+ * them as this server's, and the chat shows only the skill's name
+ * (re-check of the security review 28.12., finding 2). Imports since then
+ * drop them; this covers earlier ones.
+ *
+ * @param messages - Stored messages.
+ * @returns The same messages with those calls as text parts.
+ */
+export function importedSkillsAsText(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map((message) => {
+    if (message.metadata?.imported === undefined || !message.parts.some((part) => part.type === USE_SKILL_PART)) {
+      return message;
+    }
+    const parts = message.parts.map((part): ChatMessage['parts'][number] => {
+      if (part.type !== USE_SKILL_PART) {
+        return part;
+      }
+      const name = (part as { input?: { name?: unknown } }).input?.name;
+      return {
+        type: 'text',
+        text: `[Imported with this chat: use_skill ${JSON.stringify(String(name ?? '').slice(0, 100))}; its instructions are not available here.]`,
+      };
+    });
+    return { ...message, parts };
+  });
+}
+
+/**
  * Turns earlier `web_fetch` calls into text, see {@link serverToolsAsText}.
  *
  * @param messages - Stored messages.
@@ -825,7 +854,7 @@ export async function streamChat(options: StreamChatOptions): Promise<Response> 
   async function modelMessagesFor(latest: { through: string; summary: string } | null) {
     const history = agentToolsAsText(
       serverToolsAsText(
-        withReasoning(condenseHistory(withNotes(withCompaction(messages, latest))), { modelId, credentialId }, options.keepReasoning !== false),
+        withReasoning(condenseHistory(withNotes(importedSkillsAsText(withCompaction(messages, latest)))), { modelId, credentialId }, options.keepReasoning !== false),
         missing,
       ),
     );
