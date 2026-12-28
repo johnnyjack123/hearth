@@ -32,6 +32,12 @@ import { searchTextOf } from './search-text.ts';
  */
 export const IMPORTED_HASH = 'imported';
 
+/**
+ * Stands in for a message whose parts were all files, none of which came:
+ * providers refuse a message without content.
+ */
+export const FILES_MISSING_TEXT = '[Hearth: the files of this message did not come along when the chat was imported.]';
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const ARTIFACT_ID = /^[\w-]{1,100}$/;
 
@@ -446,6 +452,9 @@ export async function importChat(
   const messages = chat.messages.map((message, index) => {
     const at = pastTime(message.createdAt ?? message.metadata?.createdAt, createdAt, now);
     const parts = message.parts.map((part) => importedPart(part, mapping)).filter((part): part is ImportedPart => part !== null);
+    if (parts.length === 0 && message.parts.length > 0) {
+      parts.push({ type: 'text', text: FILES_MISSING_TEXT });
+    }
     return {
       id: rowIds[index] as string,
       role: message.role,

@@ -12,7 +12,7 @@ import type {
 } from '@hearth/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { condensedPages } from '../src/condense.ts';
-import { IMPORTED_HASH } from '../src/services/chat-transfer.ts';
+import { FILES_MISSING_TEXT, IMPORTED_HASH } from '../src/services/chat-transfer.ts';
 import { type ChatMessage, loadMessages } from '../src/services/conversations.ts';
 import { grantedHosts, mentionedUrls } from '../src/webfetch/target.ts';
 import { KnownUrls } from '../src/websearch/known-urls.ts';
@@ -428,6 +428,17 @@ describe.each(DIALECTS)('chat export and import into %s', (kind) => {
     // Without their uploads, the file parts are left out.
     expect(((await result.json()) as ImportChatResult).skippedFiles).toBe(3);
     expect((await loadMessages(target.database.db, id))[0]?.parts.some((part) => part.type === 'file')).toBe(false);
+  });
+
+  it('keeps a message whose files did not come, with a note instead of nothing', async () => {
+    const id = await sourceChat();
+    const chat = (await exported(source, alice, [id])).chats[0] as ExportedChat;
+    const image = chat.files.find((file) => file.name === 'foto.png');
+    const onlyFiles = { id: 'only-files', role: 'user', parts: [{ type: 'file', url: `/api/files/${image?.id}`, mediaType: 'image/png' }] };
+    const response = await bringIn({ ...chat, messages: [onlyFiles] } as unknown as ExportedChat, { files: [] });
+    expect(response.status).toBe(201);
+    const [message] = await loadMessages(target.database.db, id);
+    expect(message?.parts).toEqual([{ type: 'text', text: FILES_MISSING_TEXT }]);
   });
 
   it('refuses a chat larger than its limit', async () => {
