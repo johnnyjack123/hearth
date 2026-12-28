@@ -12,7 +12,7 @@ use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use super::bundle::BundleHeader;
+use super::bundle::{BundleHeader, valid_branch_name};
 use crate::files;
 use crate::lang::tr;
 use crate::paths::{find_on_path, local_data_dir};
@@ -381,9 +381,13 @@ impl HostRepo {
     }
 
     /// Like [`HostRepo::import_bundle`], but the bundle's branch `from`
-    /// lands as the local branch `to`: work hearth saved from a sandbox
+    /// lands as the local branch `branch`: work hearth saved from a sandbox
     /// comes back beside the user's branches, never over them (`hearth
     /// restore`).
+    ///
+    /// The bundle comes from the agent. No name in it reaches git: the fetch
+    /// asks for the object id alone, so it only adds objects, and `branch`
+    /// is the one ref that moves (security review of 28.12., finding 1).
     pub fn import_bundle_as(
         &self,
         bundle: &Path,
@@ -391,6 +395,15 @@ impl HostRepo {
         branch: &str,
         force: bool,
     ) -> Result<ImportOutcome> {
+        for name in [from, branch] {
+            if !valid_branch_name(name) {
+                return Err(Error::Sync(tr!(
+                    "Ungültiger Branch-Name {}",
+                    "Invalid branch name {}",
+                    super::sanitize(name)
+                )));
+            }
+        }
         let header = BundleHeader::read(bundle)?;
         if !self.missing_objects(&header.prerequisites)?.is_empty() {
             return Ok(ImportOutcome::NeedsFullBundle);
@@ -405,7 +418,6 @@ impl HostRepo {
                 ))
             })?
             .to_owned();
-        let source = format!("refs/heads/{from}");
         let reference = format!("refs/heads/{branch}");
         let old = self.rev_parse(&reference)?;
         if old.as_deref() == Some(new.as_str()) {
@@ -418,7 +430,9 @@ impl HostRepo {
             )));
         }
 
-        // Fetch objects only; the ref is updated below after the checks.
+        // Objects only, asked for by their id: a refspec from the bundle's
+        // names could move any ref of the user's (`x:refs/heads/main`).
+        // The ref is updated below after the checks.
         let bundle_path = bundle.to_string_lossy();
         self.run(
             "fetch",
@@ -427,8 +441,9 @@ impl HostRepo {
                 "--quiet",
                 "--no-tags",
                 "--no-write-fetch-head",
+                "--end-of-options",
                 &bundle_path,
-                &source,
+                &new,
             ],
         )?;
         if let Some(old) = &old

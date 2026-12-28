@@ -289,15 +289,24 @@ pub(crate) fn request_from_browser(
         file_app_name_free(config, name, Lang::De)?;
         // Only the form: whether the drive is a local one is asked on
         // approval, before the file is read.
-        if path.contains('\0')
-            || path.chars().count() > 900
-            || !app_file::disk_path(Path::new(path))
-        {
+        if path.chars().count() > 900 || !app_file::disk_path(Path::new(path)) {
             return Err(format!(
                 "{} ist kein vollständiger Pfad auf einem Laufwerk dieses Rechners (z. B. \
                  C:\\Tools\\programm); Netzwerkpfade und -laufwerke gehen nicht.",
                 sanitize(path)
             ));
+        }
+        if !plain_path(path) {
+            log(&format!(
+                "Programmdatei aus dem Browser abgelehnt: Pfad mit . oder .., Punkt oder \
+                 Leerzeichen am Ende eines Namens, : oder Steuer- und Formatzeichen: {}",
+                sanitize(path)
+            ));
+            return Err(
+                "Der Pfad muss die Datei ohne . oder .., Steuer- oder Formatzeichen \
+                 nennen."
+                    .to_owned(),
+            );
         }
         app_request::create(config, name, title, path).map_err(|e| format!("{e:#}"))
     })();
@@ -320,8 +329,26 @@ fn invisible_or_control(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
-            '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FEFF}'
         )
+}
+
+/// Whether `path`, a full path the browser named, says plainly which file
+/// it means: no `.` or `..` and no name Windows would shorten (a dot or
+/// space at its end), no `:` after the drive (a stream of another file),
+/// no control or invisible characters. The approval then shows the file it
+/// copies (security review of 28.12., finding 14).
+fn plain_path(path: &str) -> bool {
+    !path.chars().any(invisible_or_control)
+        && path
+            .split(['\\', '/'])
+            // The drive, `C:`.
+            .skip(1)
+            .all(|part| !part.is_empty() && !part.ends_with(['.', ' ']) && !part.contains(':'))
 }
 
 /// Switches `names` off in every project of this computer; returns the
@@ -349,7 +376,11 @@ fn switch_off_everywhere(
 }
 
 fn show_file(path: &Path, info: app_file::FileInfo) {
-    println!("  {}{}", tr("Datei: ", "File:  "), path.display());
+    println!(
+        "  {}{}",
+        tr("Datei: ", "File:  "),
+        sanitize(&path.display().to_string())
+    );
     println!(
         "  {}{}, {:.1} MB",
         tr("Art:   ", "Kind:  "),
@@ -398,6 +429,17 @@ fn approve(config: &ConfigDir, id: &str, yes: bool) -> anyhow::Result<bool> {
             "No waiting program file with the ID {id} (hearth app list shows all)."
         ));
     };
+    // Requests from before the check of the path's form (0.5) too.
+    if !plain_path(&request.path) {
+        app_request::remove(config, &request.id);
+        bail!(tr!(
+            "Der Pfad {} nennt die Datei nicht eindeutig (. oder .., Steuer- oder Formatzeichen). \
+             Die Anfrage ist entfernt.",
+            "The path {} does not name the file plainly (. or .., control or format \
+             characters). The request is removed.",
+            sanitize(&request.path)
+        ));
+    }
     let path = PathBuf::from(&request.path);
     println!(
         "{}",

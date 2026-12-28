@@ -279,7 +279,14 @@ pub fn approvals(app: &mut HearthApp, ui: &mut egui::Ui) {
     for file in app.snapshot.files.clone() {
         theme::card(ui.ctx()).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let title = tr!("Programmdatei „{}“", "Program file “{}”", file.title);
+            // Title and path come from the browser: control and invisible
+            // characters show as such (security review of 28.12., finding 14).
+            let shown = |text: &str| hearth_core::sync::sanitize(text).replace(['\n', '\t'], " ");
+            let title = tr!(
+                "Programmdatei „{}“",
+                "Program file “{}”",
+                shown(&file.title)
+            );
             card_head(
                 ui,
                 theme::Icon::Package,
@@ -290,7 +297,7 @@ pub fn approvals(app: &mut HearthApp, ui: &mut egui::Ui) {
             );
             theme::well(ui.ctx()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new(&file.path).monospace());
+                ui.label(RichText::new(shown(&file.path)).monospace());
             });
             // Requests since 0.5 leave the file alone until approval.
             let what = if file.kind.is_empty() {

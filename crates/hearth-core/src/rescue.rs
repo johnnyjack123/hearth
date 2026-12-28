@@ -21,15 +21,55 @@ const NETWORK: &str = "hearth-rescue";
 /// Where the bundle is written: the home volume, `/tmp` is a small tmpfs.
 const BUNDLE: &str = "/home/agent/.hearth-rescue.bundle";
 
-/// Counts commits on branches (and a detached HEAD) that no `host/*`
-/// branch contains, and uncommitted changes. PATH is pinned because
-/// `~/.local/bin` belongs to the agent.
-const CHECK_SCRIPT: &str = r#"set -eu
-export PATH=/usr/bin:/bin
+/// Runs before each script, in `/workspace`. PATH is pinned because
+/// `~/.local/bin` belongs to the agent. The clone's `.git/config` belongs
+/// to the agent too: `core.fsmonitor`, filter drivers and hooks there are
+/// programs git would start on `status`, `add` and `switch`. `hearth_pin_git`
+/// overrides them with `GIT_CONFIG_*` (command-line scope, ahead of every
+/// file; set without `eval`, a driver's name may hold `=` or quotes) and
+/// runs again after a switch, since `includeIf "onbranch:…"` can add
+/// drivers for the new branch (security review of 28.12., finding 1). The
+/// system config stays: the image's `/etc/gitconfig` names the committer.
+const GUARD: &str = r#"set -eu
+export PATH=/usr/bin:/bin GIT_PAGER=cat
 cd /workspace
-if [ ! -e .git ]; then echo "result=no-workspace"; exit 0; fi
+hearth_pin() {
+  export "GIT_CONFIG_KEY_$hearth_n=$1" "GIT_CONFIG_VALUE_$hearth_n=$2"
+  hearth_n=$((hearth_n + 1))
+}
+hearth_pin_git() {
+  unset GIT_CONFIG_COUNT
+  hearth_n=0
+  hearth_pin core.fsmonitor false
+  hearth_pin core.hooksPath /dev/null
+  hearth_pin submodule.recurse false
+  hearth_pin diff.ignoreSubmodules dirty
+  hearth_pin status.submoduleSummary false
+  hearth_pin gc.auto 0
+  hearth_pin maintenance.auto false
+  hearth_pin commit.gpgSign false
+  hearth_drivers="$(git config --name-only --get-regexp '^filter[.]' 2>/dev/null || true)"
+  while IFS= read -r hearth_key; do
+    [ -n "$hearth_key" ] || continue
+    hearth_driver="${hearth_key#filter.}"
+    hearth_driver="${hearth_driver%.*}"
+    hearth_pin "filter.$hearth_driver.clean" ""
+    hearth_pin "filter.$hearth_driver.smudge" ""
+    hearth_pin "filter.$hearth_driver.process" ""
+    hearth_pin "filter.$hearth_driver.required" false
+  done <<HEARTH_EOF
+$hearth_drivers
+HEARTH_EOF
+  export GIT_CONFIG_COUNT=$hearth_n
+}
+hearth_pin_git
+"#;
+
+/// Counts commits on branches (and a detached HEAD) that no `host/*`
+/// branch contains, and uncommitted changes.
+const CHECK_SCRIPT: &str = r#"if [ ! -e .git ]; then echo "result=no-workspace"; exit 0; fi
 echo "commits=$(git rev-list --count --branches HEAD --not --remotes=host)"
-echo "changes=$(git status --porcelain=v1 --untracked-files=normal | wc -l)"
+echo "changes=$(git status --porcelain=v1 --untracked-files=normal --ignore-submodules=dirty | wc -l)"
 echo "head=$(git rev-parse --verify --quiet HEAD || true)"
 echo "result=ok"
 "#;
@@ -37,22 +77,25 @@ echo "result=ok"
 /// Commits uncommitted changes (on a new branch if HEAD is detached) and
 /// bundles every branch to `$1`, complete, so the bundle can be cloned
 /// anywhere. Hooks stay off: they belong to the agent.
-const SAVE_SCRIPT: &str = r#"set -eu
-export PATH=/usr/bin:/bin
-out="$1"
-cd /workspace
-if [ -n "$(git status --porcelain=v1 --untracked-files=normal)" ]; then
+const SAVE_SCRIPT: &str = r#"out="$1"
+if [ -n "$(git status --porcelain=v1 --untracked-files=normal --ignore-submodules=dirty)" ]; then
   if [ -z "$(git branch --show-current)" ]; then
     git switch --quiet -c hearth-gesichert
+    hearth_pin_git
   fi
   git add -A
-  git -c core.hooksPath=/dev/null -c commit.gpgSign=false commit --quiet --no-verify \
+  git commit --quiet --no-verify \
     -m "Nicht committete Änderungen, gesichert von hearth vor dem Löschen"
 fi
 rm -f "$out"
 git bundle create --quiet "$out" --branches
 echo "result=written"
 "#;
+
+/// `script` behind [`GUARD`], as it runs in the container.
+fn guarded(script: &str) -> String {
+    format!("{GUARD}{script}")
+}
 
 /// What a project's clone holds that the host does not have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,7 +221,7 @@ fn run(provider: &dyn Provider, container: &str, script: &str, args: &[&str]) ->
     let mut command = vec![
         "/bin/sh".to_owned(),
         "-c".to_owned(),
-        script.to_owned(),
+        guarded(script),
         "hearth-rescue".to_owned(),
     ];
     command.extend(args.iter().map(|a| (*a).to_owned()));
@@ -222,28 +265,4 @@ fn unexpected(output: &str) -> Error {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_only_its_own_lines() {
-        let output = "commits=3\nnoise=1\nchanges=0\nresult=ok\n";
-        assert_eq!(value(output, "commits"), Some("3"));
-        assert_eq!(value(output, "result"), Some("ok"));
-        assert_eq!(value(output, "missing"), None);
-        assert!(
-            Unsaved {
-                commits: 0,
-                changes: 1
-            }
-            .any()
-        );
-        assert!(
-            !Unsaved {
-                commits: 0,
-                changes: 0
-            }
-            .any()
-        );
-    }
-}
+mod tests;

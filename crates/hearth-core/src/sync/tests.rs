@@ -450,6 +450,20 @@ fn a_saved_branch_comes_back_beside_the_users_own() {
             .import_bundle_as(&saved, "agent/other", &target, true),
         Err(Error::Sync(_))
     ));
+    // Names git would read as a refspec or an option never reach it
+    // (security review of 28.12., finding 1).
+    let refs_before = git(s.host_dir(), &["for-each-ref"]);
+    for (from, to) in [
+        (format!("{BRANCH}:refs/heads/main"), target.clone()),
+        (BRANCH.to_owned(), "x:refs/heads/main".to_owned()),
+        (BRANCH.to_owned(), "--upload-pack=x".to_owned()),
+    ] {
+        assert!(matches!(
+            s.host.import_bundle_as(&saved, &from, &to, true),
+            Err(Error::Sync(_))
+        ));
+    }
+    assert_eq!(git(s.host_dir(), &["for-each-ref"]), refs_before);
 }
 
 #[test]
