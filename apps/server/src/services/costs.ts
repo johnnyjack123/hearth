@@ -184,6 +184,9 @@ interface EndedReply {
 /** How long an ended reply is remembered; a reading of the database takes far less. */
 const ENDED_MS = 60_000;
 
+/** How often a reading of the spending starts again when replies end during it. */
+const STATUS_READS = 3;
+
 /** A model call of a device through the pass-through, not yet reported by a reply. */
 interface DirectCall {
   deviceId: string;
@@ -322,8 +325,9 @@ export class CostGuard {
     // hold nothing; only one that cost something is a guess for them.
     if (reply.dollars > 0) {
       this.#lastCost.set(reply.userId, reply.dollars);
-      this.#noteEnded(reply.userId, reply.dollars, false);
     }
+    // Even without a reported cost: what it stored may hold its title's.
+    this.#noteEnded(reply.userId, reply.dollars, false);
     const stored = this.#stored.get(reply.userId);
     if (stored && stored.day === costDay(new Date(this.now()))) {
       stored.dollars += reply.dollars;
@@ -376,14 +380,22 @@ export class CostGuard {
    * @returns See {@link CostStatus}.
    */
   async status(userId: string, now = new Date(this.now())): Promise<CostStatus> {
-    // A reply that ends while the database is read leaves the running ones
-    // at once, but its cost may be missing from what the reading returns:
-    // for that moment it counted nowhere, and a reply starting then got
-    // past the limit (seen on Postgres in CI). It counts as unstored here,
-    // at worst twice for this one reading, which only errs on the safe side.
-    const since = this.#seq;
     await this.#settle(userId);
-    const [stored, own, settings] = await Promise.all([spentOn(this.db, userId, now), ownLimits(this.db, userId, now), getServerSettings(this.db)]);
+    // A reply ends only after its message is stored (`streamChat`,
+    // `streamAgent`) and leaves the running ones then. One that ends while
+    // the database is read may be missing from that reading although it no
+    // longer counts as running: for that moment it counted nowhere, and a
+    // reply starting then got past the limit (seen on Postgres in CI).
+    // Reading again finds all it stored, the chat's title included, which
+    // the cost it reported while running lacks.
+    let since = this.#seq;
+    let [stored, own, settings] = await this.#read(userId, now);
+    for (let again = 0; again < STATUS_READS && this.#endedAfter(userId, since); again += 1) {
+      since = this.#seq;
+      [stored, own, settings] = await this.#read(userId, now);
+    }
+    // Replies still ending then, and the estimates of stopped ones not yet
+    // written, count from memory: at worst twice, which errs on the safe side.
     const late = this.#endedSince(userId, since);
     this.#stored.set(userId, { day: costDay(now), dollars: stored + late });
     const server = settings.dailyCostLimit;
@@ -417,6 +429,28 @@ export class CostGuard {
   /** The user's running replies, without the one starting. */
   #replies(userId: string, except: string): RunningReply[] {
     return [...this.#running].filter(([id, reply]) => reply.userId === userId && id !== except).map(([, reply]) => reply);
+  }
+
+  /**
+   * What stored replies of `userId` cost today. Tests hold a reading here to
+   * end a reply in the middle of it.
+   *
+   * @param userId - The user.
+   * @param now - The moment.
+   * @returns Dollars.
+   */
+  protected spentToday(userId: string, now: Date): Promise<number> {
+    return spentOn(this.db, userId, now);
+  }
+
+  /** One reading of the spending, the user's own limits and the server's settings. */
+  #read(userId: string, now: Date) {
+    return Promise.all([this.spentToday(userId, now), ownLimits(this.db, userId, now), getServerSettings(this.db)]);
+  }
+
+  /** Whether a reply of `userId` ended after `since`. */
+  #endedAfter(userId: string, since: number): boolean {
+    return this.#ended.some((ended) => ended.userId === userId && ended.seq > since);
   }
 
   /** Remembers that a reply of `userId` ended, for readings already under way. */

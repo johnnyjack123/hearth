@@ -328,20 +328,44 @@ describe('cost guard', () => {
     }
   });
 
-  it('counts a reply that ends while the spending is read', async () => {
+  it('counts a reply that ends while the spending is read, with all it stored', async () => {
     const server = await createTestServer('sqlite');
     try {
       await server.signUp('owner@example.com');
       const userId = (await server.database.db.selectFrom('user').select('id').executeTakeFirstOrThrow()).id;
-      const guard = new CostGuard(server.database.db);
+      /** Holds one reading of the database until the test lets it go. */
+      class HeldGuard extends CostGuard {
+        hold: Promise<void> | null = null;
+
+        protected override async spentToday(user: string, now: Date): Promise<number> {
+          const spent = await super.spentToday(user, now);
+          const hold = this.hold;
+          this.hold = null;
+          if (hold) {
+            await hold;
+          }
+          return spent;
+        }
+      }
+      const guard = new HeldGuard(server.database.db);
       await setOwnLimit(server.database.db, userId, 1);
       await guard.begin('a', userId);
-      guard.report('a', userId, 0.6);
-      // The reading starts, then the reply ends before its cost reaches the
-      // database the reading looks at: it must count all the same.
+      // While running, a reply reports its model calls; the title of a new
+      // chat joins its cost only when it is stored.
+      guard.report('a', userId, 0.3);
+      let release: (value: void) => void = () => {};
+      guard.hold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      // The reading looks at the database before the reply is stored ...
       const reading = guard.status(userId);
+      await eventually(async () => guard.hold === null);
+      // ... which then stores it with its title and ends it, as `streamChat` does.
+      await addCost(server.database.db, userId, 0.5);
       guard.end('a');
-      expect((await reading).spent).toBeCloseTo(0.6, 9);
+      release();
+      expect((await reading).spent).toBeCloseTo(0.5, 9);
+      expect((await guard.status(userId)).spent).toBeCloseTo(0.5, 9);
 
       // A stopped reply's estimate is written in the background and counts
       // until it is there.
