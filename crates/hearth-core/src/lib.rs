@@ -14,6 +14,7 @@ pub mod config;
 pub mod error;
 pub mod files;
 pub mod gateway;
+pub mod hidden;
 pub mod host;
 pub mod image;
 pub mod instance;
