@@ -52,7 +52,7 @@ Bei `Diff seit <Commit>`: `git log <Commit>..HEAD` und `git diff <Commit>..HEAD`
 - **Keine VM, keine Sandbox, kein WSL, keine Windows Sandbox starten.** Keine Prozesse beenden, die du nicht selbst gestartet hast (der Hintergrunddienst des Nutzers läuft). `~/.hearth` und `%LOCALAPPDATA%\hearth` des Nutzers nicht lesen oder ändern; für Tests `HEARTH_HOME=<Ablage>/…`.
 - **`.env`-Dateien nicht lesen.**
 - **Eigene Server** nur auf `127.0.0.1`, Ports 8190–8199, mit eigenem Datenordner in der Ablage. Nach dem Test beenden.
-- **Speicher ist knapp** (etwa 3 GB frei): immer nur ein schwerer Befehl gleichzeitig. Erlaubt: `pnpm --filter @hearth/server test` (auch einzelne Dateien), `cargo test -p <crate>` für einzelne Crates, kleine Skripte. Nicht: Browser-E2E, `vite build`, VM-Tests (`--ignored`).
+- **Speicher und Platz sind knapp** (etwa 3 GB RAM frei): Gebaut und getestet wird seit 23.12. nur in GitHub Actions. Erlaubt: Lesen, kleine Skripte (etwa `tsx`-Skripte aus `apps/server` heraus, Python mit `-I`), einzelne Testdateien des Servers (`pnpm --filter @hearth/server exec vitest run <datei>`), immer nur ein schwerer Befehl gleichzeitig. Nicht: `cargo build`, `cargo test`, `cargo clippy` (ein Build braucht Gigabytes), Browser-E2E, `vite build`, VM- und Smoke-Tests. Funde im Rust-Code deshalb aus dem Code ableiten oder mit kleinen Skripten nachstellen, und im Bericht sagen, was nur abgeleitet ist.
 - Keine echten Adressen, Namen oder Schlüssel aus der Umgebung in den Bericht.
 
 ## Bericht
