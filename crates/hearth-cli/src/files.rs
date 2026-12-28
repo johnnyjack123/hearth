@@ -8,7 +8,7 @@
 //! `setup` and `uninstall`, the autostart and start menu folders, the
 //! folder for rescued work, the file `HEARTH_TERMINAL_LOG` names.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use hearth_core::config::ConfigDir;
 use hearth_core::files::{self, Kind, Perms, TreeOptions};
@@ -81,6 +81,83 @@ pub fn delete_root(dir: &Path) -> anyhow::Result<()> {
     release(dir)?;
     remove_empty_dir(dir)?;
     Ok(())
+}
+
+// Elevated steps delete in places a user process can change beforehand:
+// the user's profile, and ProgramData before the service locked it. The
+// guard registers a folder where its path leads, so a junction on the way
+// would turn "delete podman's download" into "delete that folder" as
+// administrator (security review 28.12., finding 9). These helpers keep a
+// folder only if its root sits where the path says.
+
+/// Like [`delete_root`], but only if no link on the way leads elsewhere:
+/// the root the guard registers must sit at `dir` as written. `Ok(false)`
+/// if a link was found and nothing was deleted; a missing folder is fine.
+pub fn delete_root_in_place(dir: &Path) -> anyhow::Result<bool> {
+    if files::probe(dir).is_none() {
+        return Ok(true);
+    }
+    if !allow_in_place(dir, Perms::DELETE)? {
+        return Ok(false);
+    }
+    delete_root(dir)?;
+    Ok(true)
+}
+
+/// Registers the existing folder `dir` with `perms` like [`files::allow`],
+/// and takes it away again unless its root sits at `dir` as written.
+/// Whether `dir` is usable now; a missing folder is not.
+pub fn allow_in_place(dir: &Path, perms: Perms) -> anyhow::Result<bool> {
+    if files::probe(dir) != Some(Kind::Dir) {
+        return Ok(false);
+    }
+    files::allow(dir, perms)?;
+    if registered_in_place(dir) {
+        return Ok(true);
+    }
+    release(dir)?;
+    Ok(false)
+}
+
+/// Whether a root of the guard (a grant too) sits at `path` as written.
+/// The guard registers the place a path leads to, so with a link on the
+/// way the root lies elsewhere.
+pub fn registered_in_place(path: &Path) -> bool {
+    files::guard()
+        .roots()
+        .iter()
+        .any(|(_, root, _)| written_alike(root, path))
+}
+
+/// Whether `path` exists and is reached without a link, in itself or in a
+/// folder above: resolved, it is still spelled as written. A check before
+/// handing the path to a program that does not go through the guard.
+pub fn reached_directly(path: &Path) -> bool {
+    hearth_core::paths::canonical(path).is_ok_and(|resolved| written_alike(&resolved, path))
+}
+
+/// Whether two paths are written alike, part by part: without the `\\?\`
+/// prefix and, on Windows, without regard to case. Unlike
+/// `paths::same_path` it resolves nothing, so a path through a link differs
+/// from the place it leads to.
+pub fn written_alike(a: &Path, b: &Path) -> bool {
+    spelling(a) == spelling(b)
+}
+
+/// The parts of `path` as [`written_alike`] compares them.
+fn spelling(path: &Path) -> Vec<String> {
+    hearth_core::paths::strip_verbatim(path.to_owned())
+        .components()
+        .filter(|part| !matches!(part, Component::CurDir))
+        .map(|part| {
+            let text = part.as_os_str().to_string_lossy();
+            if cfg!(windows) {
+                text.to_lowercase()
+            } else {
+                text.into_owned()
+            }
+        })
+        .collect()
 }
 
 /// Removes `dir` if it is empty, after taking its root away from the
