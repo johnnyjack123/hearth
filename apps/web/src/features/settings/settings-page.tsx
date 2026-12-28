@@ -7,6 +7,7 @@ import { Page } from '../shell/page.tsx';
 import { AccountPanel } from './account-panel.tsx';
 import { AppearancePanel } from './appearance-panel.tsx';
 import { ChatFeaturesPanel, OpenRouterRoutingSection } from './chat-features.tsx';
+import { ChatTransferSection } from './chat-transfer.tsx';
 import { DevicesPanel } from './devices-panel.tsx';
 import { HostCheckSection } from './host-check.tsx';
 import { MemoryPanel } from './memory-panel.tsx';
@@ -24,8 +25,8 @@ export const SETTINGS_TABS = ['providers', 'chat', 'devices', 'memory', 'skills'
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 /**
- * Settings page (`/settings`) with tabs for API keys, chat features, paired
- * devices, the memory, skills, appearance and account.
+ * Settings page (`/settings`) with tabs for API keys, chat features and
+ * moving chats, paired devices, the memory, skills, appearance and account.
  *
  * @returns The settings page.
  */
@@ -75,7 +76,10 @@ export function SettingsPage() {
           </div>
         </TabsContent>
         <TabsContent value="chat">
-          <ChatFeaturesPanel />
+          <div className="flex flex-col gap-10">
+            <ChatFeaturesPanel />
+            <ChatTransferSection />
+          </div>
         </TabsContent>
         <TabsContent value="devices">
           <div className="flex flex-col gap-10">

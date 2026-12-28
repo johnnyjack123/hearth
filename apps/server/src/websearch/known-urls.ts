@@ -197,13 +197,14 @@ export class KnownUrls {
   /**
    * The URLs of a conversation's earlier searches.
    *
-   * @param messages - Stored messages; tool parts only come from the server.
+   * @param messages - Stored messages; tool parts only come from the server,
+   *   except in imported messages, which came from a file and are left out.
    * @returns The set.
    */
   static fromMessages(messages: ChatMessage[]): KnownUrls {
     const known = new KnownUrls();
     for (const message of messages) {
-      if (message.role !== 'assistant') {
+      if (message.role !== 'assistant' || message.metadata?.imported !== undefined) {
         continue;
       }
       for (const part of message.parts) {

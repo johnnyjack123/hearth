@@ -42,6 +42,12 @@ describe('reasoning of earlier replies', () => {
     expect(reasoningOf(withReasoning(messages, current))).toEqual([false, false, false, true, false]);
   });
 
+  it('goes for an imported reply, whose signatures stayed on the other server', () => {
+    const imported: ChatMessage = { ...reply('a2', current.modelId), metadata: { ...current, imported: 1 } };
+    const messages = [ask('u1'), reply('a1', current.modelId), ask('u2'), imported, ask('u3')];
+    expect(reasoningOf(withReasoning(messages, current))).toEqual([false, true, false, false, false]);
+  });
+
   it('goes entirely when the user switched it off, the answers stay', () => {
     const messages = [ask('u1'), reply('a1', current.modelId), ask('u2'), reply('a2', current.modelId), ask('u3')];
     const kept = withReasoning(messages, current, false);
