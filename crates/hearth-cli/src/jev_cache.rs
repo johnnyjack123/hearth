@@ -6,6 +6,12 @@
 //!
 //! The file lies in hearth's configuration, which neither the sandbox nor
 //! the direct mode can write; a broken file counts as empty.
+//!
+//! A rating is the verdict of one server's Jev. It counts only while this
+//! computer is paired with that server, and goes with logging out or
+//! pairing with another one: a harmless verdict of a hostile server would
+//! otherwise keep a part away from the next server for 90 days (security
+//! review of 28.12., finding 12).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -31,9 +37,19 @@ struct Entry {
     at: u64,
 }
 
+/// The file: the ratings and the server that gave them.
+#[derive(Serialize, Deserialize)]
+struct Stored {
+    server: String,
+    entries: BTreeMap<String, Entry>,
+}
+
 /// Jev's ratings from earlier checks.
 pub struct JevCache {
     path: PathBuf,
+    /// The server this computer is paired with; without one, nothing is
+    /// read or kept.
+    server: Option<String>,
     entries: BTreeMap<String, Entry>,
     changed: bool,
 }
@@ -45,18 +61,22 @@ fn now() -> u64 {
 }
 
 impl JevCache {
-    /// The ratings of this configuration; none if the file is missing or
-    /// broken.
+    /// The ratings of this configuration from the server it is paired
+    /// with; none if the file is missing, broken or from another server.
     pub fn load(config: &ConfigDir) -> Self {
         let path = config.root().join(FILE);
-        let entries: BTreeMap<String, Entry> = files::guard()
+        let server = config.global().ok().and_then(|global| global.server.url);
+        let entries = files::guard()
             .read(&path)
             .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .and_then(|bytes| serde_json::from_slice::<Stored>(&bytes).ok())
+            .filter(|stored| server.as_ref() == Some(&stored.server))
+            .map(|stored| stored.entries)
             .unwrap_or_default();
         let oldest = now().saturating_sub(MAX_AGE_SECS);
         Self {
             path,
+            server,
             entries: entries
                 .into_iter()
                 .filter(|(_, entry)| entry.at >= oldest && (0.0..=1.0).contains(&entry.danger))
@@ -85,7 +105,7 @@ impl JevCache {
 
     /// Notes Jev's danger for a part.
     pub fn put(&mut self, key: String, danger: f64) {
-        if (0.0..=1.0).contains(&danger) {
+        if self.server.is_some() && (0.0..=1.0).contains(&danger) {
             self.entries.insert(key, Entry { danger, at: now() });
             self.changed = true;
         }
@@ -103,11 +123,25 @@ impl JevCache {
             let cut = ages[MAX_ENTRIES - 1];
             self.entries.retain(|_, entry| entry.at >= cut);
         }
-        let Ok(json) = serde_json::to_vec(&self.entries) else {
+        let Some(server) = self.server else {
+            return;
+        };
+        let stored = Stored {
+            server,
+            entries: self.entries,
+        };
+        let Ok(json) = serde_json::to_vec(&stored) else {
             return;
         };
         // Written aside and renamed by the guard.
         let _ = files::guard().write(&self.path, json);
+    }
+
+    /// Forgets every rating; on logging out and on pairing with another
+    /// server. A file that stays (no rights) still counts only for its
+    /// server.
+    pub fn forget(config: &ConfigDir) {
+        let _ = files::guard().delete_file(config.root().join(FILE));
     }
 }
 
