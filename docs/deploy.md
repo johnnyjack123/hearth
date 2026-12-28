@@ -54,6 +54,21 @@ docker compose start
 
 **Umzug auf einen anderen Rechner:** den gesicherten Ordner dort auspacken (Besitzer von `data` wieder uid 1000), `PUBLIC_URL` in der `.env` anpassen und `docker compose up -d`. Die Windows-Rechner ziehen mit `hearth login <neue Adresse>` nach; sie erkennen denselben Server und behalten ihre Kopplung.
 
+## Chats auf eine neue Instanz übertragen
+
+Ein Umzug des ganzen Servers geht über die Sicherung oben. Sollen nur ausgewählte Chats auf eine frische Instanz (etwa von SQLite auf Postgres, auf einen anderen Rechner oder in ein anderes Konto), geht das in der Web-App, je Nutzer:
+
+1. **Die alte Instanz läuft weiter**, bis der Umzug fertig und geprüft ist. Eine Exportdatei ist eine Kopie; auf der alten Instanz ändert sich nichts.
+2. Auf der alten Instanz unter Einstellungen → Chat → „Chats übertragen“ die Chats auswählen und „Exportieren“ (einzelne Chats auch über ihr Menü in der Seitenleiste). Es entsteht eine Datei `hearth-chats-<datum>.json` mit Nachrichten, Tags, Modellwahl, Lernkarten und allen angehängten Dateien samt erkanntem Text. Höchstens 500 Chats je Datei; der Import nimmt Dateien bis 512 MB.
+3. Auf der neuen Instanz Konto und Zugänge (API-Keys) anlegen. Keys stehen nie in der Datei, nur Name und Art der Zugänge.
+4. Dort unter Einstellungen → Chat → „Chats übertragen“ → „Datei wählen“. Die Seite zeigt die Chats der Datei und zu jedem alten Zugang, welcher neue ihn ersetzt (gleiche Art und gleicher Name, sonst gleiche Art). Ohne Zugang startet ein Chat mit dem Standardmodell.
+5. „Importieren“ lädt Chat für Chat hoch und zeigt am Ende, was angekommen ist. Gibt es eine Chat-ID schon (zweiter Import derselben Datei), kommt der Chat als Kopie mit neuer ID. Ein einzelner Chat darf ohne seine Dateien höchstens 32 MB groß sein, jede Datei höchstens 20 MB; die Dateien zählen zum Platz des Kontos (1 GB).
+6. Stichproben ansehen (Dateien, Lernkarten, Tags), erst dann die alte Instanz abschalten.
+
+Was nicht mitkommt: Verknüpfungen mit Umgebungen auf Rechnern (der Chat wird ein normaler Chat), Freigaben aus dem alten Chat (Hosts „für diesen Chat“, gelesene oder gefundene Seiten), offene Rückfragen, das Gedächtnis und die Skills (die eigenen gelten weiter, das Modell erfährt sie mit der nächsten Nachricht). Die Kosten der alten Antworten bleiben sichtbar, zählen aber nicht zum Tageslimit der neuen Instanz.
+
+**Nur eigene Dateien importieren.** Der Server prüft jede Datei streng, aber ein Chat kann Text enthalten, der ein Modell zu etwas verleiten soll.
+
 ## Updates
 
 ```sh
