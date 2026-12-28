@@ -117,6 +117,9 @@ pub enum VmdCommand {
         profile: PathBuf,
         #[arg(long)]
         log: PathBuf,
+        // The podman the user's half found; used only below Program Files.
+        #[arg(long)]
+        podman: Option<PathBuf>,
     },
 }
 
@@ -157,7 +160,10 @@ pub fn run(config: &ConfigDir, machine: &str, command: Option<VmdCommand>) -> an
             machine,
             profile,
             log,
-        } => elevated(&log, |log| purge_elevated(log, &machine, &profile)),
+            podman,
+        } => elevated(&log, |log| {
+            purge_elevated(log, &machine, &profile, podman.as_deref())
+        }),
     }
 }
 
@@ -732,7 +738,7 @@ pub fn purge(machine: &str) -> anyhow::Result<bool> {
              administrator rights."
         )
     );
-    let args: Vec<String> = vec![
+    let mut args: Vec<String> = vec![
         "vmd".into(),
         "purge-elevated".into(),
         "--machine".into(),
@@ -742,6 +748,11 @@ pub fn purge(machine: &str) -> anyhow::Result<bool> {
         "--log".into(),
         log.display().to_string(),
     ];
+    // Looked up here, with the user's PATH; the elevated half only takes
+    // it from Program Files.
+    if let Ok(podman) = find_podman() {
+        args.extend(["--podman".into(), podman.display().to_string()]);
+    }
     Ok(run_elevated(&args, &log)? == 0)
 }
 
@@ -957,16 +968,35 @@ fn step(log: &mut Log, what: &str, command: &mut Command) -> anyhow::Result<Stri
     }
 }
 
+/// A program in System32, by the folder Windows reports: the elevated
+/// half must not run what `%SystemRoot%` of the user points to (security
+/// review 28.12., finding 10).
 fn system32(program: &str) -> PathBuf {
-    PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into()))
-        .join("System32")
-        .join(program)
+    vmd::system32().join(program)
 }
 
-/// `C:\Program Files\hearth`.
+/// `C:\Program Files\hearth`, below the Program Files Windows knows (never
+/// `%ProgramFiles%`).
 fn program_dir() -> PathBuf {
-    PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or("C:\\Program Files".into()))
-        .join("hearth")
+    vmd::program_files().join("hearth")
+}
+
+/// The podman the elevated half may run: the one the user's half found,
+/// if it lies below Program Files (only administrators change what is
+/// there), else podman's usual place there. Never looked up through
+/// `HEARTH_PODMAN` or `PATH`, which the user's environment sets (security
+/// review 28.12., finding 10).
+fn trusted_podman(given: Option<&Path>) -> Option<PathBuf> {
+    let usual = vmd::program_files()
+        .join("RedHat")
+        .join("Podman")
+        .join("podman.exe");
+    given
+        .filter(|path| vmd::below_program_files(path))
+        .map(Path::to_owned)
+        .into_iter()
+        .chain([usual])
+        .find(|path| files::probe(path) == Some(Kind::File))
 }
 
 fn user_machine_json(profile: &Path, machine: &str) -> PathBuf {
@@ -1460,7 +1490,12 @@ fn powershell(script: &str, machine: &str) -> anyhow::Result<std::process::Outpu
 /// `hearth uninstall`, elevated half: the service goes, the machine is
 /// deleted with its disk, and so are the folders only administrators may
 /// change.
-fn purge_elevated(log: &mut Log, machine: &str, profile: &Path) -> anyhow::Result<()> {
+fn purge_elevated(
+    log: &mut Log,
+    machine: &str,
+    profile: &Path,
+    podman: Option<&Path>,
+) -> anyhow::Result<()> {
     release_machine(log, machine, profile)?;
     // The user's machine files: listed for other machines, and deleted.
     allow_machine_dir(profile, machine, Perms::READ | Perms::DELETE)?;
@@ -1470,7 +1505,7 @@ fn purge_elevated(log: &mut Log, machine: &str, profile: &Path) -> anyhow::Resul
         .ok()
         .and_then(|config| config.disk);
     if files::is_file(&user_json) {
-        let removed = find_podman().ok().and_then(|podman| {
+        let removed = trusted_podman(podman).and_then(|podman| {
             Command::new(podman)
                 .args(["machine", "rm", "--force", machine])
                 .env("CONTAINERS_MACHINE_PROVIDER", "hyperv")
@@ -1600,25 +1635,4 @@ fn release_machine(log: &mut Log, machine: &str, profile: &Path) -> anyhow::Resu
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn finds_data_of_removed_projects() {
-        let projects = vec!["shop".to_owned()];
-        assert_eq!(orphaned("hearth-ws-old", &projects).as_deref(), Some("old"));
-        assert_eq!(
-            orphaned("hearth-home-old", &projects).as_deref(),
-            Some("old")
-        );
-        assert_eq!(orphaned("hearth-ws-shop", &projects), None);
-        assert_eq!(
-            orphaned("hearth-cfg-old_pi", &projects).as_deref(),
-            Some("old")
-        );
-        assert_eq!(orphaned("hearth-cfg-shop_pi", &projects), None);
-        // Shared by all projects (the config volume before 0.1.17 too).
-        assert_eq!(orphaned("hearth-tools", &projects), None);
-        assert_eq!(orphaned("hearth-cfg-pi", &projects), None);
-    }
-}
+mod tests;

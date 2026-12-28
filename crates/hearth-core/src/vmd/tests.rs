@@ -98,3 +98,99 @@ fn ssh_greeting_is_required() {
     });
     assert!(ssh_answers(port, Duration::from_secs(2)));
 }
+
+#[test]
+fn below_a_folder_is_compared_as_text() {
+    let folder = Path::new(r"C:\Program Files");
+    assert!(is_below(
+        Path::new(r"c:\program files\RedHat\Podman\podman.exe"),
+        folder
+    ));
+    assert!(is_below(
+        Path::new("C:/Program Files/RedHat/podman.exe"),
+        folder
+    ));
+    assert!(is_below(
+        Path::new(r"C:\Program Files\x"),
+        Path::new(r"C:\Program Files\")
+    ));
+    // The folder itself, a neighbour with the same start, a way out.
+    assert!(!is_below(Path::new(r"C:\Program Files"), folder));
+    assert!(!is_below(
+        Path::new(r"C:\Program Files Evil\podman.exe"),
+        folder
+    ));
+    assert!(!is_below(
+        Path::new(r"C:\Program Files\..\Users\x\podman.exe"),
+        folder
+    ));
+    assert!(!is_below(Path::new(r"D:\Program Files\podman.exe"), folder));
+}
+
+/// Marks the run of `system_folders_ignore_the_environment` in a child
+/// process with a changed environment.
+#[cfg(windows)]
+const SYSTEM_FOLDERS_CHILD: &str = "HEARTH_TEST_SYSTEM_FOLDERS_CHILD";
+
+/// The folders the elevated half of `hearth vmd` relies on, on one line.
+#[cfg(windows)]
+fn system_folders() -> String {
+    format!(
+        "{}|{}|{}|{}",
+        system32().display(),
+        program_files().display(),
+        service_dir().display(),
+        below_program_files(Path::new(r"Z:\Program Files\podman.exe"))
+    )
+}
+
+// Security review 28.12., finding 10: an elevated process inherits the
+// user's environment, so the folders must not follow it. This test runs
+// itself again with such variables pointing elsewhere and compares.
+#[cfg(windows)]
+#[test]
+fn system_folders_ignore_the_environment() {
+    if std::env::var_os(SYSTEM_FOLDERS_CHILD).is_some() {
+        println!("hearth-system-folders:{}", system_folders());
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "vmd::tests::system_folders_ignore_the_environment",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(SYSTEM_FOLDERS_CHILD, "1")
+        .env("SystemDrive", "Z:")
+        .env("SystemRoot", r"Z:\Windows")
+        .env("windir", r"Z:\Windows")
+        .env("ProgramFiles", r"Z:\Program Files")
+        .env("ProgramW6432", r"Z:\Program Files")
+        .env("ProgramData", r"Z:\ProgramData")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    let child = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("hearth-system-folders:"))
+        .unwrap_or_else(|| panic!("no folders from the child: {stdout}"));
+    assert_eq!(child, system_folders());
+    assert!(!child.to_lowercase().contains("z:"), "{child}");
+}
+
+#[cfg(windows)]
+#[test]
+fn system_folders_are_where_windows_keeps_them() {
+    let system32 = system32();
+    assert!(system32.ends_with("System32"), "{}", system32.display());
+    assert!(crate::files::probe(&system32.join("icacls.exe")).is_some());
+    let program_files = program_files();
+    assert!(program_files.is_absolute(), "{}", program_files.display());
+    assert!(crate::files::probe(&program_files) == Some(crate::files::Kind::Dir));
+    // Both on the drive Windows runs from, like ProgramData of the service.
+    let drive = system_drive();
+    assert!(system32.starts_with(&drive), "{}", drive.display());
+    assert!(service_dir().starts_with(&drive));
+}

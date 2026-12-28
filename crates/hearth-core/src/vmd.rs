@@ -8,10 +8,9 @@
 //! read anything a user process can change there: `containers.conf` alone
 //! can name the helper programs podman starts, which would run as SYSTEM.
 
-use std::env;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -87,11 +86,115 @@ pub struct Response {
 pub fn service_dir() -> PathBuf {
     // ProgramData of the system drive rather than %ProgramData%: the service
     // hands podman a ProgramData of its own, and service, installer and CLI
-    // must agree on the location.
-    let base = env::var_os("SystemDrive")
-        .map(|drive| PathBuf::from(format!("{}\\", drive.to_string_lossy())))
-        .unwrap_or_else(|| PathBuf::from("C:\\"));
-    base.join("ProgramData").join("hearth").join("vmd")
+    // must agree on the location. The drive comes from Windows, not from
+    // %SystemDrive%, which the user can set for the installer's elevated half.
+    system_drive()
+        .join("ProgramData")
+        .join("hearth")
+        .join("vmd")
+}
+
+// Windows' own folders for code that runs elevated or as SYSTEM. They come
+// from Windows, never from the environment: an elevated process started
+// with "runas" inherits the user's environment, and any program of the user
+// can set variables there (`HKCU\Environment`), `SystemRoot` and
+// `ProgramFiles` included (security review 28.12., finding 10).
+
+/// `C:\Windows\System32` as Windows reports it, for programs an elevated
+/// step runs (sc, icacls, PowerShell, DISM).
+pub fn system32() -> PathBuf {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+        // SAFETY: the buffer holds as many characters as passed.
+        if let Some(dir) = windows_folder(|buffer, len| unsafe { GetSystemDirectoryW(buffer, len) })
+        {
+            return dir;
+        }
+    }
+    PathBuf::from(r"C:\Windows\System32")
+}
+
+/// `C:\Program Files` as Windows knows it (its known folder), which only
+/// administrators can change below.
+pub fn program_files() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(dir) = known_program_files() {
+            return dir;
+        }
+    }
+    PathBuf::from(r"C:\Program Files")
+}
+
+/// The root of the drive Windows runs from (`C:\`), taken from the Windows
+/// folder.
+fn system_drive() -> PathBuf {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+
+        use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+        // SAFETY: the buffer holds as many characters as passed.
+        let windows =
+            windows_folder(|buffer, len| unsafe { GetSystemWindowsDirectoryW(buffer, len) });
+        if let Some(windows) = windows {
+            let mut parts = windows.components();
+            if let (Some(Component::Prefix(prefix)), Some(Component::RootDir)) =
+                (parts.next(), parts.next())
+                && matches!(prefix.kind(), Prefix::Disk(_))
+            {
+                return PathBuf::from(format!("{}\\", prefix.as_os_str().to_string_lossy()));
+            }
+        }
+    }
+    PathBuf::from("C:\\")
+}
+
+/// A folder from a function of the `GetSystemDirectoryW` kind: it writes
+/// the path into the buffer and returns its length, or the length it needs
+/// (NUL included) when the buffer is too short, or 0 on failure.
+#[cfg(windows)]
+fn windows_folder(get: impl Fn(*mut u16, u32) -> u32) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt as _;
+
+    let mut buffer = vec![0u16; 260];
+    for _ in 0..2 {
+        let len = get(buffer.as_mut_ptr(), buffer.len() as u32) as usize;
+        if len == 0 {
+            return None;
+        }
+        if len < buffer.len() {
+            return Some(PathBuf::from(std::ffi::OsString::from_wide(&buffer[..len])));
+        }
+        buffer.resize(len, 0);
+    }
+    None
+}
+
+/// The known folder Program Files: fixed by Windows, not redirectable and
+/// not read from the environment.
+#[cfg(windows)]
+fn known_program_files() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt as _;
+
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath};
+
+    let mut path: windows_sys::core::PWSTR = std::ptr::null_mut();
+    // SAFETY: a known folder's id, no token (this process's) and a valid
+    // out pointer.
+    let status =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, std::ptr::null_mut(), &mut path) };
+    let found = (status >= 0 && !path.is_null()).then(|| {
+        // SAFETY: a NUL-terminated string from SHGetKnownFolderPath.
+        let len = (0..).take_while(|&i| unsafe { *path.add(i) } != 0).count();
+        let wide = unsafe { std::slice::from_raw_parts(path, len) };
+        PathBuf::from(std::ffi::OsString::from_wide(wide))
+    });
+    // SAFETY: allocated by SHGetKnownFolderPath (null is fine to free).
+    unsafe { CoTaskMemFree(path.cast_const().cast()) };
+    found
 }
 
 /// HOME and USERPROFILE of podman inside the service.
@@ -205,14 +308,18 @@ pub fn is_user_sid(sid: &str) -> bool {
             .all(|p| !p.is_empty() && p.len() <= 10 && p.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// Whether `path` is absolute and inside `C:\Program Files` (or the
-/// Program Files of the system drive), compared without regard to case.
-pub fn below_program_files(path: &std::path::Path) -> bool {
+/// Whether `path` is absolute and inside Program Files ([`program_files`],
+/// never `%ProgramFiles%`), compared without regard to case.
+pub fn below_program_files(path: &Path) -> bool {
+    is_below(path, &program_files())
+}
+
+/// Whether `path` lies inside `folder`, compared as text without regard to
+/// case; a `..` anywhere fails.
+fn is_below(path: &Path, folder: &Path) -> bool {
     let text = path.to_string_lossy().to_lowercase().replace('/', "\\");
-    let drive = std::env::var("SystemDrive")
-        .unwrap_or_else(|_| "C:".to_owned())
-        .to_lowercase();
-    let root = format!("{drive}\\program files\\");
+    let folder = folder.to_string_lossy().to_lowercase().replace('/', "\\");
+    let root = format!("{}\\", folder.trim_end_matches('\\'));
     text.starts_with(&root) && !text.split('\\').any(|part| part == "..")
 }
 

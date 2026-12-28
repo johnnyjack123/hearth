@@ -12,3 +12,4 @@ src/restore/tests.rs
 src/status/tests.rs
 src/workspaces/tests.rs
 tests/terminal_vm.rs
+src/vmd/tests.rs
