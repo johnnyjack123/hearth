@@ -24,7 +24,7 @@ Voraussetzung: Docker mit Compose-Plugin ab 2.24.
    ```sh
    mkdir -p data && sudo chown 1000:1000 data
    ```
-3. Daneben eine `.env` anlegen (Vorlage [unten](#env-vorlage), englisch kommentiert auch als `.env.example` im Repository). Nötig ist nur `PUBLIC_URL`.
+3. Daneben eine `.env` anlegen (Vorlage mit allen Einstellungen in der [README](../README.de.md#einstellungen-env)). Nötig ist nur `PUBLIC_URL`.
 4. Starten:
    ```sh
    docker compose up -d
@@ -283,58 +283,7 @@ Der Server-Container prüft eine Verbindung auch selbst: `docker compose exec se
 
 ## .env-Vorlage
 
-```sh
-# Adresse, unter der Browser und Windows-Rechner den Server erreichen. Sie
-# steht im Kopplungs-Link und bestimmt, wofür die Anmelde-Cookies gelten.
-PUBLIC_URL=http://192.168.1.50:8080
-
-# Port auf dem Host.
-HEARTH_PORT=8080
-
-# Adresse auf dem Host, an die der Port gebunden wird. Leer: alle (nötig, wenn
-# ein Proxy auf einem anderen Rechner im LAN läuft). 127.0.0.1, wenn der
-# Proxy auf demselben Rechner läuft oder im Docker-Netz des Servers hängt.
-HEARTH_BIND=
-
-# Image-Version: latest (Stand von main) oder eine Versionsnummer wie 0.3.0.
-# Gilt für beide Images (server und markitdown).
-HEARTH_IMAGE_TAG=latest
-
-# Geheimnis für Sitzungen und die Verschlüsselung der API-Keys, mindestens
-# 32 Zeichen (openssl rand -base64 48). Leer: Der Server erzeugt eins in
-# data/server-secret. Geht es verloren, sind die gespeicherten Keys weg.
-HEARTH_SECRET=
-
-# Weitere Adressen der Web-App, kommagetrennt.
-TRUSTED_ORIGINS=
-
-# Hinter einem Reverse-Proxy: genau dessen Adresse, kein Netz (siehe
-# „HTTPS und Betrieb im Internet“). Nur von dort glaubt der Server
-# X-Forwarded-For.
-TRUSTED_PROXIES=
-
-# Einrichtungscode für das erste Konto. Leer: Der Server erzeugt einen und
-# schreibt ihn ins Protokoll, solange es kein Konto gibt.
-HEARTH_SETUP_CODE=
-
-# Postgres statt SQLite (siehe oben).
-POSTGRES_PASSWORD=
-# DATABASE_URL=postgres://hearth:<POSTGRES_PASSWORD>@postgres:5432/hearth
-# COMPOSE_PROFILES=postgres
-
-# SearXNG für die Websuche: Profil search dazunehmen und ein eigenes
-# Geheimnis setzen (openssl rand -hex 32).
-# COMPOSE_PROFILES=postgres,search
-SEARXNG_SECRET=
-
-# Websuchen je Konto und Tag (Chats und Agents zusammen). Leer: 200,
-# 0: ohne Grenze.
-SEARCHES_PER_DAY=
-
-# Megabyte an importierten Chats (ohne ihre Dateien) je Konto und Tag.
-# Leer: 512, 0: ohne Grenze.
-IMPORT_MB_PER_DAY=
-```
+Die Vorlage mit allen Einstellungen und einer Erklärung je Variable steht in der README: [deutsch](../README.de.md#einstellungen-env), [englisch](../README.md#settings-env). Ein Server-Test (`env-template.test.ts`) prüft, dass sie jede Variable nennt, die der Server oder `docker-compose.yml` liest.
 
 ## Für Entwickler
 

@@ -27,7 +27,6 @@ CLAUDE.local.md
 # Environment
 .env
 .env.*
-!.env.example
 
 # Editor & OS
 .idea/

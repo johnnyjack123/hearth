@@ -1,7 +1,7 @@
 # Server of hearth with the web app, for amd64 and arm64 (Raspberry Pi).
 # Build from the repository root:
 #   docker build -f apps/server/Dockerfile -t hearth-server .
-# Settings come from environment variables, see .env.example.
+# Settings come from environment variables, see the template in README.md.
 
 FROM docker.io/library/node:24-trixie-slim AS build
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
