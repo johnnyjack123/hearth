@@ -1,5 +1,5 @@
 # Server und Web-App von hearth. Einstellungen stehen in .env neben
-# dieser Datei (Vorlage: .env.example). Die Daten liegen in ./data (SQLite,
+# dieser Datei (Vorlage mit Erklärungen: README.de.md bzw. README.md). Die Daten liegen in ./data (SQLite,
 # erzeugtes Geheimnis, Dateien aus Chats) und ./postgres; beide Ordner sichern.
 # markitdown wandelt Dokumente (PDF, Word, Excel, PowerPoint) für das Modell
 # in Text um; es läuft immer mit, ohne Netz.
